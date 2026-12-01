@@ -1,6 +1,7 @@
 import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import { AUTOMATION_SAVE_CONFLICT } from "@shared/automations"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { serializeAutomation } from "./automation-file"
 import { ticketToPr } from "./automation-fixtures"
@@ -57,6 +58,27 @@ describe("AutomationStore", () => {
 			"changed in another window. Propose again from disk",
 		)
 		expect(await fs.readFile(original.filePath, "utf8")).toBe(proposed)
+	})
+
+	it("a builder save refuses to write over a change made since the builder opened the file", async () => {
+		const store = makeStore()
+		const opened = await store.save(ticketToPr(), "workspace")
+		// Another window saves a changed prompt.
+		const theirs = await store.save(
+			{ ...ticketToPr(), description: "Theirs" },
+			"workspace",
+			opened.filePath,
+			opened.fingerprint,
+		)
+		const mine = { ...ticketToPr(), title: "Mine" }
+		await expect(store.save(mine, "workspace", opened.filePath, opened.fingerprint)).rejects.toThrow(AUTOMATION_SAVE_CONFLICT)
+		expect(await fs.readFile(opened.filePath, "utf8")).toBe(theirs.content)
+		// Saving over it is a choice: from the version on disk now, it writes.
+		const saved = await store.save(mine, "workspace", opened.filePath, theirs.fingerprint)
+		expect(saved.definition?.title).toBe("Mine")
+		// A rename is checked against the file it moves.
+		const renamed = await store.save({ ...mine, name: "ticket-to-pr-2" }, "workspace", saved.filePath, saved.fingerprint)
+		expect(renamed.filePath).toBe(path.join(path.dirname(saved.filePath), "ticket-to-pr-2.md"))
 	})
 
 	it.each(["Save", "Keep"])("%s refuses to write through a linked automation file", async (action) => {

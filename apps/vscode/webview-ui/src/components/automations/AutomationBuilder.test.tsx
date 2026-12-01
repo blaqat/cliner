@@ -1,4 +1,4 @@
-import type { AutomationDefinition } from "@shared/automations"
+import { AUTOMATION_SAVE_CONFLICT, type AutomationDefinition } from "@shared/automations"
 import { AutomationList } from "@shared/proto/cline/automation"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
@@ -109,6 +109,49 @@ describe("AutomationBuilder", () => {
 		await waitFor(() =>
 			expect(mocks.propose).toHaveBeenLastCalledWith(expect.objectContaining({ editorDefinitionJson: undefined })),
 		)
+	})
+
+	it("Save sends the version it opened; a change from another window offers to save over it or load it", async () => {
+		const theirs = { ...saved, description: "Their description" }
+		const onDisk = AutomationList.create({
+			automations: [
+				{
+					name: "review",
+					description: theirs.description,
+					path: savedEntry.path,
+					scope: "workspace",
+					fingerprint: "fp-b",
+					definitionJson: JSON.stringify(theirs),
+				},
+			],
+		})
+		mocks.list.mockResolvedValue(onDisk)
+		mocks.save.mockResolvedValue({ ...onDisk, savedPath: savedEntry.path })
+		mocks.save.mockRejectedValueOnce(new Error(AUTOMATION_SAVE_CONFLICT))
+		render(<AutomationBuilder target={{ path: savedEntry.path }} />)
+		fireEvent.change(screen.getByTestId("builder-description"), { target: { value: "Mine" } })
+		fireEvent.click(screen.getByTestId("builder-save"))
+		await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(1))
+		expect(mocks.save.mock.calls[0][0]).toMatchObject({ previousPath: savedEntry.path, expectedFingerprint: "fp" })
+		const notice = await screen.findByTestId("builder-conflict")
+		expect(notice).toHaveTextContent("changed in another window since you opened it")
+
+		// Save over it: from the version on disk now, so a third change still stops it.
+		fireEvent.click(within(notice).getByRole("button", { name: "Save mine over it" }))
+		await waitFor(() => expect(mocks.save).toHaveBeenCalledTimes(2))
+		expect(mocks.save.mock.calls[1][0]).toMatchObject({ expectedFingerprint: "fp-b" })
+		expect(JSON.parse(mocks.save.mock.calls[1][0].definitionJson).description).toBe("Mine")
+		await waitFor(() => expect(screen.queryByTestId("builder-conflict")).not.toBeInTheDocument())
+
+		// Or load theirs, dropping the edits.
+		fireEvent.change(screen.getByTestId("builder-description"), { target: { value: "Mine again" } })
+		mocks.save.mockRejectedValueOnce(new Error(AUTOMATION_SAVE_CONFLICT))
+		fireEvent.click(screen.getByTestId("builder-save"))
+		fireEvent.click(
+			within(await screen.findByTestId("builder-conflict")).getByRole("button", { name: /Load the saved version/ }),
+		)
+		await waitFor(() => expect(screen.getByTestId("builder-description")).toHaveValue("Their description"))
+		expect(screen.queryByTestId("builder-conflict")).not.toBeInTheDocument()
 	})
 
 	it("builds one from blank: problems show as you go, then Save writes it", async () => {

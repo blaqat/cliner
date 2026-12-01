@@ -2,7 +2,7 @@ import { createHash, randomUUID } from "node:crypto"
 import { promises as fs } from "node:fs"
 import path from "node:path"
 import { resolveClineDir } from "@cline/shared/storage"
-import { type AutomationDefinition, validateAutomation } from "@shared/automations"
+import { AUTOMATION_SAVE_CONFLICT, type AutomationDefinition, validateAutomation } from "@shared/automations"
 import { assertSafePath } from "../skills/skill-files"
 import { type AutomationScope, formatIssues, parseAutomationFile, serializeAutomation } from "./automation-file"
 
@@ -148,10 +148,27 @@ export class AutomationStore {
 	 * Writes a definition as its readable file and trusts that version (the user made it). Saving under a new
 	 * name moves the file: the old one is removed, so renaming never leaves a copy behind.
 	 */
-	async save(definition: AutomationDefinition, scope: AutomationScope, previousPath?: string): Promise<LoadedAutomation> {
+	async save(
+		definition: AutomationDefinition,
+		scope: AutomationScope,
+		previousPath?: string,
+		expectedFingerprint?: string,
+	): Promise<LoadedAutomation> {
 		const issues = validateAutomation(definition)
 		if (issues.length > 0) throw new Error(formatIssues(issues)[0])
-		return this.write(definition.name, serializeAutomation(definition), scope, previousPath)
+		// The builder sends the version it opened: never write over a change made elsewhere since then.
+		if (previousPath && expectedFingerprint) {
+			const current = await this.findByPath(previousPath)
+			if (current && current.fingerprint !== expectedFingerprint) throw new Error(AUTOMATION_SAVE_CONFLICT)
+		}
+		return this.write(
+			definition.name,
+			serializeAutomation(definition),
+			scope,
+			previousPath,
+			expectedFingerprint,
+			AUTOMATION_SAVE_CONFLICT,
+		)
 	}
 
 	async saveProposal(previousPath: string, fingerprint: string, content: string): Promise<LoadedAutomation> {
@@ -164,8 +181,15 @@ export class AutomationStore {
 		return this.write(parsed.definition.name, content, current.scope, previousPath, fingerprint)
 	}
 
-	private write(name: string, content: string, scope: AutomationScope, previousPath?: string, fingerprint?: string) {
-		const write = this.writing.then(() => this.writeFile(name, content, scope, previousPath, fingerprint))
+	private write(
+		name: string,
+		content: string,
+		scope: AutomationScope,
+		previousPath?: string,
+		fingerprint?: string,
+		stale = STALE_PROPOSAL,
+	) {
+		const write = this.writing.then(() => this.writeFile(name, content, scope, previousPath, fingerprint, stale))
 		this.writing = write.catch(() => {})
 		return write
 	}
@@ -184,7 +208,14 @@ export class AutomationStore {
 		return assertSafePath(realRoot, relative)
 	}
 
-	private async writeFile(name: string, content: string, scope: AutomationScope, previousPath?: string, fingerprint?: string) {
+	private async writeFile(
+		name: string,
+		content: string,
+		scope: AutomationScope,
+		previousPath?: string,
+		fingerprint?: string,
+		stale = STALE_PROPOSAL,
+	) {
 		const dir = this.dirFor(scope)
 		if (!dir) throw new Error("Open a folder to save automations in this workspace.")
 		const filePath = path.join(dir, `${name}.md`)
@@ -197,7 +228,11 @@ export class AutomationStore {
 		if (clash) throw new Error(`An automation called ${name} already exists here.`)
 		const previous = entries.find((item) => item.filePath === previousPath)
 		if (previousPath && !previous)
-			throw new Error(fingerprint ? STALE_PROPOSAL : "This automation file is gone. Reopen it and try again.")
+			throw new Error(
+				fingerprint && stale === STALE_PROPOSAL
+					? STALE_PROPOSAL
+					: "This automation file is gone. Reopen it and try again.",
+			)
 		if (previous) await this.writablePath(previous.scope, previous.filePath)
 		await fs.mkdir(path.dirname(checkedPath), { recursive: true })
 		const destination = await this.writablePath(scope, filePath)
@@ -208,7 +243,7 @@ export class AutomationStore {
 				const source = await this.writablePath(previous.scope, previous.filePath)
 				const latest = await fs.readFile(source, "utf8").catch(() => undefined)
 				if (latest === undefined || automationFingerprint(previous.filePath, latest) !== fingerprint)
-					throw new Error(STALE_PROPOSAL)
+					throw new Error(stale)
 			}
 			if ((await this.writablePath(scope, filePath)) !== destination)
 				throw new Error("The automations folder moved. Reopen it and try again.")

@@ -376,6 +376,9 @@ export function eachItemLabel(item: string): string {
 /** `AutomationIssue.at` for a problem in the final output template. */
 export const OUTPUT_ISSUE_AT = "@output"
 
+/** The builder's Save found the file changed on disk since it was opened; the builder offers what to do. */
+export const AUTOMATION_SAVE_CONFLICT = "This automation changed in another window since you opened it."
+
 export interface AutomationIssue {
 	/**
 	 * The step (or argument, as `arg:name`, or the final output, as `@output`) the issue belongs to;

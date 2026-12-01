@@ -1,6 +1,12 @@
-import { type AutomationDefinition, automationDisplayName, emptyAutomation, validateAutomation } from "@shared/automations"
+import {
+	AUTOMATION_SAVE_CONFLICT,
+	type AutomationDefinition,
+	automationDisplayName,
+	emptyAutomation,
+	validateAutomation,
+} from "@shared/automations"
 import { SaveAutomationRequest } from "@shared/proto/cline/automation"
-import { StringRequest } from "@shared/proto/cline/common"
+import { EmptyRequest, StringRequest } from "@shared/proto/cline/common"
 import { useEffect, useMemo, useState } from "react"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import { InlineNotice } from "@/components/common/InlineNotice"
@@ -92,6 +98,8 @@ export function AutomationBuilder({ target }: { target: AutomationBuilderTarget 
 	const [saving, setSaving] = useState(false)
 	const [saved, setSaved] = useState(false)
 	const [error, setError] = useState("")
+	// Save found the file changed elsewhere since it was opened: offer to save over it or load it.
+	const [conflict, setConflict] = useState(false)
 	const [dirty, setDirty] = useState(false)
 	const [showPromptEdit, setShowPromptEdit] = useState(!!target.changeWithPrompt)
 
@@ -144,11 +152,17 @@ export function AutomationBuilder({ target }: { target: AutomationBuilderTarget 
 		setSaved(false)
 		setDirty(true)
 	}
-	const save = () => {
+	const save = (expectedFingerprint = baseFingerprint) => {
 		setSaving(true)
 		setError("")
+		setConflict(false)
 		AutomationServiceClient.saveAutomation(
-			SaveAutomationRequest.create({ definitionJson: JSON.stringify(definition), scope, previousPath: path }),
+			SaveAutomationRequest.create({
+				definitionJson: JSON.stringify(definition),
+				scope,
+				previousPath: path,
+				expectedFingerprint: path ? expectedFingerprint : undefined,
+			}),
 		)
 			.then((response) => {
 				applyAutomationList(response)
@@ -157,8 +171,44 @@ export function AutomationBuilder({ target }: { target: AutomationBuilderTarget 
 				setSaved(true)
 				setDirty(false)
 			})
-			.catch((err) => setError(err?.message ?? String(err)))
+			.catch((err) => {
+				const message = err?.message ?? String(err)
+				if (message.includes(AUTOMATION_SAVE_CONFLICT)) setConflict(true)
+				else setError(message)
+			})
 			.finally(() => setSaving(false))
+	}
+	/** The file as it is on disk now, from a fresh list (another window's save may not have reached this one). */
+	const readSaved = async () => {
+		const list = await AutomationServiceClient.listAutomations(EmptyRequest.create({}))
+		applyAutomationList(list)
+		const info = list.automations.find((item) => item.path === path)
+		if (!info) throw new Error("This automation file is gone. Save it again to make a new one.")
+		return info
+	}
+	const saveOverConflict = () => {
+		readSaved()
+			.then((info) => save(info.fingerprint))
+			.catch((err) => {
+				setConflict(false)
+				setPath(undefined)
+				setBaseFingerprint(undefined)
+				setError(err?.message ?? String(err))
+			})
+	}
+	const loadSaved = () => {
+		readSaved()
+			.then((info) => {
+				const loaded = info.definitionJson ? (JSON.parse(info.definitionJson) as AutomationDefinition) : undefined
+				if (!loaded) throw new Error("The saved file has problems, so it can't be opened here. Open the file to fix it.")
+				setDefinition(loaded)
+				setScope(info.scope === "global" ? "global" : "workspace")
+				setBaseFingerprint(info.fingerprint)
+				setConflict(false)
+				setDirty(false)
+				setSaved(false)
+			})
+			.catch((err) => setError(err?.message ?? String(err)))
 	}
 	const saveBlock = issues.length ? `Fix ${issues.length === 1 ? "the problem" : `${issues.length} problems`} first` : undefined
 	const title = automationDisplayName(definition) || "New automation"
@@ -333,7 +383,12 @@ export function AutomationBuilder({ target }: { target: AutomationBuilderTarget 
 			<div className={SECTION_CLASS}>Steps · {definition.steps.length}</div>
 			<AutomationCanvas definition={definition} issues={issues} onChange={update} />
 			<div className="mt-3 flex flex-wrap items-center gap-2">
-				<Button data-testid="builder-save" disabled={saving || !!saveBlock} onClick={save} size="sm" title={saveBlock}>
+				<Button
+					data-testid="builder-save"
+					disabled={saving || !!saveBlock}
+					onClick={() => save()}
+					size="sm"
+					title={saveBlock}>
 					{saving ? "Saving…" : "Save"}
 				</Button>
 				{!showDescribe && definition.steps.length > 0 && !path && (
@@ -351,6 +406,16 @@ export function AutomationBuilder({ target }: { target: AutomationBuilderTarget 
 								: ""}
 				</span>
 			</div>
+			{conflict && (
+				<InlineNotice className="mt-1.5" data-testid="builder-conflict" tone="warning">
+					<span className="block">{AUTOMATION_SAVE_CONFLICT} Saving now would replace those changes.</span>
+					<span className="mt-1 flex flex-wrap items-center gap-x-3 gap-y-1">
+						<LinkButton onClick={saveOverConflict}>Save mine over it</LinkButton>
+						<LinkButton onClick={loadSaved}>Load the saved version (drops your edits)</LinkButton>
+						{path && <LinkButton onClick={() => openFile(path)}>Open the file</LinkButton>}
+					</span>
+				</InlineNotice>
+			)}
 			{error && (
 				<InlineNotice className="mt-1.5" tone="error">
 					{error}
