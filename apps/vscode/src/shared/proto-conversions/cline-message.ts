@@ -111,6 +111,8 @@ function convertClineSayToProtoEnum(say: AppClineSay | undefined): ClineSay | un
 		cloud_provisioning: ClineSay.CLOUD_PROVISIONING,
 		notebook_changes: ClineSay.NOTEBOOK_CHANGES,
 		walkthrough_ready: ClineSay.WALKTHROUGH_READY,
+		automation_step: ClineSay.AUTOMATION_STEP,
+		automation_output: ClineSay.AUTOMATION_OUTPUT,
 	}
 
 	const result = mapping[say]
@@ -164,6 +166,8 @@ function convertProtoEnumToClineSay(say: ClineSay): AppClineSay | undefined {
 		[ClineSay.CLOUD_PROVISIONING]: "cloud_provisioning",
 		[ClineSay.NOTEBOOK_CHANGES]: "notebook_changes",
 		[ClineSay.WALKTHROUGH_READY]: "walkthrough_ready",
+		[ClineSay.AUTOMATION_STEP]: "automation_step",
+		[ClineSay.AUTOMATION_OUTPUT]: "automation_output",
 	}
 
 	return mapping[say]

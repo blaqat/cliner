@@ -88,6 +88,12 @@ export interface AutomationCheckpointStep {
 	choicesFrom: string
 	/** Fixed choices when `choicesFrom` is empty; none means a plain Continue. */
 	choices: string[]
+	/**
+	 * An earlier Prompt thread step to send a typed answer to. The thread goes on with it, its reply
+	 * replaces that step's reply, and the question comes back until the user picks a choice. Empty: a typed
+	 * answer is the step's output and goes to the steps after it.
+	 */
+	replyTo?: string
 }
 
 /**
@@ -127,6 +133,11 @@ export interface AutomationDefinition {
 	/** Dollars a run may spend before it stops itself; absent means no limit. A resume allows this much again. */
 	costLimit?: number
 	keepNotes?: boolean
+	/**
+	 * The final output shown at the end of the automation thread and under its row: a template such as
+	 * `{{steps.review.summary}}`. Empty: the reply of the last Prompt thread or Threads together step.
+	 */
+	output?: string
 }
 
 export const AUTOMATION_STEP_LABELS: Record<AutomationStepKind, string> = {
@@ -362,8 +373,14 @@ export function eachItemLabel(item: string): string {
 // Validation (the builder shows these on the card; the store lists invalid files with them)
 // ---------------------------------------------------------------------------
 
+/** `AutomationIssue.at` for a problem in the final output template. */
+export const OUTPUT_ISSUE_AT = "@output"
+
 export interface AutomationIssue {
-	/** The step (or argument, as `arg:name`) the issue belongs to; absent for the whole automation. */
+	/**
+	 * The step (or argument, as `arg:name`, or the final output, as `@output`) the issue belongs to;
+	 * absent for the whole automation.
+	 */
 	at?: string
 	message: string
 }
@@ -488,6 +505,15 @@ export function validateAutomation(definition: AutomationDefinition): Automation
 					else if (each >= 0 && index > each && sourceIndex < each)
 						issues.push({ at: step.id, message: "Choices must come from a Threads together step after For each" })
 				}
+				if (step.replyTo) {
+					const target = definition.steps.find((candidate) => candidate.id === step.replyTo)
+					const targetIndex = definition.steps.findIndex((candidate) => candidate.id === step.replyTo)
+					const each = eachStepIndex(definition.steps)
+					if (!target || target.kind !== "thread" || !available.has(target.id))
+						issues.push({ at: step.id, message: "Answers can only go back to an earlier Prompt thread step" })
+					else if (each >= 0 && index > each && targetIndex < each)
+						issues.push({ at: step.id, message: "Answers can only go back to a Prompt thread step after For each" })
+				}
 				break
 			}
 			case "each": {
@@ -510,6 +536,8 @@ export function validateAutomation(definition: AutomationDefinition): Automation
 		const specs = step.kind === "thread" ? [step] : step.kind === "together" ? step.threads : []
 		for (const thread of specs) for (const output of thread.outputs ?? []) available.add(`${thread.id}.${output.name}`)
 	})
+	// The final output may use every step; `{{item}}` only has a value inside one item's run.
+	if (definition.output?.trim()) checkText(OUTPUT_ISSUE_AT, definition.output, available, false)
 	return issues
 }
 
@@ -577,7 +605,8 @@ export function emptyAutomation(): AutomationDefinition {
 // Runs (wire types; the webview reads them from the run stream)
 // ---------------------------------------------------------------------------
 
-export type AutomationRunStatus = "running" | "waiting" | "done" | "failed" | "stopped"
+/** "paused": no new step starts; Resume goes on from the next step. */
+export type AutomationRunStatus = "running" | "waiting" | "paused" | "done" | "failed" | "stopped"
 
 /**
  * Where the fix for a problem lives: the run block and start form link there. "folder": no folder is
@@ -621,6 +650,22 @@ export interface AutomationRunThread {
 	declaredOutputs?: AutomationOutput[]
 	outputs?: RecordedAutomationOutput[]
 	missingOutputs?: string[]
+	/** While its thread waits on ask_followup_question: the question and options, answerable from outside the thread. */
+	question?: AutomationThreadQuestion
+}
+
+/** A step thread's pending ask_followup_question. Answers go through the thread's own response path. */
+export interface AutomationThreadQuestion {
+	text: string
+	options: string[]
+}
+
+/** One answer at an Ask you step: a picked choice, or text the user typed. */
+export interface AutomationAnswer {
+	text: string
+	/** True when it's one of the step's choices; false for typed text. */
+	choice: boolean
+	ts: number
 }
 
 /** One item of a For each step: its own run, in its own task. */
@@ -650,6 +695,8 @@ export interface AutomationRunStep {
 	question?: string
 	choices?: string[]
 	choice?: string
+	/** Every answer given at this Ask you step, oldest first (a `replyTo` step can take several). */
+	answers?: AutomationAnswer[]
 	error?: string
 	fix?: AutomationFix
 }
@@ -675,6 +722,15 @@ export interface AutomationRun {
 	context?: AutomationRunContext
 	/** One item's run of a For each step: the run that fanned out, and which item. */
 	parent?: AutomationRunParent
+	/**
+	 * The automation thread: one thread per run that holds its rows (inputs, step cards, Ask you
+	 * questions, the output) and has the step threads under it. Absent on runs from before fork.74.
+	 */
+	threadId?: string
+	/** The final output once the run is done (trimmed for the wire; readAutomationOutput has all of it). */
+	output?: string
+	/** When the user last opened the automation thread; a failure after this is unseen. */
+	seenAt?: number
 }
 
 export interface AutomationRunContext {
@@ -696,6 +752,16 @@ export interface AutomationRunParent {
 
 export function isLiveRun(run: Pick<AutomationRun, "status">): boolean {
 	return run.status === "running" || run.status === "waiting"
+}
+
+/** Not finished: live, or paused until the user resumes it. */
+export function isActiveRun(run: Pick<AutomationRun, "status">): boolean {
+	return isLiveRun(run) || run.status === "paused"
+}
+
+/** Failed (or stopped by its cost limit) after the user last opened its automation thread. */
+export function hasUnseenFailure(run: Pick<AutomationRun, "status" | "endedAt" | "seenAt">): boolean {
+	return run.status === "failed" && (run.seenAt ?? 0) < (run.endedAt ?? Number.POSITIVE_INFINITY)
 }
 
 const subCentCost = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 4, useGrouping: false })

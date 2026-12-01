@@ -81,6 +81,8 @@ enum ClineSay {
   NOTEBOOK_CHANGES = 1039;
   WALKTHROUGH_READY = 1040;
   SUBAGENT_UPDATE = 1041;
+  AUTOMATION_STEP = 1042;
+  AUTOMATION_OUTPUT = 1043;
 }
 
 // Enum for ClineSayTool tool types

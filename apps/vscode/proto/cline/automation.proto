@@ -42,6 +42,35 @@ service AutomationService {
   rpc checkAutomationRun(CheckAutomationRunRequest) returns (AutomationCheck);
   // A draft automation made from a task's threads (their prompts, models and modes); no model call
   rpc draftAutomationFromTask(StringRequest) returns (DraftAutomationResponse);
+  // Pauses a run: no new step starts, running steps finish their turn. Resume goes on from the next step.
+  rpc pauseAutomationRun(StringRequest) returns (Empty);
+  // Answers a run's Ask you step from outside its thread (the list row, the composer's automations chip):
+  // a choice, or typed text. Inside the automation thread the composer answers through askResponse.
+  rpc answerAutomationQuestion(AnswerAutomationQuestionRequest) returns (Empty);
+  // Answers a step thread's pending ask_followup_question from outside it, through the thread's own
+  // response path, so the thread sees the answer as if it was given there.
+  rpc answerStepQuestion(AnswerStepQuestionRequest) returns (Empty);
+  // The user opened the run's automation thread (clears an unseen failure). Value: run id.
+  rpc markAutomationRunSeen(StringRequest) returns (Empty);
+}
+
+message AnswerAutomationQuestionRequest {
+  Metadata metadata = 1;
+  string run_id = 2;
+  string step_id = 3;
+  string text = 4;
+  // True when text is one of the step's choices; false for a typed answer.
+  bool choice = 5;
+  repeated string images = 6;
+  repeated string files = 7;
+}
+
+message AnswerStepQuestionRequest {
+  Metadata metadata = 1;
+  string run_id = 2;
+  // The step thread that asked.
+  string thread_id = 3;
+  string text = 4;
 }
 
 message AutomationInfo {

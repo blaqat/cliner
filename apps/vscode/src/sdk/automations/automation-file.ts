@@ -10,6 +10,7 @@ import {
 	type AutomationStep,
 	type AutomationThreadSpec,
 	DEFAULT_EACH_AT_ONCE,
+	OUTPUT_ISSUE_AT,
 	validateAutomation,
 } from "@shared/automations"
 import { isThreadWorkspaceChoice } from "@shared/thread-worktrees"
@@ -205,7 +206,16 @@ function parseSteps(body: string, errors: string[]): AutomationStep[] {
 							.map((choice) => choice.trim())
 							.filter(Boolean)
 					: []
-				steps.push({ kind: "checkpoint", id, title: section.heading, question: section.body, choicesFrom: from, choices })
+				const replyTo = section.meta["reply to"] ?? ""
+				steps.push({
+					kind: "checkpoint",
+					id,
+					title: section.heading,
+					question: section.body,
+					choicesFrom: from,
+					choices,
+					...(replyTo ? { replyTo } : {}),
+				})
 				break
 			}
 			case "each": {
@@ -258,6 +268,11 @@ export function parseAutomationFile(content: string, fallbackName: string): Pars
 		if (Number.isFinite(limit) && limit > 0) definition.costLimit = limit
 		else errors.push('"cost limit" must be a dollar amount, like 5 or 2.50')
 	}
+	if (data.output !== undefined) {
+		const output = asString(data.output)
+		if (output === undefined) errors.push('"output" must be text, like "{{steps.review}}"')
+		else if (output.trim()) definition.output = output
+	}
 	if (data["task notes"] === "keep") definition.keepNotes = true
 	else if (data["task notes"] !== undefined && data["task notes"] !== "ask") errors.push('"task notes" must be ask or keep')
 	errors.push(...formatIssues(validateAutomation(definition)))
@@ -268,7 +283,11 @@ export function parseAutomationFile(content: string, fallbackName: string): Pars
 
 export function formatIssues(issues: readonly AutomationIssue[]): string[] {
 	return issues.map((issue) =>
-		issue.at && !issue.at.startsWith("arg:") ? `Step "${issue.at}": ${issue.message}` : issue.message,
+		issue.at === OUTPUT_ISSUE_AT
+			? `Final output: ${issue.message}`
+			: issue.at && !issue.at.startsWith("arg:")
+				? `Step "${issue.at}": ${issue.message}`
+				: issue.message,
 	)
 }
 
@@ -325,6 +344,7 @@ export function serializeAutomation(definition: AutomationDefinition): string {
 				description: definition.description.trim(),
 				...(definition.costLimit ? { "cost limit": definition.costLimit } : {}),
 				...(definition.keepNotes ? { "task notes": "keep" } : {}),
+				...(definition.output?.trim() ? { output: definition.output } : {}),
 				...(definition.arguments.length
 					? {
 							arguments: definition.arguments.map((arg) => ({
@@ -377,6 +397,7 @@ export function serializeAutomation(definition: AutomationDefinition): string {
 						["kind", "checkpoint"],
 						["choices from", step.choicesFrom],
 						["choices", step.choicesFrom ? "" : step.choices.join(", ")],
+						["reply to", step.replyTo ?? ""],
 					],
 					step.question,
 				)

@@ -11,7 +11,7 @@ import {
 } from "@shared/automations"
 import { parseTypedOptions } from "@shared/scripts"
 import { describe, expect, it } from "vitest"
-import { parseAutomationFile, serializeAutomation } from "./automation-file"
+import { formatIssues, parseAutomationFile, serializeAutomation } from "./automation-file"
 import { ticketToPr } from "./automation-fixtures"
 
 describe("automation file", () => {
@@ -116,6 +116,56 @@ describe("validateAutomation", () => {
 		const messages = validateAutomation(definition).map((issue) => issue.message)
 		expect(messages).toContain("Threads together needs at least 2 threads")
 		expect(messages).toContain("Choices must come from an earlier Threads together step")
+	})
+})
+
+describe("final output and answers that go back to a thread", () => {
+	it("round-trips the final output and an Ask you step's reply-to", () => {
+		const base = ticketToPr()
+		const definition = {
+			...base,
+			output: "{{steps.research}}",
+			steps: [
+				...base.steps,
+				{
+					kind: "checkpoint" as const,
+					id: "check-research",
+					title: "Check the research",
+					question: "Anything to add?",
+					choicesFrom: "",
+					choices: ["Looks right"],
+					replyTo: "research",
+				},
+			],
+		}
+		const parsed = parseAutomationFile(serializeAutomation(definition), "fallback")
+		expect(parsed.errors).toEqual([])
+		expect(parsed.definition?.output).toBe("{{steps.research}}")
+		expect(parsed.definition?.steps.at(-1)).toMatchObject({ kind: "checkpoint", replyTo: "research" })
+	})
+
+	it("checks the final output's placeholders and where answers can go back to", () => {
+		const base = ticketToPr()
+		const messages = formatIssues(
+			validateAutomation({
+				...base,
+				output: "{{steps.nowhere}}",
+				steps: [
+					{
+						kind: "checkpoint",
+						id: "too-early",
+						title: "Ask",
+						question: "?",
+						choicesFrom: "",
+						choices: [],
+						replyTo: "research",
+					},
+					...base.steps.filter((step) => step.kind !== "task"),
+				],
+			}),
+		)
+		expect(messages).toContain("Final output: {{steps.nowhere}} isn't a step")
+		expect(messages).toContain('Step "too-early": Answers can only go back to an earlier Prompt thread step')
 	})
 })
 

@@ -41,6 +41,13 @@ export type HistoryItem = {
 	sideClosedAt?: number
 	/** Side threads only: SDK messages copied from Main at the fork. The thread's own messages start here. */
 	sideForkIndex?: number
+	/**
+	 * An automation thread: one per run, written by the run (never sent to a model). Its step threads are
+	 * under it (their parentTaskId is this thread).
+	 */
+	automation?: { runId: string; name: string }
+	/** A step's thread inside an automation thread: which run, step, and thread spec (a together member's id). */
+	automationStep?: { runId: string; stepId: string; specId: string }
 	/** Total subagents ever spawned by this task (persisted for inbox counts). */
 	subagentCount?: number
 

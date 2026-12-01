@@ -246,7 +246,8 @@ function runArgs(args: Record<string, string>, context: string, parent?: Automat
 
 /** An item's status from its run's. */
 function itemStatus(status: AutomationRunStatus): AutomationRunItem["status"] {
-	return status
+	// A paused item hasn't finished: it shows as waiting until it's resumed.
+	return status === "paused" ? "waiting" : status
 }
 
 function costStopMessage(limit: number, spent: string): string {

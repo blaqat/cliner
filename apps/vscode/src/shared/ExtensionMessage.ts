@@ -418,6 +418,8 @@ export type ClineSay =
 	| "cloud_provisioning" // cloud sandbox start/resume progress
 	| "notebook_changes"
 	| "walkthrough_ready"
+	| "automation_step" // automation thread: one step's card; text is AutomationStepRowPayload JSON
+	| "automation_output" // automation thread: the run's final output; text is AutomationOutputRowPayload JSON
 
 export interface ClineSayTool {
 	tool:
@@ -595,3 +597,14 @@ export const COMPLETION_RESULT_CHANGES_FLAG = "HAS_CHANGES"
 
 /** JSON state transport supports omitted, unchanged fields and partial posts. */
 export type ExtensionStateUpdate = Partial<ExtensionState>
+
+/** `say: "automation_step"` text. The card reads the step's live state from the run stream. */
+export interface AutomationStepRowPayload {
+	runId: string
+	stepId: string
+}
+
+/** `say: "automation_output"` text. The card reads the output from the run stream (and readAutomationOutput). */
+export interface AutomationOutputRowPayload {
+	runId: string
+}
