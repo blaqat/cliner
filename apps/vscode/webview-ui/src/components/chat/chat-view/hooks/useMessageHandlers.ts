@@ -910,6 +910,8 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 	// the inbox Active list via the normal state post.
 	const handleSendInBackground = useCallback(
 		async (text: string, images: string[], files: string[]) => {
+			// /side and /btw are composer commands on every send key, never text for a model.
+			if (parseSideCommand(text.trim())) return handleSendMessage(text, images, files)
 			await sendDraftVia(text, images, files, (message, provenance) =>
 				TaskServiceClient.newTask(
 					NewTaskRequest.create({
@@ -929,7 +931,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 				}),
 			).catch((error) => console.error("Failed to start background task:", error))
 		},
-		[sendDraftVia],
+		[sendDraftVia, handleSendMessage],
 	)
 
 	// An option picked in an automation thread: the option and the composer's draft (text, images, files)
@@ -985,8 +987,9 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 	// the thread it came from, so the host refuses it (and the draft comes back) if focus moved meanwhile.
 	const handleInterject = useCallback(
 		async (text: string, images: string[], files: string[]) => {
-			// An automation thread has no turn to interrupt: the draft goes to its run like Send.
-			if (currentTaskItem?.automation) return handleSendMessage(text, images, files)
+			// An automation thread has no turn to interrupt: the draft goes to its run like Send. /btw and /side
+			// never interrupt either: asking beside a busy thread is what they're for.
+			if (currentTaskItem?.automation || parseSideCommand(text.trim())) return handleSendMessage(text, images, files)
 			const taskId = currentTaskItem?.id
 			await sendDraftVia(text, images, files, (message, provenance) =>
 				TaskServiceClient.interjectPrompt(
@@ -1002,6 +1005,8 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 	// With no task yet, it is just a normal send.
 	const handleAside = useCallback(
 		async (text: string, images: string[], files: string[], messageTs = latestMessageTs(messages)) => {
+			// A typed /btw or /side picks the kind itself.
+			if (parseSideCommand(text.trim())) return handleSendMessage(text, images, files)
 			const taskId = currentTaskItem?.id
 			if (!taskId || messageTs === undefined) {
 				await handleSendMessage(text, images, files)

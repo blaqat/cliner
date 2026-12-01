@@ -2025,6 +2025,31 @@ describe("side composer commands", () => {
 		expect(askResponse).not.toHaveBeenCalled()
 		expect(getSideThreadSlots().question).toEqual({ main: "aside-1" })
 	})
+	it("asks /btw as a side question even when the send key interjects (while Main is busy)", async () => {
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))
+		await act(async () => {
+			await result.current.handleInterject("/btw why?", [], [])
+		})
+		expect(startSideThread).toHaveBeenCalledWith(expect.objectContaining({ kind: "btw", text: "why?", background: true }))
+		expect(interjectPrompt).not.toHaveBeenCalled()
+		expect(askResponse).not.toHaveBeenCalled()
+		expect(getSideThreadSlots().question).toEqual({ main: "aside-1" })
+	})
+
+	it("starts /side as a side thread from the interject and Alt+Enter keys too", async () => {
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))
+		await act(async () => {
+			await result.current.handleInterject("/side dig into this", [], [])
+		})
+		expect(startSideThread).toHaveBeenCalledWith(expect.objectContaining({ kind: "side" }))
+		expect(interjectPrompt).not.toHaveBeenCalled()
+		startSideThread.mockClear()
+		await act(async () => {
+			await result.current.handleAside("/btw quick one?", [], [])
+		})
+		expect(startSideThread).toHaveBeenCalledWith(expect.objectContaining({ kind: "btw", text: "quick one?" }))
+	})
+
 	it("closes the previous card before starting another /btw", async () => {
 		showQuestion("main", "old-question")
 		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))
