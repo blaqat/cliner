@@ -348,11 +348,14 @@ describe("SdkTaskStartCoordinator", () => {
 				}),
 			)
 			expect((await core.get(id))?.metadata).toMatchObject({ threadTitle: "Research PROJ-142", taskGroupId: "group" })
-			// This is the real host behavior that used to turn a startup rename into a run failure.
-			expect(await core.update(id, { metadata: { probe: true } })).toEqual({ updated: false })
 			expect(
 				update.mock.calls.some(([, patch]) => patch.metadata?.threadTitle === "Research PROJ-142" && !patch.prompt),
 			).toBe(false)
+			// Before its first prompt the session isn't on disk yet. The host used to refuse updates then (which
+			// turned a startup rename into a run failure); it now keeps them on the session it writes later.
+			const before = (await core.get(id))?.metadata
+			expect(await core.update(id, { metadata: { ...before, probe: true } })).toEqual({ updated: true })
+			expect((await core.get(id))?.metadata).toMatchObject({ probe: true, threadTitle: "Research PROJ-142" })
 			expect((await core.get(id))?.metadata?.tags).toContainEqual({
 				kind: "ticket",
 				value: "PROJ-142",
