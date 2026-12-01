@@ -1,7 +1,9 @@
 import { TaskTagList, UpdateTaskGroupRequest } from "@shared/proto/cline/task_group"
 import type { NotebookNoteMeta, TaskGroupThreadRow, TaskTag } from "@shared/task-groups"
 import { CheckIcon, RotateCcwIcon } from "lucide-react"
-import { useEffect, useMemo, useRef, useState } from "react"
+import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
+import { AutomationThreadRow } from "@/components/automations/AutomationThreadRow"
+import { runForAutomationThread } from "@/components/automations/automationRunView"
 import { saveTaskAsAutomation } from "@/components/automations/builderNavigation"
 import { RunBlock } from "@/components/automations/RunBlock"
 import { handleMenuKeyDown } from "@/components/chat/composer/menuKeyboard"
@@ -113,8 +115,13 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 	const settleAll = useSettleAll(taskGroupId)
 	const taskWorktree = useTaskWorktree(taskGroupId)
 	const allRuns = useAutomationRuns()
-	// Newest first; a finished run folds to one line.
-	const runs = useMemo(() => allRuns.filter((run) => run.taskGroupId === taskGroupId).reverse(), [allRuns, taskGroupId])
+	// Runs from before automation threads (no threadId) keep their block here, newest first; a newer run's
+	// automation thread is a row in the timeline instead.
+	const runs = useMemo(
+		() => allRuns.filter((run) => run.taskGroupId === taskGroupId && !run.threadId).reverse(),
+		[allRuns, taskGroupId],
+	)
+	const historyById = useMemo(() => new Map((taskHistory ?? []).map((item) => [item.id, item])), [taskHistory])
 
 	// The composer below starts threads in this task, however many are sent.
 	useEffect(() => {
@@ -125,10 +132,13 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 	}, [taskGroupId])
 
 	const notes = useMemo(() => [...(details?.notes ?? [])].sort((a, b) => b.updatedAt - a.updatedAt), [details?.notes])
-	// A side question that wasn't kept isn't part of the task's story; its thread panel lists it.
+	// A side question that wasn't kept isn't part of the task's story; its thread panel lists it. An automation's
+	// step threads are in its row's unfolded body, not listed again.
 	const timeline = useMemo(() => {
-		const questions = new Set((taskHistory ?? []).filter((item) => item.sideKind === "btw").map((item) => item.id))
-		return orderTimeline((details?.threads ?? []).filter((thread) => !questions.has(thread.threadId)))
+		const hidden = new Set(
+			(taskHistory ?? []).filter((item) => item.sideKind === "btw" || item.automationStep).map((item) => item.id),
+		)
+		return orderTimeline((details?.threads ?? []).filter((thread) => !hidden.has(thread.threadId)))
 	}, [details?.threads, taskHistory])
 	const threadCount = timeline.length
 	const noteNames = useMemo(() => new Map(notes.map((note) => [note.slug, note.name])), [notes])
@@ -459,6 +469,24 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 						<ol className="m-0 list-none p-0" data-testid="task-group-timeline">
 							{timeline.map(({ thread, depth }, index) => {
 								const status = threadStatusFor(threadStatuses, thread.threadId)
+								const item = historyById.get(thread.threadId)
+								if (item?.automation)
+									return (
+										<AutomationTimelineEntry
+											first={index === 0}
+											key={thread.threadId}
+											last={index === timeline.length - 1}>
+											<AutomationThreadRow
+												history={taskHistory ?? []}
+												item={item}
+												onOpen={openThread}
+												run={runForAutomationThread(allRuns, item)}
+												runs={allRuns}
+												settled={settledIds.has(thread.threadId) && !isLiveThreadStatus(status)}
+												testId="task-group-automation-row"
+											/>
+										</AutomationTimelineEntry>
+									)
 								return (
 									<TimelineRow
 										cwd={cwds.get(thread.threadId)}
@@ -482,6 +510,22 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 				</section>
 			</div>
 		</div>
+	)
+}
+
+/** An automation thread's row in the timeline, with the spine running past it. */
+function AutomationTimelineEntry({ first, last, children }: { first: boolean; last: boolean; children: ReactNode }) {
+	const reach = 5 + SPINE_GAP
+	return (
+		<li className="relative" data-testid="task-group-timeline-entry">
+			{children}
+			{!first && (
+				<span aria-hidden className={cn(SPINE_CLASS, "top-0")} style={{ ...SPINE_X, height: NODE_CENTER_Y - reach }} />
+			)}
+			{!last && (
+				<span aria-hidden className={cn(SPINE_CLASS, "bottom-0")} style={{ ...SPINE_X, top: NODE_CENTER_Y + reach }} />
+			)}
+		</li>
 	)
 }
 

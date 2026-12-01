@@ -1,0 +1,480 @@
+import { type AutomationRun, type AutomationRunStepStatus, isLiveRun } from "@shared/automations"
+import type { HistoryItem } from "@shared/HistoryItem"
+import { useState } from "react"
+import { LinkButton } from "@/components/common/LinkButton"
+import { openTask } from "@/components/inbox/sessionActions"
+import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
+import { useExtensionState } from "@/context/ExtensionStateContext"
+import { useAutomationRuns } from "@/hooks/useAutomationRuns"
+import { cn } from "@/lib/utils"
+import {
+	AUTOMATION_GLYPH,
+	firstLine,
+	INLINE_OPTIONS,
+	itemThreadId,
+	lastFinishedStep,
+	liveStepStatus,
+	PILL_TONE,
+	RUN_DOT_TONE,
+	RUN_STATUS_WORDS,
+	type RunQuestion,
+	runPills,
+	STEP_STATUS_WORDS,
+	subagentsOf,
+} from "./automationRunView"
+import {
+	type AutomationJump,
+	answerAsk,
+	answerThreadQuestion,
+	errorText,
+	readFinalOutput,
+	requestAutomationJump,
+} from "./automationThreadActions"
+import { ProblemDetails, useRunActions } from "./runActions"
+import { runFailure } from "./runFacts"
+
+/** Opens a thread through the history layer (so Back returns), optionally landing somewhere in it. */
+export function useOpenThread(onOpenThread?: (threadId: string) => void) {
+	const navigation = useNavigationHistory()
+	return (threadId: string, jump?: AutomationJump) => {
+		if (jump) requestAutomationJump(threadId, jump)
+		if (onOpenThread) onOpenThread(threadId)
+		else if (navigation) navigation.navigate({ kind: "thread", id: threadId })
+		else void openTask(threadId)
+	}
+}
+
+/** The automation glyph (list rows, strip tabs, the thread header). */
+export function AutomationGlyph({ className }: { className?: string }) {
+	return (
+		<span
+			aria-label="Automation"
+			className={cn(`codicon codicon-${AUTOMATION_GLYPH} shrink-0 text-[12px]! text-description`, className)}
+			role="img"
+			title="Automation"
+		/>
+	)
+}
+
+/** The run's status dot: blue running (a subtle pulse), yellow waiting, green done, red failed, muted otherwise. */
+export function RunDot({ run, className }: { run: Pick<AutomationRun, "status">; className?: string }) {
+	return (
+		<span className={cn("flex size-3 shrink-0 items-center justify-center", className)}>
+			<span
+				aria-label={RUN_STATUS_WORDS[run.status]}
+				className={cn("inline-block size-2 rounded-full", RUN_DOT_TONE[run.status])}
+				data-status={run.status}
+				data-testid="automation-run-dot"
+				role="img"
+				title={RUN_STATUS_WORDS[run.status]}
+			/>
+		</span>
+	)
+}
+
+/** A status square for a step or a thread in the unfolded list; dashed when not started. */
+export function StatusSquare({ status, small }: { status: AutomationRunStepStatus; small?: boolean }) {
+	return (
+		<span
+			aria-label={STEP_STATUS_WORDS[status]}
+			className={cn(
+				"inline-block shrink-0 rounded-[2px] border",
+				small ? "size-2" : "size-2.5",
+				PILL_TONE[status],
+				status === "running" && "animate-pulse motion-reduce:animate-none",
+			)}
+			role="img"
+			title={STEP_STATUS_WORDS[status]}
+		/>
+	)
+}
+
+/**
+ * One pill per step in run order: Threads together splits into member segments, For each says "2/5". Each
+ * pill has a tooltip; the row around them is the tab stop, so the pills aren't.
+ */
+export function RunPills({ run, className }: { run: AutomationRun; className?: string }) {
+	const pills = runPills(run)
+	return (
+		<div
+			aria-label={pills.map((pill) => pill.tooltip.split("\n")[0]).join(", ")}
+			className={cn("flex min-w-0 items-center gap-1", className)}
+			data-testid="automation-run-pills"
+			role="img">
+			{pills.map((pill) => (
+				<span
+					className={cn(
+						"flex h-2 min-w-3 max-w-12 flex-1 overflow-hidden rounded-full",
+						!pill.segments && cn("border", PILL_TONE[pill.status]),
+						pill.count && "h-3 min-w-7 flex-none items-center justify-center px-1",
+					)}
+					data-status={pill.status}
+					data-testid={`automation-pill-${pill.stepId}`}
+					key={pill.stepId}
+					title={pill.tooltip}>
+					{pill.segments?.map((segment, index) => (
+						<span
+							className={cn("h-full min-w-0 flex-1 border", PILL_TONE[segment.status], index > 0 && "ml-px")}
+							// biome-ignore lint/suspicious/noArrayIndexKey: members keep their order
+							key={index}
+						/>
+					))}
+					{pill.count && (
+						<span
+							className={cn(
+								"text-[9px] leading-none tabular-nums",
+								pill.status === "pending" ? "text-description" : "text-(--vscode-editor-background)",
+							)}>
+							{pill.count}
+						</span>
+					)}
+				</span>
+			))}
+		</div>
+	)
+}
+
+const OPTION_CLASS =
+	"max-w-full cursor-pointer truncate rounded-xs border border-warning/50 bg-warning/15 px-1.5 py-0.5 text-left text-[11px] text-foreground hover:bg-warning/25 focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder) disabled:cursor-default disabled:opacity-60"
+
+/**
+ * What a run waits on, with its options inline: "Needs you: <question>" (two lines at most) and up to four
+ * option buttons, then More… (opens the thread) and Answer… (opens it with the composer focused). A tool
+ * approval only offers Go to it; it's never answered from outside its thread.
+ */
+export function RunQuestionLine({
+	run,
+	question,
+	onOpenThread,
+	compact,
+}: {
+	run: AutomationRun
+	question: RunQuestion
+	onOpenThread: (threadId: string, jump?: AutomationJump) => void
+	/** Inside a card that already says what it waits on: options only. */
+	compact?: boolean
+}) {
+	const runs = useAutomationRuns()
+	const [sending, setSending] = useState<string>()
+	const [error, setError] = useState("")
+	const answer = (option: string) => {
+		if (question.kind !== "ask" && question.kind !== "thread") return
+		setSending(option)
+		setError("")
+		const sent =
+			question.kind === "ask"
+				? answerAsk(run.id, question.stepId, option, true)
+				: answerThreadQuestion(run.id, question.threadId, option)
+		sent.catch((err) => setError(errorText(err))).finally(() => setSending(undefined))
+	}
+	const options = question.kind === "ask" || question.kind === "thread" ? question.options : []
+	const shown = options.slice(0, INLINE_OPTIONS)
+	const more = options.length > shown.length
+	// Answer… goes where typing reaches the question: the automation thread for Ask you, the step's thread otherwise.
+	const answerIn = question.kind === "ask" ? run.threadId : question.kind === "thread" ? question.threadId : undefined
+	const goTo =
+		question.kind === "approval"
+			? question.threadId
+			: question.kind === "item"
+				? itemThreadId(runs, question.runId)
+				: undefined
+	return (
+		// biome-ignore lint/a11y/noStaticElementInteractions: keeps clicks on the options from opening the row
+		<div
+			className="min-w-0"
+			data-testid="automation-run-question"
+			onClick={(event) => event.stopPropagation()}
+			onKeyDown={(event) => event.stopPropagation()}>
+			{!compact && (
+				<div className="line-clamp-2 text-[11px] leading-4 text-warning" title={question.text}>
+					<span className="font-medium">Needs you:</span> <span className="ph-no-capture">{question.text}</span>
+				</div>
+			)}
+			{(shown.length > 0 || answerIn || goTo) && (
+				<div className="mt-1 flex min-w-0 flex-wrap items-center gap-1">
+					{shown.map((option) => (
+						<button
+							className={OPTION_CLASS}
+							data-testid="automation-run-option"
+							disabled={sending !== undefined}
+							key={option}
+							onClick={() => answer(option)}
+							title={option}
+							type="button">
+							<span className="ph-no-capture">{sending === option ? "Sending…" : option}</span>
+						</button>
+					))}
+					{more && answerIn && (
+						<LinkButton className="text-[11px]" onClick={() => onOpenThread(answerIn)}>
+							More…
+						</LinkButton>
+					)}
+					{answerIn && (
+						<LinkButton
+							className="text-[11px]"
+							data-testid="automation-run-answer"
+							onClick={() => onOpenThread(answerIn, "composer")}
+							title={
+								question.kind === "ask"
+									? "Open the automation and type an answer (images and files too)"
+									: "Open the step's thread and answer there"
+							}>
+							Answer…
+						</LinkButton>
+					)}
+					{goTo && (
+						<LinkButton className="text-[11px]" data-testid="automation-run-go" onClick={() => onOpenThread(goTo)}>
+							Go to it
+						</LinkButton>
+					)}
+				</div>
+			)}
+			{error && (
+				<div className="mt-0.5 text-[11px] text-error" role="alert">
+					Couldn’t answer: {error}
+				</div>
+			)}
+		</div>
+	)
+}
+
+/** "Failed at <step>: <short reason>" with Retry and the fix link; "Paused after <step>" with Resume. */
+export function RunEndLine({ run }: { run: AutomationRun }) {
+	const actions = useRunActions(run)
+	if (run.status !== "failed" && run.status !== "paused") return null
+	const failure = run.status === "failed" ? runFailure(run) : undefined
+	const step = failure?.stepId ? run.steps.find((candidate) => candidate.id === failure.stepId) : undefined
+	const after = lastFinishedStep(run)
+	return (
+		// biome-ignore lint/a11y/noStaticElementInteractions: keeps clicks on Retry or Resume from opening the row
+		<div
+			className={cn("min-w-0 text-[11px] leading-4", failure ? "text-error" : "text-description")}
+			data-testid={failure ? "automation-run-failed" : "automation-run-paused"}
+			onClick={(event) => event.stopPropagation()}
+			onKeyDown={(event) => event.stopPropagation()}>
+			{run.status === "failed" ? (
+				<>
+					<span className="line-clamp-2" title={failure?.message}>
+						Failed{step ? ` at ${step.title}` : ""}
+						{failure && !actions.problems ? `: ${firstLine(failure.message, 120)}` : ""}
+					</span>
+					<span className="flex flex-wrap items-center gap-x-2">
+						{failure?.fix && !actions.problems && (
+							<ProblemDetails
+								automation={run.automation}
+								onRecheck={actions.onRecheck}
+								problem={{ message: "", fix: failure.fix }}
+							/>
+						)}
+						<RunEndButton actions={actions} run={run} />
+					</span>
+				</>
+			) : (
+				<span>
+					{after ? `Paused after ${after.title}` : "Paused before the first step"}{" "}
+					<RunEndButton actions={actions} run={run} />
+				</span>
+			)}
+			{!!actions.problems?.length && (
+				<span className="block text-error">
+					{actions.problems.map((problem) => (
+						<span className="block" key={problem.message}>
+							<ProblemDetails automation={run.automation} onRecheck={actions.onRecheck} problem={problem} />
+						</span>
+					))}
+				</span>
+			)}
+		</div>
+	)
+}
+
+function RunEndButton({ run, actions }: { run: AutomationRun; actions: ReturnType<typeof useRunActions> }) {
+	return (
+		<LinkButton
+			className="whitespace-nowrap"
+			data-testid={run.status === "failed" ? "automation-run-retry" : "automation-run-resume"}
+			disabled={actions.busy}
+			onClick={() => void actions.retry()}>
+			{actions.busy ? "Starting…" : run.status === "failed" ? "Retry" : "Resume"}
+		</LinkButton>
+	)
+}
+
+/** The done row's Output chip: opens the automation thread at the output card; the copy button copies it. */
+export function OutputChip({
+	run,
+	onOpenThread,
+}: {
+	run: AutomationRun
+	onOpenThread: (threadId: string, jump?: AutomationJump) => void
+}) {
+	const [copied, setCopied] = useState<"yes" | "no">()
+	const copy = async () => {
+		const text = await readFinalOutput(run.id, run.output ?? "")
+		try {
+			if (!text) throw new Error("empty")
+			await navigator.clipboard.writeText(text)
+			setCopied("yes")
+		} catch {
+			setCopied("no")
+		}
+		setTimeout(() => setCopied(undefined), 1500)
+	}
+	return (
+		// biome-ignore lint/a11y/noStaticElementInteractions: keeps clicks on the chip from opening the row too
+		<span
+			className="inline-flex h-5 max-w-full items-stretch overflow-hidden rounded-xs border border-editor-group-border bg-input-background/50 text-[11px]"
+			data-testid="automation-output-chip"
+			onClick={(event) => event.stopPropagation()}
+			onKeyDown={(event) => event.stopPropagation()}>
+			<button
+				className="flex min-w-0 cursor-pointer items-center gap-1 border-0 bg-transparent px-1.5 text-foreground hover:bg-list-hover focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-(--vscode-focusBorder)"
+				disabled={!run.threadId}
+				onClick={() => run.threadId && onOpenThread(run.threadId, "output")}
+				title={run.output ? firstLine(run.output, 200) : "Open the final output"}
+				type="button">
+				<span aria-hidden className="codicon codicon-output text-[11px]!" />
+				Output
+			</button>
+			<button
+				aria-label={copied === "yes" ? "Copied" : copied === "no" ? "Nothing to copy" : "Copy the final output"}
+				className="flex w-5 cursor-pointer items-center justify-center border-0 border-l border-editor-group-border bg-transparent text-description hover:bg-list-hover hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-(--vscode-focusBorder)"
+				onClick={() => void copy()}
+				title={copied === "yes" ? "Copied" : copied === "no" ? "Nothing to copy" : "Copy the final output"}
+				type="button">
+				<span aria-hidden className={cn("codicon text-[11px]!", copied === "yes" ? "codicon-check" : "codicon-copy")} />
+			</button>
+		</span>
+	)
+}
+
+/**
+ * The unfolded row: each step with a status square, its title and its threads nested (click to open). The
+ * running step also shows its live subthreads: Together members, the step thread's subagents, and For each
+ * items with the step each is on. Steps not started have a dashed square.
+ */
+export function RunStepList({
+	run,
+	runs,
+	history,
+	onOpenThread,
+}: {
+	run: AutomationRun
+	runs: readonly AutomationRun[]
+	history: readonly HistoryItem[]
+	onOpenThread: (threadId: string, jump?: AutomationJump) => void
+}) {
+	const { navigateToTaskGroup } = useExtensionState()
+	const live = isLiveRun(run)
+	const nestedClass =
+		"flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-1 py-px text-left text-[11px] text-description hover:bg-list-hover hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-(--vscode-focusBorder)"
+	return (
+		<ol
+			className="m-0 mt-1 flex list-none flex-col gap-px p-0"
+			data-testid="automation-run-steps"
+			onClick={(event) => event.stopPropagation()}
+			onKeyDown={(event) => event.stopPropagation()}>
+			{run.steps.map((step) => {
+				const status = liveStepStatus(step)
+				const started = status !== "pending" && status !== "skipped"
+				const running = live && (status === "running" || status === "waiting")
+				const threads = started ? step.threads.filter((thread) => thread.threadId) : []
+				return (
+					<li className="min-w-0" data-testid={`automation-run-step-${step.id}`} key={step.id}>
+						<div className="flex min-w-0 items-center gap-1.5 px-1 py-px text-[12px]">
+							<StatusSquare status={status} />
+							<span className={cn("min-w-0 flex-1 truncate", started ? "text-foreground" : "text-description")}>
+								{step.title}
+							</span>
+							{step.kind === "checkpoint" && step.choice && (
+								<span className="min-w-0 max-w-[45%] shrink truncate text-[11px] text-description">
+									{step.choice}
+								</span>
+							)}
+						</div>
+						{(threads.length > 0 || (running && !!step.items?.length)) && (
+							<ul className="m-0 list-none py-0 pr-0 pl-4">
+								{threads.map((thread) => {
+									const agents = running ? subagentsOf(history, thread.threadId as string) : []
+									return (
+										<li key={thread.id}>
+											{(step.threads.length > 1 || step.kind !== "thread") && (
+												<button
+													className={nestedClass}
+													onClick={() => onOpenThread(thread.threadId as string)}
+													title={`Open ${thread.title}`}
+													type="button">
+													<StatusSquare small status={thread.status} />
+													<span className="ph-no-capture min-w-0 truncate">{thread.title}</span>
+												</button>
+											)}
+											{step.kind === "thread" && step.threads.length === 1 && (
+												<button
+													className={nestedClass}
+													onClick={() => onOpenThread(thread.threadId as string)}
+													title={`Open ${thread.title}`}
+													type="button">
+													<span aria-hidden className="codicon codicon-comment text-[10px]!" />
+													<span className="min-w-0 truncate">
+														{thread.status === "waiting" && thread.question
+															? `Asks: ${thread.question.text}`
+															: "Open its thread"}
+													</span>
+												</button>
+											)}
+											{agents.length > 0 && (
+												<ul className="m-0 list-none py-0 pr-0 pl-4">
+													{agents.map((agent) => (
+														<li key={agent.id}>
+															<button
+																className={nestedClass}
+																onClick={() => onOpenThread(agent.id)}
+																title={`Open ${agent.title || agent.task}`}
+																type="button">
+																<span
+																	aria-hidden
+																	className="codicon codicon-hubot text-[10px]!"
+																/>
+																<span className="ph-no-capture min-w-0 truncate">
+																	{agent.title?.trim() || firstLine(agent.task, 80)}
+																</span>
+															</button>
+														</li>
+													))}
+												</ul>
+											)}
+										</li>
+									)
+								})}
+								{started &&
+									step.items?.map((item) => {
+										const threadId = itemThreadId(runs, item.runId)
+										return (
+											<li key={item.item}>
+												<button
+													className={nestedClass}
+													disabled={!threadId && !item.taskGroupId}
+													onClick={() =>
+														threadId
+															? onOpenThread(threadId)
+															: item.taskGroupId && navigateToTaskGroup(item.taskGroupId)
+													}
+													title={item.item}
+													type="button">
+													<StatusSquare small status={item.status} />
+													<span className="ph-no-capture min-w-0 shrink truncate">{item.label}</span>
+													{item.at && item.status !== "done" && (
+														<span className="min-w-0 flex-1 truncate opacity-80">· {item.at}</span>
+													)}
+												</button>
+											</li>
+										)
+									})}
+							</ul>
+						)}
+					</li>
+				)
+			})}
+		</ol>
+	)
+}

@@ -187,11 +187,18 @@ const WhereSection = ({ item, messages }: { item: HistoryItem; messages: readonl
 
 // ---- Agents ----
 
-const KIND_LABEL: Record<AgentRow["kind"], string> = { side: "Side thread", btw: "Side question", subagent: "Subagent" }
+const KIND_LABEL: Record<AgentRow["kind"], string> = {
+	side: "Side thread",
+	btw: "Side question",
+	subagent: "Subagent",
+	step: "Step thread",
+}
 
 const KindIcon = ({ kind }: { kind: AgentRow["kind"] }) =>
 	kind === "subagent" ? (
 		<span aria-hidden className="codicon codicon-hubot shrink-0 text-[12px] text-description" />
+	) : kind === "step" ? (
+		<span aria-hidden className="codicon codicon-run-all shrink-0 text-[12px] text-description" />
 	) : kind === "btw" ? (
 		<MessageSquareDashedIcon aria-hidden className="size-3 shrink-0 text-description" />
 	) : (
@@ -238,6 +245,11 @@ const AgentRowView = ({
 			else void openTask(row.id)
 			return
 		}
+		// A step thread is a thread of its own, not a side thread of the automation.
+		if (row.kind === "step") {
+			void openTask(row.id)
+			return
+		}
 		if (row.tucked) void reopenSideThread(row.id).catch(() => undefined)
 		openSideThread(mainId, row.id)
 	}
@@ -277,7 +289,7 @@ const AgentRowView = ({
 						className={cn(
 							META_CLASS,
 							row.status === "waiting" && !row.tucked && "text-warning",
-							(live || (row.kind !== "subagent" && !row.tucked)) &&
+							((live && row.kind !== "step") || (row.kind !== "subagent" && row.kind !== "step" && !row.tucked)) &&
 								"group-hover/agent:hidden group-focus-within/agent:hidden",
 						)}>
 						{agentMeta(row, now)}
@@ -297,7 +309,7 @@ const AgentRowView = ({
 						<span aria-hidden className="codicon codicon-debug-stop text-[13px]" />
 					</button>
 				)}
-				{row.kind !== "subagent" && !row.tucked && (
+				{row.kind !== "subagent" && row.kind !== "step" && !row.tucked && (
 					<button
 						aria-label={`Close ${row.title}`}
 						className={cn(ROW_ICON_BUTTON_CLASS, "mr-1 hidden group-hover/agent:flex group-focus-within/agent:flex")}
@@ -360,7 +372,7 @@ const AgentsSection = ({
 					<span className="min-w-0 flex-1 truncate">{showMore ? "Show less" : `Show ${more.length} more`}</span>
 				</button>
 			)}
-			{onNewSideThread && !item.isSubagent && (
+			{onNewSideThread && !item.isSubagent && !item.automation && (
 				<button className={ACTION_ROW_CLASS} onClick={onNewSideThread} type="button">
 					<SplitIcon aria-hidden className="size-3 shrink-0" />
 					<span className="min-w-0 flex-1 truncate">New side thread</span>

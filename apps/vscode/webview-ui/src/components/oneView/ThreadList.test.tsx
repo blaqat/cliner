@@ -1,7 +1,9 @@
 import type { HistoryItem } from "@shared/HistoryItem"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { automationItem, runningRun, stepItems } from "@/components/automations/automationRunFixtures"
 import { expectCenteredSpine } from "@/components/inbox/treeGeometry.testUtils"
+import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
 import { ThreadList } from "./ThreadList"
 
 const mocks = vi.hoisted(() => ({
@@ -14,6 +16,10 @@ const mocks = vi.hoisted(() => ({
 
 vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: () => mocks.state }))
 vi.mock("@/services/grpc-client", () => ({
+	AutomationServiceClient: {
+		subscribeToAutomationRuns: () => () => {},
+		listAutomations: async () => ({ automations: [] }),
+	},
 	TaskServiceClient: {
 		toggleTaskSettled: (request: unknown) => mocks.toggleTaskSettled(request),
 		toggleTaskStashed: (request: unknown) => mocks.toggleTaskStashed(request),
@@ -358,5 +364,39 @@ describe("ThreadList", () => {
 		expect(screen.getByTestId("one-view-no-matches")).toHaveTextContent("Type to search messages and notes.")
 		fireEvent.click(screen.getByTestId("one-view-no-matches-clear"))
 		expect(screen.queryByTestId("one-view-no-matches")).toBeNull()
+	})
+	it("an automation thread is one row with its run's pills; its step threads aren't listed again", async () => {
+		const run = runningRun()
+		mocks.state.taskHistory = [
+			automationItem(run, { ts: NOW - 60_000, taskGroupId: undefined }),
+			...stepItems(run).map((step) => ({ ...step, ts: NOW - 30_000, taskGroupId: undefined })),
+		]
+		setAutomationRunsForTest([run])
+		const { onOpenThread } = renderList()
+		const row = rowFor("auto-run-a")
+		expect(within(row).getByTestId("automation-run-pills")).toBeInTheDocument()
+		expect(rowFor("t-build")).toBeUndefined()
+		expect(screen.getAllByTestId("one-view-row")).toHaveLength(1)
+		fireEvent.click(row)
+		expect(onOpenThread).toHaveBeenCalledWith("auto-run-a")
+
+		// A message hit in a step thread rolls up to the automation's row.
+		mocks.searchHistory.mockResolvedValue({
+			results: [
+				{
+					kind: "message",
+					id: "m",
+					title: "Build",
+					threadId: "t-build",
+					snippet: "retry the gateway",
+					author: "agent",
+					ts: 1,
+				},
+			],
+		})
+		fireEvent.change(screen.getByTestId("one-view-search"), { target: { value: "gateway" } })
+		await waitFor(() => expect(within(rowFor("auto-run-a")).getByTestId("one-view-row-line")).toHaveTextContent("gateway"))
+		expect(rowFor("t-build")).toBeUndefined()
+		setAutomationRunsForTest([])
 	})
 })

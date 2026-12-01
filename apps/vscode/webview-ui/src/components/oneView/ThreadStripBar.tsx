@@ -1,4 +1,5 @@
 import { type ReactNode, useLayoutEffect, useRef, useState } from "react"
+import { AutomationGlyph } from "@/components/automations/AutomationRunParts"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import type { InboxRow } from "@/components/inbox/inboxUtils"
 import { cn } from "@/lib/utils"
@@ -77,6 +78,7 @@ export const ThreadStripBar = ({
 				title={title}
 				type="button">
 				<RowStatusIcon row={row} />
+				{row.item.automation && <AutomationGlyph className="text-[11px]!" />}
 				<span className="ph-no-capture min-w-0 truncate">{title}</span>
 			</button>
 		)

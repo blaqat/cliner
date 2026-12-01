@@ -1,6 +1,7 @@
 import { GetTaskGroupResponse } from "@shared/proto/cline/task_group"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { automationItem, runningRun, stepItems } from "@/components/automations/automationRunFixtures"
 import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
 import { getComposerPageTaskGroup, getComposerTaskGroup, setComposerTaskGroup } from "./composerTaskGroup"
 import { orderTimeline, TaskGroupView } from "./TaskGroupView"
@@ -37,7 +38,10 @@ vi.mock("@/services/grpc-client", () => ({
 		showTaskWithId: (request: unknown) => mocks.showTaskWithId(request),
 		toggleTaskSettled: (request: unknown) => mocks.toggleTaskSettled(request),
 	},
-	AutomationServiceClient: { subscribeToAutomationRuns: () => () => {} },
+	AutomationServiceClient: {
+		subscribeToAutomationRuns: () => () => {},
+		listAutomations: async () => ({ automations: [] }),
+	},
 	WorktreeServiceClient: { threadWorktreeAction: async () => ({ json: '{"summary":{"changedFiles":0,"commits":0}}' }) },
 }))
 
@@ -224,6 +228,50 @@ describe("TaskGroupView", () => {
 		}
 		act(() => setComposerTaskGroup(undefined))
 		consumeNewNoteRequest()
+	})
+
+	it("a run with an automation thread is a row in the timeline, not a run block; its step threads aren't listed", async () => {
+		const run = { ...runningRun(), taskGroupId: "g1" }
+		const old = { ...runningRun("old"), threadId: undefined, title: "Older run" }
+		const steps = stepItems(run)
+		setAutomationRunsForTest([old, run])
+		mocks.state.taskHistory = [automationItem(run), ...steps]
+		mocks.getTaskGroup.mockResolvedValue(
+			GetTaskGroupResponse.fromPartial({
+				...FIXTURE,
+				threads: [
+					...FIXTURE.threads,
+					{
+						threadId: "auto-run-a",
+						title: run.title,
+						task: "/ticket-to-pr",
+						ts: NOW,
+						startedTs: NOW - 1,
+						read: [],
+						wrote: [],
+					},
+					...steps.map((step) => ({
+						threadId: step.id,
+						title: step.title,
+						task: step.task,
+						ts: NOW,
+						startedTs: NOW,
+						parentTaskId: "auto-run-a",
+						read: [],
+						wrote: [],
+					})),
+				],
+			}),
+		)
+		await renderView()
+		expect(screen.getByTestId("task-group-runs")).toHaveTextContent("Automations · 1")
+		expect(screen.getByTestId("run-block-old")).toBeInTheDocument()
+		expect(screen.queryByTestId("run-block-run-a")).not.toBeInTheDocument()
+		const row = screen.getByTestId("task-group-automation-row")
+		expect(within(row).getByTestId("automation-run-pills")).toBeInTheDocument()
+		const timeline = screen.getByTestId("task-group-timeline")
+		expect(timeline).not.toHaveTextContent("Plan A")
+		setAutomationRunsForTest([])
 	})
 
 	it("renders the breadcrumb, title, counts and tags from getTaskGroup", async () => {

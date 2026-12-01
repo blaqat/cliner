@@ -1,5 +1,7 @@
 import { CheckIcon } from "lucide-react"
 import type { KeyboardEvent, ReactNode } from "react"
+import { AutomationThreadRow } from "@/components/automations/AutomationThreadRow"
+import { runForAutomationThread } from "@/components/automations/automationRunView"
 import type { InboxRow } from "@/components/inbox/inboxUtils"
 import { SessionStatusIcon } from "@/components/inbox/SessionStatusIcon"
 import { toggleTaskSettled, toggleTaskStashed } from "@/components/inbox/sessionActions"
@@ -9,6 +11,8 @@ import { threadStatusLabel } from "@/components/inbox/threadStatus"
 import { treeRowStyle } from "@/components/inbox/treeGeometry"
 import type { SearchRow } from "@/components/search/searchUtils"
 import type { EffectiveTag } from "@/components/taskGroup/effectiveThreadTags"
+import { useExtensionState } from "@/context/ExtensionStateContext"
+import { useAutomationRuns } from "@/hooks/useAutomationRuns"
 import { cn } from "@/lib/utils"
 import { findSubstringRegions } from "@/utils/highlight"
 import { formatListTime, listTimeTitle } from "./listTime"
@@ -93,7 +97,58 @@ interface ThreadRowProps {
 }
 
 /** Status, title and time over its tags and last line ("You: …", "Agent: …", "Needs you: …"); hover swaps the time for Stash and Settle. */
-export const ThreadRow = ({ row, now, current, onOpen, hit, query = "", tags = [] }: ThreadRowProps) => {
+export const ThreadRow = (props: ThreadRowProps) =>
+	props.row.item.automation ? <AutomationListRow {...props} /> : <PlainThreadRow {...props} />
+
+/**
+ * An automation thread: its run's pills, question, failure or output under the title (see
+ * AutomationThreadRow). Its step threads aren't listed again; they're in its unfolded body, and search hits
+ * in them roll up to it.
+ */
+const AutomationListRow = ({ row, now, current, onOpen, hit, query = "", tags = [] }: ThreadRowProps) => {
+	const runs = useAutomationRuns()
+	const { taskHistory } = useExtensionState()
+	const { item, settled, activityTs } = row
+	const run = runForAutomationThread(runs, item)
+	const title = item.title?.trim() || run?.title || item.task
+	const snippet = hit?.snippet ? focusSnippet(hit.snippet, query) : undefined
+	return (
+		<AutomationThreadRow
+			current={current}
+			detail={
+				(tags.length > 0 || snippet) && (
+					<div className="flex min-w-0 items-center gap-1 overflow-hidden text-[11px] leading-4">
+						<RowTagChips tags={tags} />
+						{snippet && (
+							<span className="ph-no-capture min-w-0 truncate text-description" data-testid="one-view-row-line">
+								<Hit query={query} text={snippet} />
+							</span>
+						)}
+					</div>
+				)
+			}
+			history={taskHistory ?? []}
+			item={item}
+			meta={
+				<span
+					className="shrink-0 text-[10px] text-description tabular-nums"
+					data-testid="one-view-row-time"
+					title={listTimeTitle(row, now)}>
+					{formatListTime(activityTs, now)}
+				</span>
+			}
+			onOpen={onOpen}
+			rowAttrs={{ [ROW_ATTR]: "" }}
+			run={run}
+			runs={runs}
+			settled={settled}
+			testId="one-view-row"
+			titleNode={query ? <Hit query={query} text={title} /> : undefined}
+		/>
+	)
+}
+
+const PlainThreadRow = ({ row, now, current, onOpen, hit, query = "", tags = [] }: ThreadRowProps) => {
 	const { item, settled, activityTs } = row
 	const title = item.title?.trim() || item.task
 	const line = rowLine(row, now)

@@ -50,7 +50,7 @@ export function runStatusText(run: AutomationRun): string {
 		case "waiting":
 			return "Waiting for you"
 		case "paused":
-			return "Paused"
+			return at ? `Paused before step ${at.number}` : "Paused"
 		case "done":
 			return "Done"
 		case "failed":

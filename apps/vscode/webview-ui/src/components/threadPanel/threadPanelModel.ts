@@ -22,7 +22,8 @@ export function changedFiles(messages: readonly ClineMessage[]): string[] {
 	return [...paths]
 }
 
-export type AgentKind = "side" | "btw" | "subagent"
+/** "step": an automation step's thread under its automation thread (not forked, no side-thread actions). */
+export type AgentKind = "side" | "btw" | "subagent" | "step"
 
 export interface AgentRow {
 	id: string
@@ -39,7 +40,7 @@ export interface AgentRow {
 	cost?: number
 }
 
-/** Side threads (any kind) forked from this thread, plus its subagents, newest activity first. */
+/** Side threads (any kind) forked from this thread, an automation's step threads, plus its subagents, newest activity first. */
 export function buildAgentRows(
 	threadId: string,
 	history: readonly HistoryItem[],
@@ -51,10 +52,10 @@ export function buildAgentRows(
 		.filter((item) => item.parentTaskId === threadId && !item.isSubagent)
 		.map((item) => ({
 			id: item.id,
-			kind: item.sideKind === "btw" ? "btw" : "side",
-			title: asideTitle(item),
+			kind: item.automationStep ? "step" : item.sideKind === "btw" ? "btw" : "side",
+			title: item.automationStep ? item.title?.trim() || asideTitle(item) : asideTitle(item),
 			status: threadStatusFor(derived, item.id),
-			tucked: !!item.sideClosedAt || item.sideKind === "btw",
+			tucked: !item.automationStep && (!!item.sideClosedAt || item.sideKind === "btw"),
 			ts: item.ts,
 		}))
 	const byId = new Map(history.map((item) => [item.id, item]))
