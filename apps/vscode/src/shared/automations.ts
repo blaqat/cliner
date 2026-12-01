@@ -750,7 +750,8 @@ export interface AutomationRun {
 }
 
 /** Why a run's controls are off in a window that doesn't own it. */
-export const RUN_ELSEWHERE_REASON = "Running in another VS Code window. Answer, pause or stop it there."
+export const RUN_ELSEWHERE_REASON =
+	"Running in another VS Code window. Answer, pause or stop it there; if that window closed, it's yours again within a minute."
 
 export interface AutomationRunContext {
 	text: string

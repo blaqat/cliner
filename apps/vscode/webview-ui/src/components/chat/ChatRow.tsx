@@ -41,6 +41,7 @@ import {
 	AutomationReplyToNote,
 	AutomationStepCard,
 } from "@/components/automations/AutomationThreadCards"
+import { useAutomationAcceptsAnswers } from "@/components/automations/useAutomationAcceptsAnswers"
 import { isOptionsAskActive } from "@/components/chat/chat-view/shared/buttonConfig"
 import { canRestoreWorkspaceFromMessage } from "@/components/chat/chat-view/utils/messageUtils"
 import { OptionsButtons } from "@/components/chat/OptionsButtons"
@@ -210,6 +211,8 @@ export const ChatRowContent = memo(
 		} = useExtensionState()
 		// Cloud tasks edit files inside the sandbox: there is no local editor to
 		// preview in, so diffs render inline, and no local workspace to checkpoint.
+		// An automation thread's question can't be answered while its run is paused, ended or in another window.
+		const automationAcceptsAnswers = useAutomationAcceptsAnswers(currentTaskItem)
 		const backgroundEditEnabled = backgroundEditSetting || !!currentCloudTask
 		const enableCheckpointsSetting = checkpointsSetting && !currentCloudTask
 		const [quoteButtonState, setQuoteButtonState] = useState<QuoteButtonState>({
@@ -1291,7 +1294,10 @@ export const ChatRowContent = memo(
 									<OptionsButtons
 										decisionId={message.decisionId}
 										inputValue={inputValue}
-										isActive={isOptionsAskActive(message, turnState, isLast, lastModifiedMessage)}
+										isActive={
+											isOptionsAskActive(message, turnState, isLast, lastModifiedMessage) &&
+											automationAcceptsAnswers
+										}
 										onPick={currentTaskItem?.automation ? pickOption : undefined}
 										options={options}
 										selected={selected}

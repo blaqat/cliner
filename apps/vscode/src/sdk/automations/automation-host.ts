@@ -140,6 +140,9 @@ export class AutomationsHost {
 			if (lost.length) await this.runner.lose(lost)
 			if (changed.length || removed.length) await this.runner.absorb(changed, removed)
 			else await this.runner.recover()
+			// An owner can go away without any run file changing (its window crashed while a run was paused):
+			// check again on every refresh, so a run another window no longer holds stops looking held.
+			this.checkOwnership()
 		})
 		this.writing = read.catch(() => {})
 		return read

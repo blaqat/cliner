@@ -16,6 +16,7 @@ import {
 	chipRuns,
 	chipSummary,
 	collapseAutomationEndings,
+	pausedLine,
 	readableFailure,
 	runDistinguisher,
 	runForAutomationThread,
@@ -136,6 +137,18 @@ describe("the composer's automations chip", () => {
 	it("lists paused runs too, but not For each items on their own", () => {
 		const item = { ...runningRun("item-1"), parent: { runId: "run-h", stepId: "tickets", item: "P-1", index: 0, total: 3 } }
 		expect(chipRuns([pausedRun(), item]).map((run) => run.id)).toEqual(["run-f"])
+	})
+})
+
+describe("pausedLine", () => {
+	it("says the run is still pausing while a step finishes its turn, then where it paused", () => {
+		const paused = pausedRun()
+		expect(pausedLine(paused)).toMatch(/^Paused (after|before)/)
+		const pausing = {
+			...paused,
+			steps: paused.steps.map((step, index) => (index === 0 ? { ...step, status: "running" as const } : step)),
+		}
+		expect(pausedLine(pausing)).toBe(`Pausing: ${paused.steps[0].title} finishes its turn first`)
 	})
 })
 

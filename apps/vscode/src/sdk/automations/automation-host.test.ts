@@ -175,6 +175,30 @@ describe("AutomationsHost across windows", () => {
 		expect(b.runsForWebview().find((entry) => entry.id === run.id)?.elsewhere).toBeUndefined()
 	})
 
+	it("unmarks a paused run once its window crashed, on a refresh with no run file changing", async () => {
+		const a = makeWindow({ leaseStaleMs: 50, leaseConfirmMs: 0 })
+		const saved = await a.store.save(ticketToPr(), "workspace")
+		const run = await a.start("ticket-to-pr", { ticket: "A-10" }, { fingerprint: saved.fingerprint })
+		await settle(a)
+		await a.runner.pause(run.id)
+		await settle(a)
+		const b = makeWindow({ leaseStaleMs: 50, leaseConfirmMs: 0 })
+		await b.runner.load()
+		await new Promise((resolve) => setTimeout(resolve, 0))
+		await b.ownershipChecked()
+		expect(b.runsForWebview().find((entry) => entry.id === run.id)?.elsewhere).toBe(true)
+		// A crashes: it never gives up its lease and writes nothing more.
+		hosts.splice(hosts.indexOf(a), 1)
+		await ageLeases()
+		await b.refresh()
+		await b.refresh()
+		await b.ownershipChecked()
+		expect(b.runsForWebview().find((entry) => entry.id === run.id)).toMatchObject({ status: "paused" })
+		expect(b.runsForWebview().find((entry) => entry.id === run.id)?.elsewhere).toBeUndefined()
+		// Stop the "crashed" window's timers now that the check is done.
+		await a.dispose()
+	})
+
 	it("never deletes a run another open window holds paused", async () => {
 		const a = makeWindow()
 		const saved = await a.store.save(ticketToPr(), "workspace")

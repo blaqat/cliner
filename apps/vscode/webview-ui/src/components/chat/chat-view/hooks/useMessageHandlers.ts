@@ -957,12 +957,15 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 						provenance: typed ? composerGrants(draft.text, draft).provenance : undefined,
 					}),
 				)
+				reportAutomationSendError(currentTaskItem?.id, "")
 			} catch (error) {
 				setInputValue(draft.text)
 				setQuotes(draft.quotes)
 				setMessageTags(draft.messageTags)
 				setSelectedImages(draft.images)
 				setSelectedFiles(draft.files)
+				// The pick didn't go through: the composer says why, so the button doesn't look ignored.
+				reportAutomationSendError(currentTaskItem?.id, error instanceof Error ? error.message : String(error))
 				throw error
 			}
 		},

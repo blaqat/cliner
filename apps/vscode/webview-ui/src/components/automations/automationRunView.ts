@@ -141,6 +141,14 @@ export function stepOn(run: AutomationRun): AutomationRunStep | undefined {
 	)
 }
 
+/** "Paused after Research", or "Pausing: Research finishes its turn" while a step is still going. */
+export function pausedLine(run: AutomationRun): string {
+	const going = run.steps.find((step) => step.status === "running" || step.status === "waiting")
+	if (going) return `Pausing: ${going.title} finishes its turn first`
+	const after = lastFinishedStep(run)
+	return after ? `Paused after ${after.title}` : "Paused before the first step"
+}
+
 /** One short line under the row (or in the chip's popover) when nothing more specific shows. */
 export function runStatusLine(run: AutomationRun): string {
 	switch (run.status) {
@@ -150,10 +158,8 @@ export function runStatusLine(run: AutomationRun): string {
 		}
 		case "waiting":
 			return "Needs you"
-		case "paused": {
-			const after = lastFinishedStep(run)
-			return after ? `Paused after ${after.title}` : "Paused before the first step"
-		}
+		case "paused":
+			return pausedLine(run)
 		case "done":
 			return "Done"
 		case "failed": {

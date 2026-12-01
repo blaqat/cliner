@@ -2015,9 +2015,13 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 										? "Add context for this run (optional): notes, @files, images"
 										: automationThreadState && "placeholder" in automationThreadState
 											? automationThreadState.placeholder
-											: automationThreadClosed
-												? "This automation has ended"
-												: placeholderText
+											: automationThreadState?.kind === "elsewhere"
+												? "Running in another VS Code window"
+												: automationThreadState?.kind === "unknown"
+													? "This automation's run isn't loaded"
+													: automationThreadClosed
+														? "This automation has ended"
+														: placeholderText
 							}
 							ref={(el) => {
 								if (typeof ref === "function") {

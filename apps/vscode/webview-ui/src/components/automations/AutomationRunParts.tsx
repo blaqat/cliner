@@ -12,9 +12,9 @@ import {
 	firstLine,
 	INLINE_OPTIONS,
 	itemThreadId,
-	lastFinishedStep,
 	liveStepStatus,
 	PILL_TONE,
+	pausedLine,
 	RUN_DOT_TONE,
 	RUN_STATUS_WORDS,
 	type RunQuestion,
@@ -304,7 +304,6 @@ export function RunEndLine({ run }: { run: AutomationRun }) {
 	if (run.status !== "failed" && run.status !== "paused" && run.status !== "stopped") return null
 	const failure = run.status === "failed" ? runFailure(run) : undefined
 	const step = failure?.stepId ? run.steps.find((candidate) => candidate.id === failure.stepId) : undefined
-	const after = lastFinishedStep(run)
 	const stoppedAt = run.status === "stopped" ? stepOn(run) : undefined
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: keeps clicks on Retry or Resume from opening the row
@@ -357,8 +356,7 @@ export function RunEndLine({ run }: { run: AutomationRun }) {
 				</>
 			) : (
 				<span>
-					{after ? `Paused after ${after.title}` : "Paused before the first step"}{" "}
-					<RunEndButton actions={actions} run={run} />
+					{pausedLine(run)} <RunEndButton actions={actions} run={run} />
 				</span>
 			)}
 			{!!actions.problems?.length && (
