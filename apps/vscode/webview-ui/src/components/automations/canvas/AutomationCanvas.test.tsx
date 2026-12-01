@@ -188,6 +188,68 @@ describe("AutomationCanvas", () => {
 		expect(screen.getByTestId("builder-output")).toHaveValue("{{steps.nowhere}}")
 	})
 
+	it("removing a choice argument leaves the next one's choices alone", () => {
+		const definition = ticketToPr()
+		render(
+			<Harness
+				initial={{
+					...definition,
+					arguments: [
+						...definition.arguments,
+						{ name: "env", kind: "choice", required: false, description: "", choices: ["staging", "prod"] },
+						{ name: "size", kind: "choice", required: false, description: "", choices: ["small", "large"] },
+					],
+				}}
+			/>,
+		)
+		fireEvent.click(card("@inputs"))
+		fireEvent.click(screen.getByRole("button", { name: "Remove env" }))
+		const survivor = within(screen.getByTestId("builder-arg-size")).getByLabelText("Choices")
+		expect(survivor).toHaveValue("small, large")
+		fireEvent.focus(survivor)
+		fireEvent.blur(survivor)
+		expect(latest.arguments.slice(2)).toEqual([
+			{ name: "size", kind: "choice", required: false, description: "", choices: ["small", "large"] },
+		])
+	})
+
+	it("says when an Ask you's choices source moved below it, and offers fixed choices", () => {
+		render(<Harness initial={ticketToPr()} />)
+		card("plan").focus()
+		key(card("plan"), "ArrowDown", { altKey: true })
+		expect(ids()).toEqual(["task", "research", "pick", "plan", "build"])
+		fireEvent.click(card("pick"))
+		expect(screen.getByTestId("builder-choices-from-pick")).toHaveValue("plan")
+		expect(screen.getByTestId("builder-choices-missing-pick")).toHaveTextContent(
+			"“Plan” runs after this step now, so its threads can't be the choices.",
+		)
+		fireEvent.click(screen.getByRole("button", { name: "use fixed choices" }))
+		const pick = latest.steps[2]
+		expect(pick.kind === "checkpoint" && pick.choicesFrom).toBe("")
+		expect(screen.queryByTestId("builder-choices-missing-pick")).not.toBeInTheDocument()
+		expect(validateAutomation(latest).filter((issue) => issue.at === "pick")).toEqual([])
+	})
+
+	it("removing a thread from a together's editor has the same Undo as Delete", () => {
+		render(<Harness initial={ticketToPr()} />)
+		fireEvent.click(card("plan"))
+		fireEvent.click(screen.getByTestId("builder-add-member-plan"))
+		const plan = () => {
+			const step = latest.steps[2]
+			return step.kind === "together" ? step.threads.map((thread) => thread.id) : []
+		}
+		expect(plan()).toEqual(["plan-a", "plan-b", "plan-c"])
+		fireEvent.click(screen.getByRole("button", { name: "Remove Plan A" }))
+		expect(plan()).toEqual(["plan-b", "plan-c"])
+		// The together's editor stays open, and Undo brings the thread back with its settings.
+		expect(screen.getByTestId("builder-inspector")).toBeInTheDocument()
+		expect(screen.getByTestId("builder-undo")).toHaveTextContent("Deleted “Plan A”")
+		fireEvent.click(within(screen.getByTestId("builder-undo")).getByRole("button", { name: "Undo" }))
+		expect(plan()).toEqual(["plan-a", "plan-b", "plan-c"])
+		const step = latest.steps[2]
+		expect(step.kind === "together" && step.threads[0].model).toBe("Opus 5.5")
+	})
+
 	it("edits where an Ask you's typed answers go", () => {
 		render(<Harness initial={shipTickets()} />)
 		fireEvent.click(card("review"))

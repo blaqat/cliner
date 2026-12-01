@@ -27,10 +27,11 @@ export const NodeInspector = forwardRef<
 		onMove: (by: -1 | 1) => void
 		onDelete: () => void
 		onOpenMember: (id: string) => void
+		onRemoveMember: (id: string) => void
 		className?: string
 		style?: React.CSSProperties
 	}
->(({ definition, node, issues, onChange, onClose, onMove, onDelete, onOpenMember, className, style }, ref) => {
+>(({ definition, node, issues, onChange, onClose, onMove, onDelete, onOpenMember, onRemoveMember, className, style }, ref) => {
 	const step = nodeStep(definition, node)
 	const member = nodeMember(definition, node)
 	const label = nodeLabel(definition, node)
@@ -119,6 +120,7 @@ export const NodeInspector = forwardRef<
 						})
 					}
 					onOpenMember={onOpenMember}
+					onRemoveMember={onRemoveMember}
 					step={step}
 				/>
 			)}

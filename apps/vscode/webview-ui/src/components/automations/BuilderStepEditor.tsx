@@ -393,12 +393,15 @@ export function BuilderStepEditor({
 	onChange,
 	member,
 	onOpenMember,
+	onRemoveMember,
 }: {
 	definition: AutomationDefinition
 	step: AutomationStep
 	onChange: (next: AutomationStep) => void
 	member?: number
 	onOpenMember?: (id: string) => void
+	/** Removes a Together thread the way the canvas deletes a node, with its Undo. */
+	onRemoveMember?: (id: string) => void
 }) {
 	const placeholders = placeholdersBefore(definition, step.id)
 	const titleField = (
@@ -522,7 +525,11 @@ export function BuilderStepEditor({
 									aria-label={`Remove ${t.title || "thread"}`}
 									className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-xs border-0 bg-transparent p-0 text-description hover:bg-list-hover hover:text-foreground disabled:cursor-default disabled:opacity-40"
 									disabled={step.threads.length <= 2}
-									onClick={() => onChange({ ...step, threads: step.threads.filter((_, i) => i !== index) })}
+									onClick={() =>
+										onRemoveMember
+											? onRemoveMember(t.id)
+											: onChange({ ...step, threads: step.threads.filter((_, i) => i !== index) })
+									}
 									title={step.threads.length <= 2 ? "Together needs at least 2 threads" : "Remove"}
 									type="button">
 									<span aria-hidden className="codicon codicon-close text-[12px]" />
@@ -550,12 +557,24 @@ export function BuilderStepEditor({
 			)
 		}
 		case "checkpoint": {
-			const groups = definition.steps
-				.slice(
-					0,
-					definition.steps.findIndex((candidate) => candidate.id === step.id),
-				)
-				.filter((candidate) => candidate.kind === "together")
+			// The same sources validation accepts: earlier Together steps, in the same item run after For each.
+			const index = definition.steps.findIndex((candidate) => candidate.id === step.id)
+			const each = eachStepIndex(definition.steps)
+			const groups = definition.steps.filter(
+				(candidate, i) => candidate.kind === "together" && i < index && !(each >= 0 && index > each && i < each),
+			)
+			// A source that moved below this step, or was deleted, stays stored until you pick again: say so.
+			const missingSource = !!step.choicesFrom && !groups.some((group) => group.id === step.choicesFrom)
+			const sourceIndex = definition.steps.findIndex((candidate) => candidate.id === step.choicesFrom)
+			const source = definition.steps[sourceIndex]
+			const missingTitle = source?.title || step.choicesFrom
+			const missingWhy = !source
+				? `The step “${step.choicesFrom}” is gone, so it can't give the choices.`
+				: source.kind !== "together"
+					? `“${missingTitle}” isn't a Threads together step, so it can't give the choices.`
+					: sourceIndex > index
+						? `“${missingTitle}” runs after this step now, so its threads can't be the choices.`
+						: `“${missingTitle}” runs before For each, so each item can't pick from its threads.`
 			return (
 				<div>
 					{titleField}
@@ -570,6 +589,7 @@ export function BuilderStepEditor({
 						<span className={LABEL_CLASS}>Choices</span>
 						<select
 							className={FIELD_CLASS}
+							data-testid={`builder-choices-from-${step.id}`}
 							onChange={(event) => onChange({ ...step, choicesFrom: event.target.value })}
 							value={step.choicesFrom}>
 							<option value="">Fixed choices (or just Continue)</option>
@@ -578,12 +598,29 @@ export function BuilderStepEditor({
 									Pick one of the threads in “{group.title}”
 								</option>
 							))}
+							{missingSource && (
+								<option value={step.choicesFrom}>“{missingTitle}” (not an earlier Threads together step)</option>
+							)}
 						</select>
 					</label>
-					{groups.length === 0 && (
-						<div className="mt-0.5 text-[11px] text-description">
-							Add a Threads together step before this one to pick between its threads.
+					{missingSource ? (
+						<div className="mt-0.5 text-[11px] text-description" data-testid={`builder-choices-missing-${step.id}`}>
+							{missingWhy}{" "}
+							{groups.length ? "Pick another above, or " : "Add a Threads together step before this one, or "}
+							<button
+								className="cursor-pointer border-0 bg-transparent p-0 text-[11px] text-link hover:underline"
+								onClick={() => onChange({ ...step, choicesFrom: "" })}
+								type="button">
+								use fixed choices
+							</button>
+							.
 						</div>
+					) : (
+						groups.length === 0 && (
+							<div className="mt-0.5 text-[11px] text-description">
+								Add a Threads together step before this one to pick between its threads.
+							</div>
+						)
 					)}
 					{!step.choicesFrom && (
 						<label className="block">

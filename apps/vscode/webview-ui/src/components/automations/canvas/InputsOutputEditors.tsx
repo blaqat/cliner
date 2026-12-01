@@ -5,7 +5,7 @@ import {
 	CONTEXT_PLACEHOLDER,
 	eachStepIndex,
 } from "@shared/automations"
-import { useState } from "react"
+import { useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import { FIELD_CLASS, PromptField, placeholdersForOutput } from "../BuilderStepEditor"
 
@@ -18,7 +18,14 @@ function ArgumentRow({
 	onChange: (next: AutomationArgument) => void
 	onRemove: () => void
 }) {
-	const [choices, setChoices] = useState((arg.choices ?? []).join(", "))
+	const saved = (arg.choices ?? []).join(", ")
+	const [choices, setChoices] = useState(saved)
+	// The draft follows the argument when it changes from outside (undo, a prompt edit, a removed row above).
+	const [draftOf, setDraftOf] = useState(saved)
+	if (draftOf !== saved) {
+		setDraftOf(saved)
+		setChoices(saved)
+	}
 	return (
 		<div
 			className="mb-1.5 rounded-xs border border-editor-group-border px-2 py-1.5"
@@ -113,6 +120,13 @@ export function InputsEditor({
 	definition: AutomationDefinition
 	onChange: (next: AutomationDefinition) => void
 }) {
+	// Rows keep their identity across removals, so a row's local draft never lands on another argument.
+	// Names can't be keys: they change as you type and can repeat while you do.
+	const keys = useRef<number[]>([])
+	const nextKey = useRef(0)
+	if (keys.current.length !== definition.arguments.length) {
+		keys.current = definition.arguments.map(() => nextKey.current++)
+	}
 	return (
 		<div>
 			<div className="mt-1.5 mb-1 flex items-center text-[11px] text-description">
@@ -120,12 +134,13 @@ export function InputsEditor({
 				<button
 					className="ml-auto cursor-pointer border-0 bg-transparent p-0 text-[11px] text-link hover:underline"
 					data-testid="builder-add-arg"
-					onClick={() =>
+					onClick={() => {
+						keys.current = [...keys.current, nextKey.current++]
 						onChange({
 							...definition,
 							arguments: [...definition.arguments, { name: "", kind: "text", required: false, description: "" }],
 						})
-					}
+					}}
 					type="button">
 					＋ Argument
 				</button>
@@ -138,12 +153,14 @@ export function InputsEditor({
 			{definition.arguments.map((arg, index) => (
 				<ArgumentRow
 					arg={arg}
-					// biome-ignore lint/suspicious/noArrayIndexKey: arguments are edited in place, and their names change as you type
-					key={index}
+					key={keys.current[index]}
 					onChange={(next) =>
 						onChange({ ...definition, arguments: definition.arguments.map((a, i) => (i === index ? next : a)) })
 					}
-					onRemove={() => onChange({ ...definition, arguments: definition.arguments.filter((_, i) => i !== index) })}
+					onRemove={() => {
+						keys.current = keys.current.filter((_, i) => i !== index)
+						onChange({ ...definition, arguments: definition.arguments.filter((_, i) => i !== index) })
+					}}
 				/>
 			))}
 			<div className="text-[11px] text-description">

@@ -173,7 +173,8 @@ export function AutomationCanvas({
 		setAnnouncement(`Moved ${nodeLabel(definition, node)} ${by < 0 ? "up" : "down"}.`)
 	}
 
-	const remove = (node: CanvasNodeInfo) => {
+	/** Deletes a node with an inline Undo. `from` keeps the inspector it was removed from open (a Together's thread list). */
+	const remove = (node: CanvasNodeInfo, from?: CanvasNodeInfo) => {
 		const result = removeNode(definition, node)
 		if ("reason" in result) {
 			setNotice({ key: node.key, text: result.reason })
@@ -190,11 +191,12 @@ export function AutomationCanvas({
 			before: definition,
 			after: result.definition,
 			label: result.label,
-			key: node.key,
+			key: from?.key ?? node.key,
 			at: node.kind === "member" && node.parent ? { under: node.parent } : { gap: node.stepIndex },
 		})
-		setInspecting(false)
 		setAnnouncement(`Deleted ${result.label}. Undo with ${mod}Z.`)
+		if (from) return
+		setInspecting(false)
 		if (next) select(next.key, { focus: true })
 	}
 
@@ -318,14 +320,15 @@ export function AutomationCanvas({
 
 	const sideTop = open && side && selectedNode ? (layout.boxes[selectedNode.key]?.y ?? 0) : 0
 	const height = Math.max(layout.height, open && side ? sideTop + (heights[SIDE_INSPECTOR] ?? 0) + 8 : 0)
+	// Under the together a thread left; below its inline inspector when that is open there (a removal from it).
+	const underBox = undoable && "under" in undoable.at ? layout.boxes[undoable.at.under] : undefined
+	const belowBox =
+		underBox && open && !side && layout.inspector && layout.inspector.key === selectedNode?.key ? layout.inspector : underBox
 	const undoAnchor = undoable
 		? "gap" in undoable.at
 			? layout.handles.find((handle) => "gap" in undoable.at && handle.index === undoable.at.gap)
-			: layout.boxes[undoable.at.under]
-				? {
-						x: layout.boxes[undoable.at.under].x + layout.boxes[undoable.at.under].width / 2,
-						y: layout.boxes[undoable.at.under].y + layout.boxes[undoable.at.under].height + 10,
-					}
+			: underBox && belowBox
+				? { x: underBox.x + underBox.width / 2, y: belowBox.y + belowBox.height + 10 }
 				: undefined
 		: undefined
 	const noticeBox = notice ? layout.boxes[notice.key] : undefined
@@ -350,6 +353,10 @@ export function AutomationCanvas({
 					onOpenMember={(id) => {
 						const key = byId.get(id)
 						if (key) select(key, { inspect: true, focus: "into" })
+					}}
+					onRemoveMember={(id) => {
+						const member = nodes.find((candidate) => candidate.key === byId.get(id))
+						if (member) remove(member, selectedNode)
 					}}
 					ref={ref}
 				/>
