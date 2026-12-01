@@ -445,6 +445,10 @@ export function sessionHistoryRecordToHistoryItem(item: SessionHistoryRecord): H
 	}
 }
 
+/** Tries per metadata write. The SDK already retries a few times; a starting thread can outlast that. */
+const METADATA_WRITE_ATTEMPTS = 3
+const METADATA_RETRY_MS = 40
+
 export class SdkTaskHistory {
 	private cachedHistoryHost?: VscodeSessionHost
 	private cachedHistoryHostPromise?: Promise<VscodeSessionHost>
@@ -1569,20 +1573,26 @@ export class SdkTaskHistory {
 		return this.serializeMetadataWrite(taskId, async () => {
 			try {
 				return await this.withHistoryHost(async (host) => {
-					const record = await host.get(taskId)
-					if (!record) {
-						if (policy === "required") throw new Error("That thread no longer exists.")
-						return false
+					for (let attempt = 1; ; attempt++) {
+						const record = await host.get(taskId)
+						if (!record) {
+							if (policy === "required") throw new Error("That thread no longer exists.")
+							return false
+						}
+						const patch = update(record.metadata ?? {}, record)
+						if (!patch) return false
+						const result = await host.update(taskId, { metadata: { ...record.metadata, ...patch } })
+						if (result.updated) return true
+						// The SDK refuses a write whose record changed while it was applied. A thread that is starting
+						// changes its status several times in a row, so read it again and retry before giving up.
+						if (attempt >= METADATA_WRITE_ATTEMPTS)
+							throw new Error("The thread changed in another window. Try again.")
+						await new Promise((resolve) => setTimeout(resolve, METADATA_RETRY_MS * attempt))
 					}
-					const patch = update(record.metadata ?? {}, record)
-					if (!patch) return false
-					const result = await host.update(taskId, { metadata: { ...record.metadata, ...patch } })
-					if (!result.updated) throw new Error("The thread changed in another window. Try again.")
-					return true
 				})
 			} catch (error) {
 				if (policy === "required") throw error
-				Logger.warn(`[SdkTaskHistory] Could not save thread bookkeeping for ${taskId}:`, error)
+				Logger.warn(`[SdkTaskHistory] Could not save thread bookkeeping for ${taskId} after retrying:`, error)
 				return false
 			} finally {
 				// A rejected write may race deletion or an external edit. Never keep the old projection.

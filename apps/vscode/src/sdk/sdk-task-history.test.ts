@@ -2116,6 +2116,20 @@ it.each(["rejected", "thrown"])("keeps internal bookkeeping nonfatal after a %s 
 	await history.dispose()
 })
 
+it("retries a write the SDK refused while the thread's record was changing, then saves it", async () => {
+	const { history, updateSession } = makeHistory([makeSessionRecord("one")])
+	updateSession.mockResolvedValueOnce({ updated: false })
+	updateSession.mockResolvedValueOnce({ updated: false })
+	updateSession.mockResolvedValue({ updated: true })
+	await expect(history.renameTask("one", "New")).resolves.toBeUndefined()
+	expect(updateSession).toHaveBeenCalledTimes(3)
+	expect(updateSession).toHaveBeenLastCalledWith(
+		"one",
+		expect.objectContaining({ metadata: expect.objectContaining({ threadTitle: "New" }) }),
+	)
+	await history.dispose()
+})
+
 it.each([
 	"settle",
 	"stash",
