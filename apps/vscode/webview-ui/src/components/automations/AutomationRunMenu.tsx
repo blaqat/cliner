@@ -1,6 +1,5 @@
 import { type AutomationRun, isActiveRun, isLiveRun } from "@shared/automations"
 import type { HistoryItem } from "@shared/HistoryItem"
-import { StringArrayRequest } from "@shared/proto/cline/common"
 import { useState } from "react"
 import { handleMenuKeyDown } from "@/components/chat/composer/menuKeyboard"
 import { MenuItem } from "@/components/common/MenuItem"
@@ -9,7 +8,7 @@ import { toggleTaskSettled, toggleTaskStashed } from "@/components/inbox/session
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useAutomations } from "@/hooks/useAutomations"
 import { cn } from "@/lib/utils"
-import { TaskServiceClient } from "@/services/grpc-client"
+import { openDeleteConfirm } from "./AutomationDeleteConfirm"
 import { stepThreadsOf } from "./automationRunView"
 import { errorText, pauseRun } from "./automationThreadActions"
 import { openAutomationBuilder } from "./builderNavigation"
@@ -158,10 +157,8 @@ export function AutomationRunMenu({
 						destructive
 						icon="trash"
 						label="Delete…"
-						onClick={act(() =>
-							// The host asks to confirm, saying what goes with it.
-							TaskServiceClient.deleteTasksWithIds(StringArrayRequest.create({ value: [item.id] })),
-						)}
+						// Confirmed in place, under the row, naming what goes with it (one confirm at a time).
+						onClick={act(() => openDeleteConfirm(item.id))}
 						title={deleteSummary(run, history)}
 					/>
 				</div>

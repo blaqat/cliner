@@ -334,4 +334,14 @@ describe("ActionButtons in one view", () => {
 		render(<ActionButtons {...props()} />)
 		expect(screen.getByRole("button", { name: "Start New Task" })).toBeInTheDocument()
 	})
+
+	it("shows no footer buttons in an automation thread, which never talks to a model", () => {
+		mockTurnState.mockReturnValue(undefined)
+		mockOneView.mockReturnValue(false)
+		const chatState = makeChatState()
+		render(<ActionButtons {...props()} chatState={chatState} hideButtons />)
+		expect(screen.queryByRole("button", { name: "Start New Task" })).not.toBeInTheDocument()
+		// The send lock still follows the turn.
+		expect(chatState.setSendingDisabled).toHaveBeenCalled()
+	})
 })

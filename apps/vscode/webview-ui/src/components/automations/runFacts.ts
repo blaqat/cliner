@@ -34,6 +34,23 @@ export function formatElapsed(ms: number): string {
 	return `${Math.floor(minutes / 60)} h ${minutes % 60} min`
 }
 
+/**
+ * A step's elapsed time from the host's `startedAt`/`endedAt`: up to `endedAt` once it ended, else up to
+ * now while the run is live, else up to when the run paused or ended. "" when there's no start time (never
+ * a time counted from 0).
+ */
+export function stepElapsed(
+	step: Pick<AutomationRunStep, "status" | "startedAt" | "endedAt">,
+	run: Pick<AutomationRun, "status" | "endedAt" | "pausedAt">,
+	now: number,
+): string {
+	if (step.status === "pending" || step.status === "skipped" || !step.startedAt || step.startedAt <= 0) return ""
+	const live = run.status === "running" || run.status === "waiting"
+	const end = step.endedAt ?? (live ? now : (run.pausedAt ?? run.endedAt))
+	if (!end || end < step.startedAt) return ""
+	return formatElapsed(end - step.startedAt)
+}
+
 /** The step a run is on (running or waiting), else the first that didn't finish. */
 export function currentStep(run: AutomationRun): { step: AutomationRunStep; number: number } | undefined {
 	const live = run.steps.findIndex((step) => step.status === "running" || step.status === "waiting")

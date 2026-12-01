@@ -24,12 +24,21 @@ interface ActionButtonsProps {
 	chatState: ChatState
 	messageHandlers: MessageHandlers
 	mode: Mode
+	/** No footer buttons (an automation thread never talks to a model, so Start New Task and the like don't apply). */
+	hideButtons?: boolean
 }
 
 /**
  * Action buttons area including approve/reject buttons
  */
-export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, chatState, mode, messageHandlers }) => {
+export const ActionButtons: React.FC<ActionButtonsProps> = ({
+	task,
+	messages,
+	chatState,
+	mode,
+	messageHandlers,
+	hideButtons,
+}) => {
 	const { getDraftSnapshot, setSendingDisabled } = chatState
 	const { turnState, foregroundCommandRunning, oneViewEnabled } = useExtensionState()
 
@@ -108,7 +117,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({ task, messages, ch
 	const { primaryText, secondaryText, primaryAction, secondaryAction, enableButtons } = buttonConfig
 	// One view's list already has ✎ New: a lone "Start New Task" after a finished thread would repeat it.
 	const onlyStartsNewTask = primaryAction === "new_task" && !secondaryText && primaryText === "Start New Task"
-	const hasButtons = (primaryText || secondaryText) && !(oneViewEnabled && onlyStartsNewTask)
+	const hasButtons = (primaryText || secondaryText) && !(oneViewEnabled && onlyStartsNewTask) && !hideButtons
 	const isStreaming = task.partial === true
 	const canInteract = enableButtons && !isProcessing && !messageHandlers.recoveryActionInFlight
 

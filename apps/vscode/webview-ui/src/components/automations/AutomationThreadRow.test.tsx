@@ -27,6 +27,7 @@ const mocks = vi.hoisted(() => ({
 	check: vi.fn(),
 	readOutput: vi.fn(),
 	deleteTasks: vi.fn(),
+	deleteThread: vi.fn(),
 	settled: vi.fn(),
 	navigate: vi.fn(),
 }))
@@ -46,6 +47,7 @@ vi.mock("@/services/grpc-client", () => ({
 		resumeAutomationRun: (request: unknown) => mocks.resume(request),
 		checkAutomationRun: (request: unknown) => mocks.check(request),
 		readAutomationOutput: (request: unknown) => mocks.readOutput(request),
+		deleteAutomationThread: (request: unknown) => mocks.deleteThread(request),
 		listAutomations: vi.fn(async () => ({ automations: [] })),
 		subscribeToAutomationRuns: vi.fn(() => () => {}),
 	},
@@ -124,6 +126,21 @@ describe("AutomationThreadRow", () => {
 		expect(within(row).getByTestId("automation-run-step-tickets")).toHaveTextContent("P-3· Build")
 	})
 
+	it("a finished For each still lists its items when unfolded", () => {
+		const run = eachRun()
+		run.status = "done"
+		run.steps[0] = {
+			...run.steps[0],
+			status: "done",
+			items: run.steps[0].items?.map((item) => ({ ...item, status: "done" as const, at: undefined })),
+		}
+		const { row } = renderRow(run)
+		fireEvent.click(within(row).getByTestId("automation-row-fold"))
+		const step = within(row).getByTestId("automation-run-step-tickets")
+		expect(step).toHaveTextContent("P-1")
+		expect(step).toHaveTextContent("P-3")
+	})
+
 	it("waiting at Ask you: the question with its options inline, answered from the row", async () => {
 		const { row, onOpen } = renderRow(askingRun())
 		expect(row).toHaveTextContent("Needs you: Which plan should Build follow?")
@@ -193,6 +210,32 @@ describe("AutomationThreadRow", () => {
 		await waitFor(() => expect(mocks.resume).toHaveBeenCalled())
 	})
 
+	it("stopped: where and why, with Resume", async () => {
+		const run = failedRun()
+		run.status = "stopped"
+		run.error = "VS Code closed while it ran. Resume to go on."
+		run.steps[2] = { ...run.steps[2], status: "stopped", threads: [] }
+		const { row, onOpen } = renderRow(run)
+		const line = within(row).getByTestId("automation-run-stopped")
+		expect(line).toHaveTextContent("Stopped at Build: VS Code closed while it ran. Resume to go on.")
+		fireEvent.click(within(line).getByTestId("automation-run-resume"))
+		await waitFor(() => expect(mocks.resume).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-e" })))
+		expect(onOpen).not.toHaveBeenCalled()
+	})
+
+	it("a long, technical failure reads short, with Details for all of it", () => {
+		const run = failedRun()
+		run.steps[2].threads[0].error = "mock failure FAIL (HTTP 500 from POST http://127.0.0.1:18721/team/openai/responses)"
+		run.steps[2].threads[0].fix = undefined
+		const { row, onOpen } = renderRow(run)
+		const line = within(row).getByTestId("automation-run-failed")
+		expect(line).toHaveTextContent("Failed at Build: mock failure FAIL (HTTP 500)")
+		expect(line).not.toHaveTextContent("127.0.0.1")
+		fireEvent.click(within(line).getByTestId("automation-failure-details"))
+		expect(line).toHaveTextContent("http://127.0.0.1:18721/team/openai/responses")
+		expect(onOpen).not.toHaveBeenCalled()
+	})
+
 	it("done: an Output chip that opens the output and copies it", async () => {
 		const writeText = vi.fn(async () => {})
 		Object.assign(navigator, { clipboard: { writeText } })
@@ -207,9 +250,9 @@ describe("AutomationThreadRow", () => {
 		expect(mocks.readOutput).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-g", stepId: "@output" }))
 	})
 
-	it("⋯ menu: Pause, Stop, disabled Retry with why, and Delete through the host's confirm", async () => {
+	it("⋯ menu: Pause, Stop, disabled Retry with why, and Delete… confirmed in place, naming the step threads", async () => {
 		mocks.pause.mockRejectedValueOnce(new Error("Pausing automations isn't built yet."))
-		mocks.deleteTasks.mockResolvedValue({})
+		mocks.deleteThread.mockResolvedValue({})
 		const { row } = renderRow(runningRun())
 		fireEvent.click(within(row).getByTestId("automation-run-menu-button"))
 		const menu = await screen.findByTestId("automation-run-menu")
@@ -223,7 +266,68 @@ describe("AutomationThreadRow", () => {
 		expect(await within(row).findByRole("alert")).toHaveTextContent("Pausing automations isn't built yet.")
 		fireEvent.click(within(row).getByTestId("automation-run-menu-button"))
 		fireEvent.click(within(await screen.findByTestId("automation-run-menu")).getByTestId("automation-run-delete"))
-		expect(mocks.deleteTasks).toHaveBeenCalledWith(expect.objectContaining({ value: ["auto-run-a"] }))
+		// No native dialog: an inline confirm that names what goes.
+		expect(mocks.deleteTasks).not.toHaveBeenCalled()
+		const confirm = within(row).getByTestId("automation-delete-confirm")
+		expect(confirm).toHaveTextContent("Delete “Ticket to PR · P-12” and its 4 step threads? Its run stops first.")
+		expect(within(confirm).getByTestId("automation-delete-steps")).toHaveTextContent("Research")
+		expect(within(confirm).getByTestId("automation-delete-steps")).toHaveTextContent("Plan B")
+		fireEvent.click(within(confirm).getByTestId("automation-delete-confirm-button"))
+		await waitFor(() => expect(mocks.deleteThread).toHaveBeenCalledWith(expect.objectContaining({ value: "auto-run-a" })))
+		await waitFor(() => expect(within(row).queryByTestId("automation-delete-confirm")).not.toBeInTheDocument())
+	})
+
+	it("shows one delete confirm at a time; Cancel and Esc close it, and a failure says why in place", async () => {
+		const a = runningRun()
+		const b = doneRun()
+		const history = [automationItem(a), automationItem(b), ...stepItems(a), ...stepItems(b)]
+		setAutomationRunsForTest([a, b])
+		render(
+			<>
+				<AutomationThreadRow history={history} item={automationItem(a)} onOpen={vi.fn()} run={a} runs={[a, b]} />
+				<AutomationThreadRow history={history} item={automationItem(b)} onOpen={vi.fn()} run={b} runs={[a, b]} />
+			</>,
+		)
+		const [rowA, rowB] = screen.getAllByTestId("automation-thread-row")
+		const askDelete = async (row: HTMLElement) => {
+			fireEvent.click(within(row).getByTestId("automation-run-menu-button"))
+			await waitFor(() => expect(screen.getAllByTestId("automation-run-menu")).toHaveLength(1))
+			fireEvent.click(within(screen.getByTestId("automation-run-menu")).getByTestId("automation-run-delete"))
+			await waitFor(() => expect(screen.queryByTestId("automation-run-menu")).not.toBeInTheDocument())
+		}
+		await askDelete(rowA)
+		await askDelete(rowA)
+		expect(screen.getAllByTestId("automation-delete-confirm")).toHaveLength(1)
+		await askDelete(rowB)
+		expect(within(rowA).queryByTestId("automation-delete-confirm")).not.toBeInTheDocument()
+		const confirm = within(rowB).getByTestId("automation-delete-confirm")
+		mocks.deleteThread.mockRejectedValueOnce(new Error("The thread changed in another window. Try again."))
+		fireEvent.click(within(confirm).getByTestId("automation-delete-confirm-button"))
+		expect(await within(confirm).findByTestId("automation-delete-error")).toHaveTextContent(
+			"Couldn’t delete: The thread changed in another window. Try again.",
+		)
+		fireEvent.keyDown(confirm, { key: "Escape" })
+		expect(screen.queryByTestId("automation-delete-confirm")).not.toBeInTheDocument()
+		await askDelete(rowB)
+		fireEvent.click(within(screen.getByTestId("automation-delete-confirm")).getByText("Cancel"))
+		expect(screen.queryByTestId("automation-delete-confirm")).not.toBeInTheDocument()
+	})
+
+	it("two runs of one automation read apart: values the title doesn't show, else the start time", () => {
+		const a = runningRun("run-1")
+		const b = runningRun("run-2")
+		a.title = b.title = "QA ask"
+		a.values = { topic: "orchids" }
+		b.values = { topic: "ferns" }
+		const history = [automationItem(a), automationItem(b)]
+		setAutomationRunsForTest([a, b])
+		render(
+			<>
+				<AutomationThreadRow history={history} item={automationItem(a)} onOpen={vi.fn()} run={a} runs={[a, b]} />
+				<AutomationThreadRow history={history} item={automationItem(b)} onOpen={vi.fn()} run={b} runs={[a, b]} />
+			</>,
+		)
+		expect(screen.getAllByTestId("automation-row-secondary").map((node) => node.textContent)).toEqual(["orchids", "ferns"])
 	})
 
 	it("says when its run isn't loaded", () => {

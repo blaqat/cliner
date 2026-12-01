@@ -100,12 +100,7 @@ describe("automation_step cards", () => {
 	it("a Prompt thread: its thread with model, mode and workspace, Open, and the reply", () => {
 		const run = runningRun()
 		setAutomationRunsForTest([run])
-		render(
-			<AutomationStepCard
-				endTs={130_000}
-				message={row("automation_step", '{"runId":"run-a","stepId":"research"}', 10_000)}
-			/>,
-		)
+		render(<AutomationStepCard message={row("automation_step", '{"runId":"run-a","stepId":"research"}', 10_000)} />)
 		const card = screen.getByTestId("automation-step-card-research")
 		expect(card).toHaveTextContent("Research")
 		expect(card).toHaveTextContent("Done")
@@ -228,7 +223,14 @@ describe("automation_output", () => {
 			expect(mocks.notebookAction).toHaveBeenCalledWith(expect.objectContaining({ content: "The whole long output" })),
 		)
 		expect(within(card).queryByTestId("automation-output-read-failed")).not.toBeInTheDocument()
-		expect(within(card).queryByTestId("automation-output-preview")).not.toBeInTheDocument()
+		// Saving read the full text but shows nothing new in place: the labels stay, and the preview is still one.
+		expect(within(card).getByTestId("automation-output-saved")).toHaveTextContent("Saved to the notebook · Open note")
+		const openFull = within(card).getByTitle("The whole output, here")
+		expect(openFull).toHaveTextContent("Open full text")
+		expect(within(card).getByTestId("automation-output-preview")).toBeInTheDocument()
+		fireEvent.click(openFull)
+		await waitFor(() => expect(within(card).queryByTestId("automation-output-preview")).not.toBeInTheDocument())
+		expect(openFull).toHaveTextContent("Show less")
 	})
 
 	it("a failed read of an untrimmed output copies the output it already has", async () => {
@@ -261,6 +263,48 @@ describe("automation_output", () => {
 		expect(card).toHaveTextContent("Ended · Failed")
 		expect(within(card).getByTestId("automation-run-retry")).toBeInTheDocument()
 	})
+
+	it("a failed run's ending shows the failure, never an earlier step's reply as its final output", () => {
+		const run = failedRun()
+		run.output = "Research said: the gateway returns 502s."
+		setAutomationRunsForTest([run])
+		render(<AutomationOutputCard latest message={row("automation_output", '{"runId":"run-e"}')} />)
+		const card = screen.getByTestId("automation-output-card")
+		expect(card).not.toHaveTextContent("Final output")
+		expect(card).not.toHaveTextContent("the gateway returns 502s")
+		expect(within(card).queryByText("Save to notebook")).not.toBeInTheDocument()
+		expect(within(card).getByTestId("automation-run-failed")).toHaveTextContent(
+			"Failed at Build: The model limit was reached.",
+		)
+	})
+
+	it("a stopped run's ending offers Resume", () => {
+		const run = failedRun()
+		run.status = "stopped"
+		run.error = "VS Code closed while it ran. Resume to go on."
+		run.steps[2] = { ...run.steps[2], status: "stopped", threads: [] }
+		setAutomationRunsForTest([run])
+		render(<AutomationOutputCard latest message={row("automation_output", '{"runId":"run-e"}')} />)
+		const card = screen.getByTestId("automation-output-card")
+		expect(within(card).getByTestId("automation-run-stopped")).toHaveTextContent(
+			"Stopped at Build: VS Code closed while it ran. Resume to go on.",
+		)
+		expect(within(card).getByTestId("automation-run-resume")).toHaveTextContent("Resume")
+	})
+
+	it("several earlier endings read as one line that counts them", () => {
+		setAutomationRunsForTest([doneRun()])
+		render(
+			<AutomationOutputCard
+				endings={4}
+				latest={false}
+				message={row("automation_output", '{"runId":"run-g","status":"failed","stepTitle":"Broken"}')}
+			/>,
+		)
+		expect(screen.getByTestId("automation-output-earlier")).toHaveTextContent(
+			"Ended 3 times, last failed at Broken · resumed",
+		)
+	})
 })
 
 describe("the automation thread's header", () => {
@@ -272,11 +316,16 @@ describe("the automation thread's header", () => {
 		const choose = screen.getByTestId(`run-resume-step-${failed.id}`)
 		expect(
 			within(choose)
-				.getAllByRole("option")
-				.map((option) => option.textContent),
-		).toEqual(["1 · Research", "2 · Plan", "3 · Build"])
-		fireEvent.change(choose, { target: { value: "research" } })
-		fireEvent.click(screen.getByRole("button", { name: "Go on from here" }))
+				.getAllByRole("radio")
+				.map((option) => option.closest("label")?.textContent),
+		).toEqual(["1 · ResearchDone", "2 · PlanDone", "3 · BuildFailed"])
+		// Nothing is picked until the user picks; the button says so.
+		expect(screen.getByTestId(`run-resume-go-${failed.id}`)).toBeDisabled()
+		expect(screen.getByTestId(`run-resume-go-${failed.id}`)).toHaveTextContent("Pick a step above")
+		// Clicking a step's text picks it.
+		fireEvent.click(within(choose).getByText("1 · Research"))
+		expect(within(choose).getAllByRole("radio")[0]).toBeChecked()
+		fireEvent.click(screen.getByRole("button", { name: "Go on from Research" }))
 		await waitFor(() =>
 			expect(mocks.resume).toHaveBeenCalledWith(expect.objectContaining({ runId: failed.id, stepId: "research" })),
 		)

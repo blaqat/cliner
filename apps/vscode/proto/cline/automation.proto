@@ -52,6 +52,9 @@ service AutomationService {
   rpc answerStepQuestion(AnswerStepQuestionRequest) returns (Empty);
   // The user opened the run's automation thread (clears an unseen failure). Value: run id.
   rpc markAutomationRunSeen(StringRequest) returns (Empty);
+  // Deletes an automation thread the user confirmed in the webview (no native dialog): stops its run if
+  // active, deletes its step threads and their subagents, and removes its run record. Value: thread id.
+  rpc deleteAutomationThread(StringRequest) returns (Empty);
 }
 
 message AnswerAutomationQuestionRequest {

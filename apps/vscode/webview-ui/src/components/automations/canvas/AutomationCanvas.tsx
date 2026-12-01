@@ -17,7 +17,7 @@ import { cn } from "@/lib/utils"
 import { modKeyLabel } from "@/utils/platformUtils"
 import { CanvasNodeCard } from "./CanvasNodeCard"
 import { insertStep, kindsAt, moveBlock, moveNodeBy, moveStep, removeNode } from "./edits"
-import { type CanvasHandle, dataEdgePath, layoutAutomation, SIDE_INSPECTOR_FROM } from "./layout"
+import { type CanvasHandle, dataEdgePath, GUTTER, layoutAutomation, MAX_COLUMN, SIDE_INSPECTOR_FROM } from "./layout"
 import {
 	type CanvasNodeInfo,
 	type CanvasUse,
@@ -78,7 +78,6 @@ export function AutomationCanvas({
 	const builderWidth = useElementWidth(wrapRef) || 340
 	const side = builderWidth >= SIDE_INSPECTOR_FROM
 	const panelWidth = side ? Math.min(420, Math.max(300, Math.round(builderWidth * 0.4))) : 0
-	const canvasWidth = side ? builderWidth - panelWidth - PANEL_GAP : builderWidth
 	const { heights, measure } = useMeasuredHeights()
 
 	const [selected, setSelected] = useState<string>()
@@ -112,6 +111,12 @@ export function AutomationCanvas({
 	const selectedNode = nodes.find((node) => node.key === selected)
 	const open = inspecting && !!selectedNode
 	const inlineKey = open && !side ? selectedNode?.key : undefined
+	// Wide: the column is centered in the builder, and room for the side inspector is made only while it's open
+	// (then the column and the inspector are centered together).
+	const withPanel = open && side
+	const canvasWidth = withPanel ? Math.min(builderWidth - panelWidth - PANEL_GAP, MAX_COLUMN + 2 * GUTTER) : builderWidth
+	const groupWidth = withPanel ? canvasWidth + PANEL_GAP + panelWidth : canvasWidth
+	const offsetX = Math.max(0, Math.round((builderWidth - groupWidth) / 2))
 	const inlineHeight = heights[INLINE_INSPECTOR] ?? 260
 	const layout = useMemo(
 		() =>
@@ -400,232 +405,239 @@ export function AutomationCanvas({
 				</div>
 			)}
 			<div className="relative w-full" ref={wrapRef} style={{ height }}>
-				{layout.frames.map((frame) => (
-					<div
+				{/* Centered when there's room: the column alone, or the column with the side inspector beside it. */}
+				<div className="absolute top-0 bottom-0" style={{ left: offsetX, width: groupWidth }}>
+					{layout.frames.map((frame) => (
+						<div
+							aria-hidden
+							className="absolute rounded-xs border border-solid border-link/40"
+							key={frame.key}
+							style={{
+								left: frame.x,
+								top: frame.y,
+								width: frame.width,
+								height: frame.height,
+								boxShadow: STACKED_FRAME_SHADOW,
+							}}
+						/>
+					))}
+					<svg
 						aria-hidden
-						className="absolute rounded-xs border border-solid border-link/40"
-						key={frame.key}
-						style={{
-							left: frame.x,
-							top: frame.y,
-							width: frame.width,
-							height: frame.height,
-							boxShadow: STACKED_FRAME_SHADOW,
-						}}
-					/>
-				))}
-				<svg
-					aria-hidden
-					className="pointer-events-none absolute top-0 left-0 overflow-visible"
-					height={layout.height}
-					width={layout.width}>
-					<g fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.25}>
-						{layout.edges.map((edge) => (
-							<g
-								data-edge={edge.kind}
-								key={edge.key}
-								stroke={
-									edge.kind === "choice" ? "var(--vscode-charts-yellow)" : "var(--vscode-descriptionForeground)"
-								}
-								strokeDasharray={edge.kind === "back" ? "4 3" : undefined}
-								strokeOpacity={edge.kind === "flow" ? 0.5 : 0.8}>
-								<path d={edge.d} />
-								{edge.arrow && <path d={edge.arrow} strokeDasharray="none" />}
-							</g>
-						))}
-						{dataEdges.map((edge) => (
-							<g data-edge="data" key={edge.key} stroke="var(--vscode-textLink-foreground)" strokeOpacity={0.9}>
-								<path d={edge.d} strokeDasharray="3 3" />
-								<path d={edge.arrow} />
-							</g>
-						))}
-					</g>
-				</svg>
-				{layout.labels.map((label) => (
-					<span
-						className="pointer-events-none absolute -translate-x-full text-[10px] leading-3 whitespace-nowrap text-description italic"
-						key={label.key}
-						style={{ left: label.x, top: label.y - 6 }}>
-						{label.text}
-					</span>
-				))}
-				<div
-					aria-describedby="builder-canvas-keys"
-					aria-label="Automation steps"
-					className="pointer-events-none absolute top-0 left-0"
-					onKeyDown={onTreeKeyDown}
-					role="tree"
-					style={{ width: layout.width, height: layout.height }}>
-					{layout.nodes.map((node, index) => {
-						const box = layout.boxes[node.key]
-						if (!box) return null
-						const step = node.stepIndex >= 0 ? definition.steps[node.stepIndex] : undefined
-						const draggable = node.kind === "step" && step?.kind !== "task"
-						return (
-							<CanvasNodeCard
-								box={box}
-								chipColumns={layout.chipColumns[node.key]}
-								className="pointer-events-auto"
-								definition={definition}
-								draggable={draggable}
-								dragging={drag?.key === node.key}
-								issues={placed.byNode.get(node.key) ?? []}
-								key={node.key}
-								node={node}
-								onDragEnd={() => {
-									setDrag(undefined)
-									setDropAt(undefined)
-								}}
-								onDragStart={(event) => {
-									if (!draggable) return
-									event.dataTransfer?.setData("text/plain", node.key)
-									if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"
-									setDrag({ key: node.key, from: node.stepIndex })
-								}}
-								onMouseEnter={() => setHovered(node.key)}
-								onMouseLeave={() => setHovered((current) => (current === node.key ? undefined : current))}
-								onSelect={() => select(node.key, { inspect: true })}
-								ports={nodePorts(definition, node)}
-								position={{ index, of: layout.nodes.length }}
-								ref={nodeRef(node.key)}
-								selected={selected === node.key}
-								tabStop={selectedNode ? selectedNode.key === node.key : index === 0}
-								uses={uses.get(node.key) ?? []}
-							/>
-						)
-					})}
-				</div>
-				{open &&
-					!side &&
-					layout.inspector &&
-					inspector(
-						{ left: layout.inspector.x, top: layout.inspector.y, width: layout.inspector.width },
-						inlineRef,
-						"absolute",
-					)}
-				{open &&
-					side &&
-					inspector({ left: canvasWidth + PANEL_GAP, top: sideTop, width: panelWidth }, sideRef, "absolute")}
-				{!drag &&
-					layout.handles.map((handle) => {
-						const kinds = kindsAt(definition, handle.index)
-						if (kinds.length === 0 || (undoable && "gap" in undoable.at && undoable.at.gap === handle.index))
-							return null
-						return (
-							<Popover
-								key={handle.index}
-								onOpenChange={(next) => setMenuAt(next ? handle.index : undefined)}
-								open={menuAt === handle.index}>
-								<PopoverTrigger asChild>
-									<button
-										aria-label={handleLabel(handle)}
-										className={cn(
-											"absolute flex size-[18px] cursor-pointer items-center justify-center rounded-full border border-solid border-editor-group-border bg-sidebar-background p-0 text-description hover:border-(--vscode-focusBorder) hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder) data-[state=open]:border-(--vscode-focusBorder) data-[state=open]:text-foreground",
-										)}
-										data-testid={`builder-insert-${handle.index}`}
-										style={{ left: handle.x - 9, top: handle.y - 9 }}
-										title={handleLabel(handle)}
-										type="button">
-										<span aria-hidden className="codicon codicon-add text-[11px]!" />
-									</button>
-								</PopoverTrigger>
-								<PopoverContent
-									align="center"
-									className={HEADER_MENU_CLASS}
-									onKeyDown={handleMenuKeyDown}
-									side="bottom">
-									<div aria-label="Add a step" className="flex flex-col" role="menu">
-										{kinds.map((kind) => (
-											<MenuItem
-												data-testid={`builder-add-${kind}`}
-												icon={STEP_ICONS[kind]}
-												key={kind}
-												label={AUTOMATION_STEP_LABELS[kind]}
-												onClick={() => insert(handle.index, kind)}
-												title={KIND_HINTS[kind]}
-											/>
-										))}
-									</div>
-								</PopoverContent>
-							</Popover>
-						)
-					})}
-				{drag &&
-					layout.handles.map((handle) => {
-						if (
-							moveBlock(definition, drag.from, handle.index) ||
-							handle.index === drag.from ||
-							handle.index === drag.from + 1
-						)
-							return null
-						const { zone } = handle
-						return (
-							<div
-								className="absolute"
-								data-testid={`builder-drop-${handle.index}`}
-								key={handle.index}
-								onDragLeave={() => setDropAt((current) => (current === handle.index ? undefined : current))}
-								onDragOver={(event) => {
-									event.preventDefault()
-									if (event.dataTransfer) event.dataTransfer.dropEffect = "move"
-									setDropAt(handle.index)
-								}}
-								onDrop={(event) => {
-									event.preventDefault()
-									const node = nodes.find((candidate) => candidate.key === drag.key)
-									onChange(moveStep(definition, drag.from, handle.index))
-									setDrag(undefined)
-									setDropAt(undefined)
-									if (node) {
-										setAnnouncement(`Moved ${nodeLabel(definition, node)}.`)
-										select(node.key, { focus: true })
+						className="pointer-events-none absolute top-0 left-0 overflow-visible"
+						height={layout.height}
+						width={layout.width}>
+						<g fill="none" strokeLinecap="round" strokeLinejoin="round" strokeWidth={1.25}>
+							{layout.edges.map((edge) => (
+								<g
+									data-edge={edge.kind}
+									key={edge.key}
+									stroke={
+										edge.kind === "choice"
+											? "var(--vscode-charts-yellow)"
+											: "var(--vscode-descriptionForeground)"
 									}
-								}}
-								style={{ left: zone.x, top: zone.y, width: zone.width, height: zone.height }}>
-								<div
-									className={cn(
-										"absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 rounded-full",
-										dropAt === handle.index ? "bg-(--vscode-focusBorder)" : "bg-(--vscode-focusBorder)/25",
-									)}
+									strokeDasharray={edge.kind === "back" ? "4 3" : undefined}
+									strokeOpacity={edge.kind === "flow" ? 0.5 : 0.8}>
+									<path d={edge.d} />
+									{edge.arrow && <path d={edge.arrow} strokeDasharray="none" />}
+								</g>
+							))}
+							{dataEdges.map((edge) => (
+								<g data-edge="data" key={edge.key} stroke="var(--vscode-textLink-foreground)" strokeOpacity={0.9}>
+									<path d={edge.d} strokeDasharray="3 3" />
+									<path d={edge.arrow} />
+								</g>
+							))}
+						</g>
+					</svg>
+					{layout.labels.map((label) => (
+						<span
+							className="pointer-events-none absolute -translate-x-full text-[10px] leading-3 whitespace-nowrap text-description italic"
+							key={label.key}
+							style={{ left: label.x, top: label.y - 6 }}>
+							{label.text}
+						</span>
+					))}
+					<div
+						aria-describedby="builder-canvas-keys"
+						aria-label="Automation steps"
+						className="pointer-events-none absolute top-0 left-0"
+						onKeyDown={onTreeKeyDown}
+						role="tree"
+						style={{ width: layout.width, height: layout.height }}>
+						{layout.nodes.map((node, index) => {
+							const box = layout.boxes[node.key]
+							if (!box) return null
+							const step = node.stepIndex >= 0 ? definition.steps[node.stepIndex] : undefined
+							const draggable = node.kind === "step" && step?.kind !== "task"
+							return (
+								<CanvasNodeCard
+									box={box}
+									chipColumns={layout.chipColumns[node.key]}
+									className="pointer-events-auto"
+									definition={definition}
+									draggable={draggable}
+									dragging={drag?.key === node.key}
+									issues={placed.byNode.get(node.key) ?? []}
+									key={node.key}
+									node={node}
+									onDragEnd={() => {
+										setDrag(undefined)
+										setDropAt(undefined)
+									}}
+									onDragStart={(event) => {
+										if (!draggable) return
+										event.dataTransfer?.setData("text/plain", node.key)
+										if (event.dataTransfer) event.dataTransfer.effectAllowed = "move"
+										setDrag({ key: node.key, from: node.stepIndex })
+									}}
+									onMouseEnter={() => setHovered(node.key)}
+									onMouseLeave={() => setHovered((current) => (current === node.key ? undefined : current))}
+									onSelect={() => select(node.key, { inspect: true })}
+									ports={nodePorts(definition, node)}
+									position={{ index, of: layout.nodes.length }}
+									ref={nodeRef(node.key)}
+									selected={selected === node.key}
+									tabStop={selectedNode ? selectedNode.key === node.key : index === 0}
+									uses={uses.get(node.key) ?? []}
 								/>
-							</div>
-						)
-					})}
-				{!drag && definition.steps.length === 0 && layout.handles[0] && (
-					<LinkButton
-						className="absolute -translate-y-1/2 text-[11px]"
-						data-testid="builder-add-first"
-						onClick={() => setMenuAt(0)}
-						style={{ left: layout.handles[0].x + 16, top: layout.handles[0].y }}>
-						Add the first step
-					</LinkButton>
-				)}
-				{undoable && undoAnchor && (
-					<div
-						className="absolute flex max-w-[calc(100%-16px)] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-full border border-solid border-editor-group-border bg-sidebar-background px-2 text-[11px] leading-5"
-						data-testid="builder-undo"
-						style={{ left: undoAnchor.x, top: undoAnchor.y }}>
-						<span className="min-w-0 truncate text-description">Deleted “{undoable.label}”</span>
-						<LinkButton className="shrink-0" onClick={restore} title={`Undo (${mod}Z)`}>
-							Undo
+							)
+						})}
+					</div>
+					{open &&
+						!side &&
+						layout.inspector &&
+						inspector(
+							{ left: layout.inspector.x, top: layout.inspector.y, width: layout.inspector.width },
+							inlineRef,
+							"absolute",
+						)}
+					{open &&
+						side &&
+						inspector({ left: canvasWidth + PANEL_GAP, top: sideTop, width: panelWidth }, sideRef, "absolute")}
+					{!drag &&
+						layout.handles.map((handle) => {
+							const kinds = kindsAt(definition, handle.index)
+							if (kinds.length === 0 || (undoable && "gap" in undoable.at && undoable.at.gap === handle.index))
+								return null
+							return (
+								<Popover
+									key={handle.index}
+									onOpenChange={(next) => setMenuAt(next ? handle.index : undefined)}
+									open={menuAt === handle.index}>
+									<PopoverTrigger asChild>
+										<button
+											aria-label={handleLabel(handle)}
+											className={cn(
+												"absolute flex size-[18px] cursor-pointer items-center justify-center rounded-full border border-solid border-editor-group-border bg-sidebar-background p-0 text-description hover:border-(--vscode-focusBorder) hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder) data-[state=open]:border-(--vscode-focusBorder) data-[state=open]:text-foreground",
+											)}
+											data-testid={`builder-insert-${handle.index}`}
+											style={{ left: handle.x - 9, top: handle.y - 9 }}
+											title={handleLabel(handle)}
+											type="button">
+											<span aria-hidden className="codicon codicon-add text-[11px]!" />
+										</button>
+									</PopoverTrigger>
+									<PopoverContent
+										align="center"
+										className={HEADER_MENU_CLASS}
+										onKeyDown={handleMenuKeyDown}
+										side="bottom">
+										<div aria-label="Add a step" className="flex flex-col" role="menu">
+											{kinds.map((kind) => (
+												<MenuItem
+													data-testid={`builder-add-${kind}`}
+													icon={STEP_ICONS[kind]}
+													key={kind}
+													label={AUTOMATION_STEP_LABELS[kind]}
+													onClick={() => insert(handle.index, kind)}
+													title={KIND_HINTS[kind]}
+												/>
+											))}
+										</div>
+									</PopoverContent>
+								</Popover>
+							)
+						})}
+					{drag &&
+						layout.handles.map((handle) => {
+							if (
+								moveBlock(definition, drag.from, handle.index) ||
+								handle.index === drag.from ||
+								handle.index === drag.from + 1
+							)
+								return null
+							const { zone } = handle
+							return (
+								<div
+									className="absolute"
+									data-testid={`builder-drop-${handle.index}`}
+									key={handle.index}
+									onDragLeave={() => setDropAt((current) => (current === handle.index ? undefined : current))}
+									onDragOver={(event) => {
+										event.preventDefault()
+										if (event.dataTransfer) event.dataTransfer.dropEffect = "move"
+										setDropAt(handle.index)
+									}}
+									onDrop={(event) => {
+										event.preventDefault()
+										const node = nodes.find((candidate) => candidate.key === drag.key)
+										onChange(moveStep(definition, drag.from, handle.index))
+										setDrag(undefined)
+										setDropAt(undefined)
+										if (node) {
+											setAnnouncement(`Moved ${nodeLabel(definition, node)}.`)
+											select(node.key, { focus: true })
+										}
+									}}
+									style={{ left: zone.x, top: zone.y, width: zone.width, height: zone.height }}>
+									<div
+										className={cn(
+											"absolute inset-x-0 top-1/2 h-0.5 -translate-y-1/2 rounded-full",
+											dropAt === handle.index
+												? "bg-(--vscode-focusBorder)"
+												: "bg-(--vscode-focusBorder)/25",
+										)}
+									/>
+								</div>
+							)
+						})}
+					{!drag && definition.steps.length === 0 && layout.handles[0] && (
+						<LinkButton
+							className="absolute -translate-y-1/2 text-[11px]"
+							data-testid="builder-add-first"
+							onClick={() => setMenuAt(0)}
+							style={{ left: layout.handles[0].x + 16, top: layout.handles[0].y }}>
+							Add the first step
 						</LinkButton>
-						<button
-							aria-label="Dismiss"
-							className="flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-xs border-0 bg-transparent p-0 text-description hover:text-foreground"
-							onClick={() => setDeleted(undefined)}
-							type="button">
-							<span aria-hidden className="codicon codicon-close text-[11px]!" />
-						</button>
-					</div>
-				)}
-				{notice && noticeBox && (
-					<div
-						className="absolute z-10 max-w-[calc(100%-16px)] -translate-x-1/2 rounded-xs border border-solid border-warning/50 bg-sidebar-background px-2 py-0.5 text-[11px] text-foreground"
-						data-testid="builder-notice"
-						style={{ left: noticeBox.x + noticeBox.width / 2, top: noticeBox.y + noticeBox.height + 4 }}>
-						{notice.text}
-					</div>
-				)}
+					)}
+					{undoable && undoAnchor && (
+						<div
+							className="absolute flex max-w-[calc(100%-16px)] -translate-x-1/2 -translate-y-1/2 items-center gap-1.5 rounded-full border border-solid border-editor-group-border bg-sidebar-background px-2 text-[11px] leading-5"
+							data-testid="builder-undo"
+							style={{ left: undoAnchor.x, top: undoAnchor.y }}>
+							<span className="min-w-0 truncate text-description">Deleted “{undoable.label}”</span>
+							<LinkButton className="shrink-0" onClick={restore} title={`Undo (${mod}Z)`}>
+								Undo
+							</LinkButton>
+							<button
+								aria-label="Dismiss"
+								className="flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-xs border-0 bg-transparent p-0 text-description hover:text-foreground"
+								onClick={() => setDeleted(undefined)}
+								type="button">
+								<span aria-hidden className="codicon codicon-close text-[11px]!" />
+							</button>
+						</div>
+					)}
+					{notice && noticeBox && (
+						<div
+							className="absolute z-10 max-w-[calc(100%-16px)] -translate-x-1/2 rounded-xs border border-solid border-warning/50 bg-sidebar-background px-2 py-0.5 text-[11px] text-foreground"
+							data-testid="builder-notice"
+							style={{ left: noticeBox.x + noticeBox.width / 2, top: noticeBox.y + noticeBox.height + 4 }}>
+							{notice.text}
+						</div>
+					)}
+				</div>
 			</div>
 			<div className="mt-1 text-[10.5px] text-description" id="builder-canvas-keys">
 				Click a step or press Enter to edit it. Arrow keys move between steps, {altKeyPrefix()}↑↓ reorders, Delete

@@ -3144,3 +3144,22 @@ it("keeps a focused automation thread out of the model path when its history rec
 	await controller.askResponse("Include the logs.")
 	expect(submitToRun).toHaveBeenCalledExactlyOnceWith("run", { text: "Include the logs." }, undefined, undefined)
 })
+
+describe("focusing a live automation thread", () => {
+	it("says the live item is an automation thread, so focusing it keeps the user's mode", () => {
+		const controller = Object.create(SdkController.prototype)
+		const task = createTaskProxy("auto-1", vi.fn(), vi.fn())
+		task.messageStateHandler.addMessages([{ ts: 1, type: "say", say: "task", text: "/qa-ask" }])
+		Object.assign(controller, {
+			sessions: { getSession: () => ({ startConfig: { modelId: "m" } }) },
+			taskSessions: new Map([["auto-1", { task, mode: "plan" }]]),
+			automations: { runner: { list: () => [{ id: "run-1", threadId: "auto-1", automation: "qa-ask", title: "QA ask" }] } },
+		})
+		expect(controller.liveTaskHistoryItem("auto-1")).toMatchObject({
+			id: "auto-1",
+			automation: { runId: "run-1", name: "qa-ask" },
+		})
+		Object.assign(controller, { automations: { runner: { list: () => [] } } })
+		expect(controller.liveTaskHistoryItem("auto-1")?.automation).toBeUndefined()
+	})
+})

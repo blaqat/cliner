@@ -2479,7 +2479,11 @@ export class Controller {
 		if (!taskMessage?.text) {
 			return undefined
 		}
+		// An automation thread is live from its start. Focusing it must keep the user's mode (its session's plan
+		// mode is only there because it never talks to a model), so the item has to say it's one.
+		const run = this.automations?.runner.list().find((entry) => entry.threadId === taskId)
 		return {
+			...(run ? { automation: { runId: run.id, name: run.automation } } : {}),
 			id: taskId,
 			ts: taskMessage.ts || Date.now(),
 			task: taskMessage.text,

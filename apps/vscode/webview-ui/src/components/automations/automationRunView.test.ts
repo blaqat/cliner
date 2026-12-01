@@ -15,6 +15,9 @@ import {
 	automationComposerState,
 	chipRuns,
 	chipSummary,
+	collapseAutomationEndings,
+	readableFailure,
+	runDistinguisher,
 	runForAutomationThread,
 	runPills,
 	runQuestion,
@@ -169,5 +172,77 @@ describe("automation threads in history", () => {
 		expect(runForAutomationThread([run], { id: "x" })).toBeUndefined()
 		const history = [automationItem(run), ...stepItems(run)]
 		expect(stepThreadsOf(history, run.id).map((item) => item.id)).toEqual(["t-research", "t-plan-a", "t-plan-b", "t-build"])
+	})
+})
+
+describe("readableFailure", () => {
+	it("keeps the HTTP status and drops the request line from the summary; Details has all of it", () => {
+		const raw = "mock failure FAIL (HTTP 500 from POST http://127.0.0.1:18721/team/openai/responses)"
+		expect(readableFailure(raw)).toEqual({ summary: "mock failure FAIL (HTTP 500)", detail: raw })
+	})
+
+	it("drops a bare URL and keeps the rest", () => {
+		expect(readableFailure("Couldn't reach https://api.example.com/v1/chat. Check the network.").summary).toBe(
+			"Couldn't reach. Check the network.",
+		)
+	})
+
+	it("leaves a plain message as it is, with nothing more to show", () => {
+		expect(readableFailure("The model limit was reached.")).toEqual({ summary: "The model limit was reached." })
+	})
+
+	it("shows the first line and keeps the rest for Details", () => {
+		expect(readableFailure("Tool failed\nstack line 1\nstack line 2")).toEqual({
+			summary: "Tool failed",
+			detail: "Tool failed\nstack line 1\nstack line 2",
+		})
+	})
+})
+
+describe("collapseAutomationEndings", () => {
+	const rows = [
+		{ say: "task" },
+		{ say: "automation_step", n: 1 },
+		{ say: "automation_output", n: 1 },
+		{ say: "automation_step", n: 2 },
+		{ say: "automation_output", n: 2 },
+		{ say: "automation_step", n: 3 },
+		{ say: "automation_output", n: 3 },
+	]
+	const outputs = (list: typeof rows) => list.filter((row) => row.say === "automation_output").map((row) => row.n)
+
+	it("keeps the last earlier ending and the latest one once the run ended", () => {
+		expect(outputs(collapseAutomationEndings(rows, false))).toEqual([2, 3])
+	})
+
+	it("keeps only the last ending while the run goes again (every ending is earlier)", () => {
+		expect(outputs(collapseAutomationEndings(rows, true))).toEqual([3])
+	})
+
+	it("leaves the step cards and a single ending alone", () => {
+		expect(collapseAutomationEndings(rows, false).filter((row) => row.say === "automation_step")).toHaveLength(3)
+		const once = rows.slice(0, 3)
+		expect(collapseAutomationEndings(once, false)).toBe(once)
+	})
+})
+
+describe("runDistinguisher", () => {
+	const now = new Date(2026, 11, 1, 18, 0).getTime()
+	it("shows the argument values the title doesn't", () => {
+		expect(runDistinguisher({ title: "QA ask", values: { topic: "orchids", tone: "dry" }, startedAt: now }, now)).toBe(
+			"orchids · dry",
+		)
+		expect(
+			runDistinguisher({ title: "Ticket to PR · P-12", values: { ticket: "P-12", base: "main" }, startedAt: now }, now),
+		).toBe("main")
+	})
+
+	it("falls back to when it started: the time today, the date and time before", () => {
+		const today = new Date(2026, 11, 1, 14, 5).getTime()
+		const earlier = new Date(2026, 10, 30, 9, 30).getTime()
+		expect(runDistinguisher({ title: "QA ask", values: {}, startedAt: today }, now, "en-US")).toBe("2:05 PM")
+		expect(runDistinguisher({ title: "QA ask", values: { topic: " " }, startedAt: earlier }, now, "en-US")).toBe(
+			"Nov 30, 9:30 AM",
+		)
 	})
 })

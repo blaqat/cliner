@@ -266,6 +266,8 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		const automationThreadState = automationThread
 			? automationComposerState(automationThreadRun, automationThread.name)
 			: undefined
+		// Mode doesn't apply in an automation thread (it never talks to a model), so the composer isn't tinted by it.
+		const tintMode = automationThread ? "act" : mode
 		const automationThreadClosed =
 			automationThreadState?.kind === "ended" || automationThreadState?.kind === "unknown"
 				? automationThreadState.reason
@@ -1850,7 +1852,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 					onDrop={onDrop}
 					style={{
 						borderColor: isTextAreaFocused
-							? mode === "plan"
+							? tintMode === "plan"
 								? PLAN_MODE_COLOR
 								: "var(--vscode-focusBorder)"
 							: undefined,
@@ -2131,7 +2133,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 							disabledReason={automationThread ? automationThreadClosed : sendBlock?.reason}
 							flash={modeSwitchFlash}
 							hideModeSwitch={rowLayout.hideModeSwitch || !!automationThread}
-							mode={mode}
+							mode={tintMode}
 							onPickMode={(next) => {
 								if (next !== mode) onModeToggle()
 							}}
@@ -2234,13 +2236,17 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 				{!currentTaskItem && <WorktreeStartNotice />}
 				{!currentTaskItem && (
 					<div
-						className="flex min-w-0 items-center gap-0.5 -mt-1 px-3 pb-2 text-[11px] text-description"
+						className="flex min-w-0 flex-wrap items-center gap-x-0.5 gap-y-0.5 -mt-1 px-3 pb-2 text-[11px] text-description"
 						data-testid="new-thread-line">
-						<span className="shrink-0 px-0.5 opacity-70">In</span>
-						<WorkspaceButton />
-						<span className="shrink-0 px-0.5 opacity-70">for</span>
-						<WherePill onOpenTaskGroup={onOpenTaskGroup} />
-						<AutomationsChip className="ml-auto" />
+						{/* When both don't fit (a narrow sidebar), the automations chip wraps to its own line, right-aligned,
+						    instead of cutting both short. */}
+						<span className="flex min-w-0 max-w-full items-center gap-0.5">
+							<span className="shrink-0 px-0.5 opacity-70">In</span>
+							<WorkspaceButton />
+							<span className="shrink-0 px-0.5 opacity-70">for</span>
+							<WherePill onOpenTaskGroup={onOpenTaskGroup} />
+						</span>
+						<AutomationsChip className="ml-auto max-w-full" />
 					</div>
 				)}
 				{currentTaskItem && <AutomationsChipLine />}

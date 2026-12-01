@@ -36,7 +36,7 @@ function ChipRunEntry({ run, onOpen }: { run: AutomationRun; onOpen: (threadId: 
 			<div className="mt-1 flex min-w-0 flex-col gap-1 pl-4.5">
 				{question ? (
 					<RunQuestionLine onOpenThread={onOpen} question={question} run={run} />
-				) : run.status === "failed" || run.status === "paused" ? (
+				) : run.status === "failed" || run.status === "paused" || run.status === "stopped" ? (
 					<RunEndLine run={run} />
 				) : (
 					<div className="truncate text-[11px] text-description">{runStatusLine(run)}</div>

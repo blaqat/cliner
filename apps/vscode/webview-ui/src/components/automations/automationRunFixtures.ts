@@ -42,6 +42,8 @@ export function runningRun(id = "run-a"): AutomationRun {
 				kind: "thread",
 				title: "Research",
 				status: "done",
+				startedAt: 10_000,
+				endedAt: 130_000,
 				threads: [member("research", "Research", "done", { reply: "The gateway returns 502s under load." })],
 			},
 			{
@@ -49,9 +51,18 @@ export function runningRun(id = "run-a"): AutomationRun {
 				kind: "together",
 				title: "Plan",
 				status: "done",
+				startedAt: 130_000,
+				endedAt: 190_000,
 				threads: [member("plan-a", "Plan A", "done"), member("plan-b", "Plan B", "done")],
 			},
-			{ id: "build", kind: "thread", title: "Build", status: "running", threads: [member("build", "Build", "running")] },
+			{
+				id: "build",
+				kind: "thread",
+				title: "Build",
+				status: "running",
+				startedAt: 190_000,
+				threads: [member("build", "Build", "running")],
+			},
 			{
 				id: "review",
 				kind: "thread",
@@ -117,6 +128,17 @@ export function failedRun(id = "run-e"): AutomationRun {
 		status: "failed",
 		threads: [member("build", "Build", "failed", { error: "The model limit was reached.", fix: "models" })],
 	}
+	return run
+}
+
+/** Stopped at Build when VS Code closed; Resume goes on from there. */
+export function stoppedRun(id = "run-s"): AutomationRun {
+	const run = runningRun(id)
+	run.status = "stopped"
+	run.title = "Ticket to PR · P-15"
+	run.endedAt = 9_000
+	run.error = "VS Code closed while it ran. Resume to go on."
+	run.steps[2] = { ...run.steps[2], status: "stopped", endedAt: 9_000, threads: [member("build", "Build", "stopped")] }
 	return run
 }
 

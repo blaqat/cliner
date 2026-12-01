@@ -158,15 +158,70 @@ export function runStatusLine(run: AutomationRun): string {
 		case "failed": {
 			const failure = runFailure(run)
 			const step = run.steps.find((candidate) => candidate.id === failure?.stepId)
-			return `Failed${step ? ` at ${step.title}` : ""}${failure ? `: ${firstLine(failure.message)}` : ""}`
+			return `Failed${step ? ` at ${step.title}` : ""}${failure ? `: ${readableFailure(failure.message).summary}` : ""}`
 		}
 		case "stopped": {
 			// Say why when the host did (its cost limit, or VS Code closing), not just where.
 			const at = stepOn(run)
 			const where = at ? `Stopped at ${at.title}` : "Stopped"
-			return run.error ? `${where}: ${firstLine(run.error)}` : where
+			return run.error ? `${where}: ${readableFailure(run.error).summary}` : where
 		}
 	}
+}
+
+/**
+ * What tells runs of one automation apart in a list: the argument values the title doesn't already show,
+ * else when it started ("2:14 PM" today, "Nov 30, 2:14 PM" before).
+ */
+export function runDistinguisher(
+	run: Pick<AutomationRun, "title" | "values" | "startedAt">,
+	now = Date.now(),
+	locale?: string,
+): string {
+	const values = Object.values(run.values ?? {})
+		.map((value) => value.trim().split("\n")[0] ?? "")
+		.filter((value) => value && !run.title.includes(value))
+	if (values.length) return values.join(" · ")
+	if (!run.startedAt) return ""
+	const started = new Date(run.startedAt)
+	const time = started.toLocaleTimeString(locale, { hour: "numeric", minute: "2-digit" })
+	return started.toDateString() === new Date(now).toDateString()
+		? time
+		: `${started.toLocaleDateString(locale, { month: "short", day: "numeric" })}, ${time}`
+}
+
+/**
+ * A failure in plain words, with the raw text kept for Details: a trailing "(HTTP 500 from POST http://…)" or
+ * a URL becomes "(HTTP 500)" in the summary. `detail` is the whole message when the summary leaves some out.
+ */
+export function readableFailure(message: string, max = 160): { summary: string; detail?: string } {
+	const text = message.trim()
+	const lines = text.split("\n")
+	let summary = lines[0] ?? ""
+	// "(HTTP 500 from POST http://host/path)" at the end, or anywhere: the status is enough here.
+	summary = summary.replace(/\s*\((?:[^()]*?)\bHTTP\s+(\d{3})\b[^()]*\)/i, (_match, code: string) => ` (HTTP ${code})`)
+	// Bare URLs read as noise in one line; Details still has them.
+	summary = summary
+		.replace(/\s*\b(?:from|to|at)?\s*(?:GET|POST|PUT|PATCH|DELETE)?\s*https?:\/\/[^\s)]*[^\s.,;:)]/gi, "")
+		.replace(/\s+([.,:;)])/g, "$1")
+		.replace(/\s{2,}/g, " ")
+		.trim()
+	if (!summary) summary = firstLine(text, max)
+	if (summary.length > max) summary = `${summary.slice(0, max - 1)}…`
+	return summary === text ? { summary } : { summary, detail: text }
+}
+
+/**
+ * An automation thread's rows with its earlier endings folded: a resumed run that ended again writes a new
+ * output row each time. Of the rows for endings before the latest (all of them while the run goes again),
+ * only the last stays; its line says how many there were.
+ */
+export function collapseAutomationEndings<T extends { say?: string }>(rows: T[], runActive: boolean): T[] {
+	const outputs = rows.flatMap((row, index) => (row.say === "automation_output" ? [index] : []))
+	const earlier = runActive ? outputs : outputs.slice(0, -1)
+	if (earlier.length < 2) return rows
+	const folded = new Set(earlier.slice(0, -1))
+	return rows.filter((_, index) => !folded.has(index))
 }
 
 export function firstLine(text: string, max = 140): string {

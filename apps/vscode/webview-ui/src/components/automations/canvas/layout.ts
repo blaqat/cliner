@@ -20,7 +20,8 @@ export const CARD_PAD = 8
 /** The title line's middle: where side edges attach to a card. */
 export const HEADER_Y = 14
 
-const MAX_COLUMN = 640
+/** The widest the column of nodes gets; wider builders center it. */
+export const MAX_COLUMN = 640
 const MIN_WIDTH = 240
 /** Between nodes: room for the edge and its "+" handle. */
 const GAP = 36

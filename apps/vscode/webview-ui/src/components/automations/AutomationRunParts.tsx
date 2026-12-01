@@ -1,6 +1,6 @@
 import { type AutomationRun, type AutomationRunStepStatus, isLiveRun } from "@shared/automations"
 import type { HistoryItem } from "@shared/HistoryItem"
-import { useState } from "react"
+import { type ReactNode, useState } from "react"
 import { LinkButton } from "@/components/common/LinkButton"
 import { openTask } from "@/components/inbox/sessionActions"
 import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
@@ -18,8 +18,10 @@ import {
 	RUN_DOT_TONE,
 	RUN_STATUS_WORDS,
 	type RunQuestion,
+	readableFailure,
 	runPills,
 	STEP_STATUS_WORDS,
+	stepOn,
 	subagentsOf,
 } from "./automationRunView"
 import {
@@ -238,36 +240,115 @@ export function RunQuestionLine({
 	)
 }
 
-/** "Failed at <step>: <short reason>" with Retry and the fix link; "Paused after <step>" with Resume. */
+/**
+ * A failure's reason in plain words, with Details to show all of it (the raw text, selectable) when the
+ * summary leaves some out. `actions` (the fix link, Retry or Resume) share Details' line.
+ */
+export function FailureText({
+	message,
+	prefix,
+	clamp,
+	actions,
+}: {
+	message: string
+	prefix?: string
+	clamp?: boolean
+	actions?: ReactNode
+}) {
+	const [open, setOpen] = useState(false)
+	const { summary, detail } = readableFailure(message)
+	return (
+		<span className="block min-w-0" data-testid="automation-failure-text">
+			<span className={cn("ph-no-capture block break-words", clamp && !open && "line-clamp-2")}>
+				{prefix}
+				{summary}
+			</span>
+			{detail && open && (
+				<span className="ph-no-capture mt-0.5 block max-h-40 cursor-text select-text overflow-y-auto whitespace-pre-wrap break-all rounded-xs bg-(--vscode-textCodeBlock-background) px-1.5 py-1 font-mono text-[11px] text-foreground">
+					{detail}
+				</span>
+			)}
+			{(detail || actions) && (
+				<span className="flex flex-wrap items-center gap-x-2">
+					{detail && (
+						<LinkButton
+							aria-expanded={open}
+							className="whitespace-nowrap"
+							data-testid="automation-failure-details"
+							onClick={(event) => {
+								event.stopPropagation()
+								setOpen(!open)
+							}}
+							title={open ? "Hide the full message" : "Show the full message"}>
+							{open ? "Hide details" : "Details"}
+						</LinkButton>
+					)}
+					{actions}
+				</span>
+			)}
+		</span>
+	)
+}
+
+/**
+ * "Failed at <step>: <reason>" with Retry and the fix link; "Paused after <step>" with Resume; "Stopped at
+ * <step>: <why>" with Resume. The reason expands to the full text.
+ */
 export function RunEndLine({ run }: { run: AutomationRun }) {
 	const actions = useRunActions(run)
-	if (run.status !== "failed" && run.status !== "paused") return null
+	if (run.status !== "failed" && run.status !== "paused" && run.status !== "stopped") return null
 	const failure = run.status === "failed" ? runFailure(run) : undefined
 	const step = failure?.stepId ? run.steps.find((candidate) => candidate.id === failure.stepId) : undefined
 	const after = lastFinishedStep(run)
+	const stoppedAt = run.status === "stopped" ? stepOn(run) : undefined
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: keeps clicks on Retry or Resume from opening the row
 		<div
 			className={cn("min-w-0 text-[11px] leading-4", failure ? "text-error" : "text-description")}
-			data-testid={failure ? "automation-run-failed" : "automation-run-paused"}
+			data-testid={
+				failure ? "automation-run-failed" : run.status === "stopped" ? "automation-run-stopped" : "automation-run-paused"
+			}
 			onClick={(event) => event.stopPropagation()}
 			onKeyDown={(event) => event.stopPropagation()}>
 			{run.status === "failed" ? (
 				<>
-					<span className="line-clamp-2" title={failure?.message}>
-						Failed{step ? ` at ${step.title}` : ""}
-						{failure && !actions.problems ? `: ${firstLine(failure.message, 120)}` : ""}
-					</span>
-					<span className="flex flex-wrap items-center gap-x-2">
-						{failure?.fix && !actions.problems && (
-							<ProblemDetails
-								automation={run.automation}
-								onRecheck={actions.onRecheck}
-								problem={{ message: "", fix: failure.fix }}
-							/>
-						)}
-						<RunEndButton actions={actions} run={run} />
-					</span>
+					<FailureText
+						actions={
+							<>
+								{failure?.fix && !actions.problems && (
+									<ProblemDetails
+										automation={run.automation}
+										onRecheck={actions.onRecheck}
+										problem={{ message: "", fix: failure.fix }}
+									/>
+								)}
+								<RunEndButton actions={actions} run={run} />
+							</>
+						}
+						clamp
+						message={failure && !actions.problems ? failure.message : ""}
+						prefix={`Failed${step ? ` at ${step.title}` : ""}${failure && !actions.problems ? ": " : ""}`}
+					/>
+				</>
+			) : run.status === "stopped" ? (
+				<>
+					<FailureText
+						actions={
+							<>
+								{run.fix && !actions.problems && (
+									<ProblemDetails
+										automation={run.automation}
+										onRecheck={actions.onRecheck}
+										problem={{ message: "", fix: run.fix }}
+									/>
+								)}
+								<RunEndButton actions={actions} run={run} />
+							</>
+						}
+						clamp
+						message={run.error ?? ""}
+						prefix={`${stoppedAt ? `Stopped at ${stoppedAt.title}` : "Stopped"}${run.error ? ": " : ""}`}
+					/>
 				</>
 			) : (
 				<span>
@@ -289,13 +370,21 @@ export function RunEndLine({ run }: { run: AutomationRun }) {
 }
 
 function RunEndButton({ run, actions }: { run: AutomationRun; actions: ReturnType<typeof useRunActions> }) {
+	const label = run.status === "failed" ? "Retry" : "Resume"
 	return (
 		<LinkButton
 			className="whitespace-nowrap"
 			data-testid={run.status === "failed" ? "automation-run-retry" : "automation-run-resume"}
 			disabled={actions.busy}
-			onClick={() => void actions.retry()}>
-			{actions.busy ? "Starting…" : run.status === "failed" ? "Retry" : "Resume"}
+			onClick={() => void actions.retry()}
+			title={
+				run.status === "stopped"
+					? "Go on from the step it stopped at, in this automation thread"
+					: run.status === "failed"
+						? "Run the failed step again and go on, in this automation thread"
+						: "Go on from the next step"
+			}>
+			{actions.busy ? "Starting…" : label}
 		</LinkButton>
 	)
 }
@@ -366,8 +455,8 @@ export function OutputChip({
 
 /**
  * The unfolded row: each step with a status square, its title and its threads nested (click to open). The
- * running step also shows its live subthreads: Together members, the step thread's subagents, and For each
- * items with the step each is on. Steps not started have a dashed square.
+ * running step also shows its live subthreads (Together members and the step thread's subagents). A For each
+ * step lists its items with the step each is on, or where each ended. Steps not started have a dashed square.
  */
 export function RunStepList({
 	run,
@@ -408,7 +497,7 @@ export function RunStepList({
 								</span>
 							)}
 						</div>
-						{(threads.length > 0 || (running && !!step.items?.length)) && (
+						{(threads.length > 0 || (started && !!step.items?.length)) && (
 							<ul className="m-0 list-none py-0 pr-0 pl-4">
 								{threads.map((thread) => {
 									const agents = running ? subagentsOf(history, thread.threadId as string) : []

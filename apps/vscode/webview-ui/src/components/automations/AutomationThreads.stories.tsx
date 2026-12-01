@@ -17,6 +17,7 @@ import {
 	pausedRun,
 	runningRun,
 	stepItems,
+	stoppedRun,
 	threadQuestionRun,
 } from "./automationRunFixtures"
 
@@ -27,6 +28,15 @@ import {
 const unfolded = { ...runningRun("run-i"), title: "Ticket to PR · P-14 (unfolded)" }
 const each = eachRun()
 const itemRun = { ...runningRun("item-3"), threadId: "auto-item-3" }
+// A failure with a technical reason (it reads short, with Details), and a second run of the same automation.
+const technical = failedRun("run-t")
+technical.title = "Ticket to PR · P-16"
+technical.steps[2].threads[0] = {
+	...technical.steps[2].threads[0],
+	error: "mock failure FAIL (HTTP 500 from POST http://127.0.0.1:18721/team/openai/responses)",
+	fix: undefined,
+}
+const again = { ...doneRun("run-g2"), values: { ticket: "P-12", base: "release" }, startedAt: Date.now() - 60_000 }
 const runs: AutomationRun[] = [
 	runningRun(),
 	askingRun(),
@@ -35,6 +45,9 @@ const runs: AutomationRun[] = [
 	failedRun(),
 	pausedRun(),
 	doneRun(),
+	again,
+	stoppedRun(),
+	technical,
 	each,
 	unfolded,
 	itemRun,
@@ -72,21 +85,36 @@ const say = (kind: "automation_step" | "automation_output" | "task", text: strin
 	text,
 })
 
-const Thread = ({ run }: { run: AutomationRun }) => (
+const Thread = ({ run, resumed }: { run: AutomationRun; resumed?: boolean }) => (
 	<div className="flex flex-col gap-2 bg-sidebar-background pb-4 text-foreground" data-testid="story-thread">
 		<AutomationThreadHeader item={automationItem(run)} now={run.endedAt ?? 300_000} onShowInputsAndOutputs={() => {}} />
 		<div className="flex flex-col gap-2 px-4">
 			<AutomationInputsRow item={automationItem(run)} message={say("task", "/ticket-to-pr ticket=P-12", 1)} />
 			{run.steps.map((step, index) => (
 				<AutomationStepCard
-					endTs={(index + 2) * 60_000}
 					key={step.id}
 					message={say("automation_step", JSON.stringify({ runId: run.id, stepId: step.id }), (index + 1) * 60_000)}
 					now={300_000}
 				/>
 			))}
+			{/* Ended three times before, resumed each time: one line (the thread folds the older rows away). */}
+			{resumed && (
+				<AutomationOutputCard
+					endings={4}
+					latest={false}
+					message={say(
+						"automation_output",
+						JSON.stringify({ runId: run.id, status: "failed", stepTitle: "Build" }),
+						350_000,
+					)}
+				/>
+			)}
 			{run.status !== "running" && run.status !== "waiting" && (
-				<AutomationOutputCard latest message={say("automation_output", JSON.stringify({ runId: run.id }), 400_000)} />
+				<AutomationOutputCard
+					endings={resumed ? 4 : 1}
+					latest
+					message={say("automation_output", JSON.stringify({ runId: run.id }), 400_000)}
+				/>
 			)}
 		</div>
 	</div>
@@ -95,12 +123,15 @@ const Thread = ({ run }: { run: AutomationRun }) => (
 const Chip = () => (
 	<div className="flex h-[520px] flex-col justify-end bg-sidebar-background text-foreground" data-testid="story-chip">
 		<div className="mx-3.5 mb-2 h-16 rounded-xs border border-input-border bg-input-background" />
-		<div className="flex min-w-0 items-center gap-0.5 px-3 pb-2 text-[11px] text-description">
-			<span className="px-0.5 opacity-70">In</span>
-			<span>cliner</span>
-			<span className="px-0.5 opacity-70">for</span>
-			<span>No task</span>
-			<AutomationsChip className="ml-auto" />
+		{/* The composer's new-thread line (ChatTextArea): the chip wraps to its own line when both don't fit. */}
+		<div className="flex min-w-0 flex-wrap items-center gap-x-0.5 gap-y-0.5 px-3 pb-2 text-[11px] text-description">
+			<span className="flex min-w-0 max-w-full items-center gap-0.5">
+				<span className="shrink-0 px-0.5 opacity-70">In</span>
+				<span className="min-w-0 truncate">Your workspace</span>
+				<span className="shrink-0 px-0.5 opacity-70">for</span>
+				<span className="min-w-0 truncate">No task</span>
+			</span>
+			<AutomationsChip className="ml-auto max-w-full" />
 		</div>
 	</div>
 )
@@ -125,6 +156,7 @@ export default meta
 export const ListRows: StoryObj = { render: () => <Rows /> }
 export const ThreadRunning: StoryObj = { render: () => <Thread run={threadQuestionRun()} /> }
 export const ThreadDone: StoryObj = { render: () => <Thread run={doneRun()} /> }
-export const ThreadFailed: StoryObj = { render: () => <Thread run={failedRun()} /> }
+export const ThreadFailed: StoryObj = { render: () => <Thread resumed run={technical} /> }
+export const ThreadStopped: StoryObj = { render: () => <Thread run={stoppedRun()} /> }
 export const ThreadForEach: StoryObj = { render: () => <Thread run={each} /> }
 export const ComposerChip: StoryObj = { render: () => <Chip /> }

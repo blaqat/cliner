@@ -3,6 +3,7 @@ import type { HistoryItem } from "@shared/HistoryItem"
 import { type KeyboardEvent, type ReactNode, useState } from "react"
 import { renameTask } from "@/components/inbox/sessionActions"
 import { cn } from "@/lib/utils"
+import { AutomationDeleteConfirm, useDeleteConfirmOpen } from "./AutomationDeleteConfirm"
 import { AutomationRunMenu } from "./AutomationRunMenu"
 import {
 	AutomationGlyph,
@@ -14,7 +15,7 @@ import {
 	RunStepList,
 	useOpenThread,
 } from "./AutomationRunParts"
-import { readRowFolds, runQuestion, runStatusLine, writeRowFold } from "./automationRunView"
+import { readRowFolds, runDistinguisher, runQuestion, runStatusLine, writeRowFold } from "./automationRunView"
 
 export interface AutomationThreadRowProps {
 	/** The automation thread. */
@@ -66,6 +67,8 @@ export function AutomationThreadRow({
 	const [error, setError] = useState("")
 	const openThread = useOpenThread(onOpen)
 	const question = run ? runQuestion(run) : undefined
+	const secondary = run ? runDistinguisher(run) : ""
+	const confirmingDelete = useDeleteConfirmOpen(item.id)
 	const toggle = () => {
 		const next = !open
 		setOpen(next)
@@ -129,9 +132,18 @@ export function AutomationThreadRow({
 						value={draft}
 					/>
 				) : (
-					<span className="ph-no-capture min-w-0 flex-1 truncate text-[13px] text-foreground" title={title}>
-						{titleNode ?? title}
-					</span>
+					<>
+						<span className="ph-no-capture min-w-0 truncate text-[13px] text-foreground" title={title}>
+							{titleNode ?? title}
+						</span>
+						{/* Runs of the same automation read alike: its argument values, or when it started. */}
+						<span
+							className="ph-no-capture min-w-0 flex-1 truncate text-[11px] text-description"
+							data-testid="automation-row-secondary"
+							title={secondary || undefined}>
+							{secondary}
+						</span>
+					</>
 				)}
 				{meta}
 				<AutomationRunMenu
@@ -176,9 +188,6 @@ export function AutomationThreadRow({
 				{run && open && <RunStepList history={history} onOpenThread={openThread} run={run} runs={runs} />}
 				{run && question && <RunQuestionLine onOpenThread={openThread} question={question} run={run} />}
 				{run && <RunEndLine run={run} />}
-				{run?.status === "stopped" && (
-					<div className="truncate text-[11px] leading-4 text-description">{runStatusLine(run)}</div>
-				)}
 				{!run && (
 					<div className="truncate text-[11px] leading-4 text-description" data-testid="automation-row-no-run">
 						{item.automation ? `/${item.automation.name}` : "Automation"} · its run isn’t loaded
@@ -195,6 +204,7 @@ export function AutomationThreadRow({
 					<OutputChip onOpenThread={openThread} run={run} />
 				</div>
 			)}
+			{confirmingDelete && <AutomationDeleteConfirm history={history} item={item} run={run} />}
 		</div>
 	)
 }

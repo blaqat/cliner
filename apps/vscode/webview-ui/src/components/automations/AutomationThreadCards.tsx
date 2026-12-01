@@ -16,14 +16,13 @@ import { useAutomationRuns } from "@/hooks/useAutomationRuns"
 import { useAutomations } from "@/hooks/useAutomations"
 import { cn } from "@/lib/utils"
 import { TaskGroupServiceClient } from "@/services/grpc-client"
-import { RunEndLine, RunQuestionLine, StatusSquare, useOpenThread } from "./AutomationRunParts"
+import { FailureText, RunEndLine, RunQuestionLine, StatusSquare, useOpenThread } from "./AutomationRunParts"
 import {
 	firstLine,
 	itemThreadId,
 	liveStepStatus,
 	RUN_STATUS_WORDS,
 	runQuestion,
-	runStatusLine,
 	STEP_KIND_ICONS,
 	STEP_STATUS_WORDS,
 } from "./automationRunView"
@@ -31,7 +30,7 @@ import { errorText, isTrimmedOutput, readFinalOutput } from "./automationThreadA
 import { ReadyForReview } from "./ReadyForReview"
 import { MissingOutputs, RunOutput } from "./RunThreadOutputs"
 import { ProblemDetails, useRunActions } from "./runActions"
-import { formatElapsed } from "./runFacts"
+import { stepElapsed } from "./runFacts"
 
 /** Parses a row's JSON payload; undefined when it isn't one. */
 export function parseRowPayload<T extends { runId: string }>(text: string | undefined): T | undefined {
@@ -239,10 +238,17 @@ function StepThread({
 			)}
 			{thread.error && !actions.problems && (
 				<div className="mt-1 text-error">
-					<ProblemDetails
-						automation={run.automation}
-						onRecheck={actions.onRecheck}
-						problem={{ message: thread.error, fix: thread.fix }}
+					<FailureText
+						actions={
+							thread.fix && (
+								<ProblemDetails
+									automation={run.automation}
+									onRecheck={actions.onRecheck}
+									problem={{ message: "", fix: thread.fix }}
+								/>
+							)
+						}
+						message={thread.error}
 					/>
 				</div>
 			)}
@@ -280,37 +286,24 @@ function useCardNotes(run: AutomationRun) {
  * The automation thread's card for one step: kind icon, title, status and time, then what the step did. A
  * retried step's card updates in place (it reads the run stream).
  */
-export function AutomationStepCard({
-	message,
-	endTs,
-	now = Date.now(),
-}: {
-	message: ClineMessage
-	/** When the next step's card (or the output) came: this step's time ends there. */
-	endTs?: number
-	now?: number
-}) {
+export function AutomationStepCard({ message, now }: { message: ClineMessage; now?: number }) {
 	const payload = parseRowPayload<AutomationStepRowPayload>(message.text)
 	const { run, runs } = useRun(payload?.runId ?? "")
 	const step = run?.steps.find((candidate) => candidate.id === payload?.stepId)
 	if (!payload) return null
 	if (!run || !step) return <MissingRun what="This step" />
-	return <StepCardBody endTs={endTs} now={now} run={run} runs={runs} startTs={message.ts} step={step} />
+	return <StepCardBody now={now ?? Date.now()} run={run} runs={runs} step={step} />
 }
 
 function StepCardBody({
 	run,
 	runs,
 	step,
-	startTs,
-	endTs,
 	now,
 }: {
 	run: AutomationRun
 	runs: readonly AutomationRun[]
 	step: AutomationRunStep
-	startTs: number
-	endTs?: number
 	now: number
 }) {
 	const actions = useRunActions(run)
@@ -318,8 +311,8 @@ function StepCardBody({
 	const { taskGroups, navigateToTaskGroup } = useExtensionState()
 	useThreadStatuses()
 	const status = liveStepStatus(step)
-	const finished = status === "done" || status === "failed" || status === "stopped" || status === "skipped"
-	const elapsed = status === "pending" ? "" : formatElapsed((finished ? (endTs ?? run.endedAt ?? now) : now) - startTs)
+	// The host's step times; a card never counts from the row's timestamp (or from 0).
+	const elapsed = stepElapsed(step, run, now)
 	const showStepError = !!step.error && !actions.problems && step.threads.every((thread) => !thread.error)
 	let body: ReactNode = null
 	switch (step.kind) {
@@ -438,10 +431,17 @@ function StepCardBody({
 			{body && <div className="mt-1.5">{body}</div>}
 			{showStepError && (
 				<div className="mt-1 text-error">
-					<ProblemDetails
-						automation={run.automation}
-						onRecheck={actions.onRecheck}
-						problem={{ message: step.error as string, fix: step.fix }}
+					<FailureText
+						actions={
+							step.fix && (
+								<ProblemDetails
+									automation={run.automation}
+									onRecheck={actions.onRecheck}
+									problem={{ message: "", fix: step.fix }}
+								/>
+							)
+						}
+						message={step.error as string}
 					/>
 				</div>
 			)}
@@ -499,16 +499,29 @@ export function AutomationReplyToNote({ item }: { item: HistoryItem | undefined 
 /** Older output rows (a resumed run ended again): one line. Hosts may add `status`/`stepTitle` to the payload. */
 type OutputPayload = AutomationOutputRowPayload & { status?: string; stepTitle?: string }
 
-export function AutomationOutputCard({ message, latest }: { message: ClineMessage; latest: boolean }) {
+export function AutomationOutputCard({
+	message,
+	latest,
+	endings = 1,
+}: {
+	message: ClineMessage
+	latest: boolean
+	/** How many output rows the thread has: the earlier endings fold into one line that says how many. */
+	endings?: number
+}) {
 	const payload = parseRowPayload<OutputPayload>(message.text)
 	const { run, runs } = useRun(payload?.runId ?? "")
 	if (!payload) return null
+	const active = !!run && isActiveRun(run)
 	// The last output row of a run that was resumed (and is going again) is an earlier ending too.
-	if (!latest || (run && isActiveRun(run))) {
-		const what = payload.status ? `${payload.status}${payload.stepTitle ? ` at ${payload.stepTitle}` : ""}` : "here"
+	if (!latest || active) {
+		const what = payload.status ? `${payload.status}${payload.stepTitle ? ` at ${payload.stepTitle}` : ""}` : ""
+		const earlier = Math.max(1, active ? endings : endings - 1)
 		return (
 			<div className="px-1 text-[11px] text-description" data-testid="automation-output-earlier">
-				Ended {what} · resumed
+				{earlier > 1
+					? `Ended ${earlier} times${what ? `, last ${what}` : ""} · resumed`
+					: `Ended ${what || "here"} · resumed`}
 			</div>
 		)
 	}
@@ -520,13 +533,16 @@ function OutputCardBody({ run, runs }: { run: AutomationRun; runs: readonly Auto
 	const { navigateToTaskGroup, navigateToWalkthrough } = useExtensionState()
 	const navigation = useNavigationHistory()
 	const { onOpenNote } = useCardNotes(run)
+	// The full text once read (Copy and Save use it); it shows in place only after Open full text.
 	const [full, setFull] = useState<string>()
+	const [showFull, setShowFull] = useState(false)
 	const [feedback, setFeedback] = useState("")
 	const [savedSlug, setSavedSlug] = useState<string>()
 	const [busy, setBusy] = useState(false)
 	// A failed read of the full text, and the action to try again; nothing was copied or saved.
 	const [readFailed, setReadFailed] = useState<{ message: string; retry: () => void }>()
-	const output = full ?? run.output ?? ""
+	const done = run.status === "done"
+	const output = (showFull ? full : undefined) ?? run.output ?? ""
 	/** The full text, cached once read; undefined (with a Try again) when the host couldn't read it. */
 	const loadFull = async (retry: () => void): Promise<string | undefined> => {
 		if (full !== undefined) return full
@@ -540,7 +556,9 @@ function OutputCardBody({ run, runs }: { run: AutomationRun; runs: readonly Auto
 			return undefined
 		}
 	}
-	const openFull = () => void loadFull(openFull)
+	const openFull = async () => {
+		if ((await loadFull(() => void openFull())) !== undefined) setShowFull(true)
+	}
 	const copy = async () => {
 		setFeedback("")
 		const text = await loadFull(() => void copy())
@@ -570,7 +588,6 @@ function OutputCardBody({ run, runs }: { run: AutomationRun; runs: readonly Auto
 				NotebookActionRequest.create({ taskGroupId: run.taskGroupId, slug, action: "save", content: text }),
 			)
 			setSavedSlug(slug)
-			setFeedback("Saved to the notebook")
 		} catch (error) {
 			setFeedback(`Couldn’t save: ${errorText(error)}`)
 		} finally {
@@ -580,51 +597,61 @@ function OutputCardBody({ run, runs }: { run: AutomationRun; runs: readonly Auto
 	const stepsWithOutputs = run.steps
 		.map((step) => ({ step, threads: step.threads.filter((thread) => thread.outputs?.length) }))
 		.filter((entry) => entry.threads.length > 0)
-	const ended = run.status !== "done"
 	return (
 		<div
-			className={cn(CARD_CLASS, run.status === "failed" && "border-error/40", run.status === "done" && "border-success/40")}
+			className={cn(CARD_CLASS, run.status === "failed" && "border-error/40", done && "border-success/40")}
 			data-testid="automation-output-card">
 			<div className="flex min-w-0 items-center gap-1.5">
-				<span aria-hidden className="codicon codicon-output shrink-0 text-[13px]! text-description" />
+				<span
+					aria-hidden
+					className={cn(
+						"codicon shrink-0 text-[13px]!",
+						done
+							? "codicon-output text-description"
+							: run.status === "failed"
+								? "codicon-error text-error"
+								: "codicon-debug-stop text-description",
+					)}
+				/>
 				<span className="min-w-0 flex-1 truncate font-medium text-foreground">
-					{ended ? `Ended · ${RUN_STATUS_WORDS[run.status]}` : "Final output"}
+					{done ? "Final output" : `Ended · ${RUN_STATUS_WORDS[run.status]}`}
 				</span>
 			</div>
-			{run.status === "failed" && (
+			{/* A run that didn't finish has no final output: the card says why, and how to go on. */}
+			{!done && (
 				<div className="mt-1">
 					<RunEndLine run={run} />
 				</div>
 			)}
-			{run.status === "stopped" && <div className="mt-1 text-description">{runStatusLine(run)}</div>}
-			{output ? (
-				<div className="mt-1.5">
-					<Expandable markdown text={output} />
-					{full === undefined && isTrimmedOutput(output) && (
-						<div className="mt-0.5 text-[11px] text-description" data-testid="automation-output-preview">
-							A preview: the output is longer. Copy and Save to notebook use all of it.
-						</div>
-					)}
-				</div>
-			) : (
-				!ended && (
+			{done &&
+				(output ? (
+					<div className="mt-1.5">
+						<Expandable markdown text={output} />
+						{!showFull && isTrimmedOutput(output) && (
+							<div className="mt-0.5 text-[11px] text-description" data-testid="automation-output-preview">
+								A preview: the output is longer. Copy and Save to notebook use all of it.
+							</div>
+						)}
+					</div>
+				) : (
 					<div className="mt-1 text-description">
 						No final output: the automation has no Output and no Prompt thread step replied.
 					</div>
-				)
-			)}
-			{output && (
+				))}
+			{done && output && (
 				<div className="mt-1.5 flex flex-wrap items-center gap-x-2.5 gap-y-1">
 					<LinkButton onClick={() => void copy()}>Copy</LinkButton>
 					<LinkButton
-						aria-expanded={full !== undefined}
-						onClick={() => (full === undefined ? openFull() : setFull(undefined))}
+						aria-expanded={showFull}
+						onClick={() => (showFull ? setShowFull(false) : void openFull())}
 						title="The whole output, here">
-						{full === undefined ? "Open full text" : "Show the short copy"}
+						{showFull ? "Show less" : "Open full text"}
 					</LinkButton>
 					{run.taskGroupId &&
 						(savedSlug ? (
-							<LinkButton onClick={() => onOpenNote?.(savedSlug)}>Open note</LinkButton>
+							<span className="text-description" data-testid="automation-output-saved">
+								Saved to the notebook · <LinkButton onClick={() => onOpenNote?.(savedSlug)}>Open note</LinkButton>
+							</span>
 						) : (
 							<LinkButton disabled={busy} onClick={() => void saveToNotebook()}>
 								{busy ? "Saving…" : "Save to notebook"}

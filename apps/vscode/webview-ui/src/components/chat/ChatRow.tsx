@@ -1023,21 +1023,11 @@ export const ChatRowContent = memo(
 						return <SubagentUpdateRow message={message} text={message.text ?? ""} />
 					// An automation thread's rows: one card per step, the final output, and its inputs as the first row.
 					case "automation_step":
-						return (
-							<AutomationStepCard
-								endTs={
-									clineMessages.find(
-										(next) =>
-											next.ts > message.ts &&
-											(next.say === "automation_step" || next.say === "automation_output"),
-									)?.ts
-								}
-								message={message}
-							/>
-						)
+						return <AutomationStepCard message={message} />
 					case "automation_output":
 						return (
 							<AutomationOutputCard
+								endings={clineMessages.filter((row) => row.say === "automation_output").length}
 								latest={!clineMessages.some((row) => row.say === "automation_output" && row.ts > message.ts)}
 								message={message}
 							/>

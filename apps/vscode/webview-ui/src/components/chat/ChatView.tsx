@@ -1,3 +1,4 @@
+import { isActiveRun } from "@shared/automations"
 import { combineApiRequests } from "@shared/combineApiRequests"
 import { combineCommandSequences } from "@shared/combineCommandSequences"
 import { combineHookSequences } from "@shared/combineHookSequences"
@@ -7,7 +8,7 @@ import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, 
 import { useMount } from "react-use"
 import { AutomationBuilder } from "@/components/automations/AutomationBuilder"
 import { AutomationThreadHeader } from "@/components/automations/AutomationThreadHeader"
-import { runForAutomationThread } from "@/components/automations/automationRunView"
+import { collapseAutomationEndings, runForAutomationThread } from "@/components/automations/automationRunView"
 import {
 	peekAutomationJump,
 	requestAutomationJump,
@@ -405,10 +406,15 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 
 	// The first message renders as the conversation's first user bubble. It joins the list only
 	// after combining, so it never reaches the metrics/combine helpers above.
-	const visibleMessages = useMemo(
-		() => withTaskMessage(task, filterVisibleMessages(modifiedMessages)),
-		[task, modifiedMessages],
-	)
+	// An automation thread's earlier endings (a resumed run ended again) fold into one line.
+	const automationRuns = useAutomationRuns()
+	const automationRun = runForAutomationThread(automationRuns, currentTaskItem)
+	const isAutomationThread = !!currentTaskItem?.automation
+	const automationRunActive = !!automationRun && isActiveRun(automationRun)
+	const visibleMessages = useMemo(() => {
+		const visible = withTaskMessage(task, filterVisibleMessages(modifiedMessages))
+		return isAutomationThread ? collapseAutomationEndings(visible, automationRunActive) : visible
+	}, [task, modifiedMessages, isAutomationThread, automationRunActive])
 
 	const groupedMessages = useMemo(() => {
 		return groupLowStakesTools(groupMessages(visibleMessages))
@@ -449,8 +455,6 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 
 	// An automation thread: opening it marks its run seen (a failure there is no longer unseen), and the
 	// list row's Output chip, Answer… and the header's Inputs & outputs land on the right row or the composer.
-	const automationRuns = useAutomationRuns()
-	const automationRun = runForAutomationThread(automationRuns, currentTaskItem)
 	useMarkAutomationThreadSeen(automationRun, !!currentTaskItem?.automation, !isHidden && !taskGroupView)
 	const pendingJump = useSyncExternalStore(subscribeAutomationJumps, () => peekAutomationJump(currentTaskItem?.id))
 	useEffect(() => {
@@ -691,6 +695,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 			{(!subagentView || subagentView.pendingDecision === "approval") && (
 				<ActionButtons
 					chatState={chatState}
+					hideButtons={!!currentTaskItem?.automation}
 					messageHandlers={messageHandlers}
 					messages={messages}
 					mode={mode}

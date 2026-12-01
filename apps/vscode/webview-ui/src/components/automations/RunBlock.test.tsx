@@ -235,8 +235,8 @@ describe("RunBlock", () => {
 	it("goes back to an earlier step, or runs again fresh", async () => {
 		const { rerender } = render(<RunBlock onOpenThread={vi.fn()} run={failedRun()} statuses={{}} />)
 		fireEvent.click(screen.getByTestId("run-resume-from-run-1"))
-		fireEvent.change(screen.getByTestId("run-resume-step-run-1"), { target: { value: "plan" } })
-		fireEvent.click(screen.getByRole("button", { name: "Go on from here" }))
+		fireEvent.click(within(screen.getByTestId("run-resume-step-run-1")).getByTestId("run-resume-option-plan"))
+		fireEvent.click(screen.getByTestId("run-resume-go-run-1"))
 		await waitFor(() => expect(mocks.resume).toHaveBeenCalledWith(expect.objectContaining({ stepId: "plan" })))
 		// The resumed run went and failed again; its actions are back.
 		rerender(<RunBlock onOpenThread={vi.fn()} run={{ ...failedRun(), resumedAt: 1 }} statuses={{}} />)
