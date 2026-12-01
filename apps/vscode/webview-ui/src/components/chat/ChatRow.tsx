@@ -35,6 +35,12 @@ import {
 } from "lucide-react"
 import { MouseEvent, memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useSize } from "react-use"
+import {
+	AutomationInputsRow,
+	AutomationOutputCard,
+	AutomationReplyToNote,
+	AutomationStepCard,
+} from "@/components/automations/AutomationThreadCards"
 import { isOptionsAskActive } from "@/components/chat/chat-view/shared/buttonConfig"
 import { canRestoreWorkspaceFromMessage } from "@/components/chat/chat-view/utils/messageUtils"
 import { OptionsButtons } from "@/components/chat/OptionsButtons"
@@ -1012,8 +1018,31 @@ export const ChatRowContent = memo(
 					// The thread's first message renders like every later user message.
 					case "subagent_update":
 						return <SubagentUpdateRow message={message} text={message.text ?? ""} />
+					// An automation thread's rows: one card per step, the final output, and its inputs as the first row.
+					case "automation_step":
+						return (
+							<AutomationStepCard
+								endTs={
+									clineMessages.find(
+										(next) =>
+											next.ts > message.ts &&
+											(next.say === "automation_step" || next.say === "automation_output"),
+									)?.ts
+								}
+								message={message}
+							/>
+						)
+					case "automation_output":
+						return (
+							<AutomationOutputCard
+								latest={!clineMessages.some((row) => row.say === "automation_output" && row.ts > message.ts)}
+								message={message}
+							/>
+						)
 					case "task":
 					case "user_feedback":
+						if (message.say === "task" && currentTaskItem?.automation)
+							return <AutomationInputsRow item={currentTaskItem} message={message} />
 						if (message.text?.trim().startsWith("<subagent_update"))
 							return <SubagentUpdateRow message={message} text={message.text} />
 						return (
@@ -1274,6 +1303,7 @@ export const ChatRowContent = memo(
 										selected={selected}
 										taskId={currentTaskItem?.id}
 									/>
+									{currentTaskItem?.automation && <AutomationReplyToNote item={currentTaskItem} />}
 								</div>
 							</div>
 						)

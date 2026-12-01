@@ -158,6 +158,36 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 			const submittedQuotes = recoveryDraft?.quotes ?? quotes
 			let messageToSend = submittedText.trim()
 
+			// An automation thread never talks to a model: its runner takes the text (an Ask you answer, or
+			// context for the steps still to come) and writes the answer row itself. No /side, /ask or /act here.
+			if (currentTaskItem?.automation) {
+				if (!messageToSend && submittedImages.length === 0 && submittedFiles.length === 0) return
+				setInputValue("")
+				setQuotes([])
+				setMessageTags([])
+				setSelectedImages([])
+				setSelectedFiles([])
+				try {
+					await TaskServiceClient.askResponse(
+						createAskResponse({
+							responseType: "messageResponse",
+							text: formatMessageWithQuotes(messageToSend, submittedQuotes),
+							provenance: composerGrants(text).provenance,
+							images: submittedImages,
+							files: submittedFiles,
+						}),
+					)
+					if (recoveryDraft) chatState.consumeDraftSnapshot(recoveryDraft)
+				} catch (error) {
+					setInputValue(submittedText)
+					setQuotes(submittedQuotes)
+					setSelectedImages(submittedImages)
+					setSelectedFiles(submittedFiles)
+					console.error("Failed to send to the automation:", error)
+				}
+				return
+			}
+
 			// `/ask` and `/act` switch the chat's mode through the same RPC as the
 			// Ask/Act toggle, so the mode's saved configuration and default
 			// reasoning effort apply exactly as toggling does. Any text after the

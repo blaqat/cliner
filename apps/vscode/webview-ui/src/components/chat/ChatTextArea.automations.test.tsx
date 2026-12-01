@@ -3,6 +3,8 @@ import { AutomationInfo, AutomationList } from "@shared/proto/cline/automation"
 import { fireEvent, act as reactAct, render, screen, waitFor, within } from "@testing-library/react"
 import { useState } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { askingRun, automationItem, doneRun, runningRun } from "@/components/automations/automationRunFixtures"
+import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
 import { resetAutomationsForTest } from "@/hooks/useAutomations"
 import { TopBarPanelOverlay } from "../topbar/TopBarPanelOverlay"
 import { openTopBarPanel } from "../topbar/topBarPanels"
@@ -391,5 +393,46 @@ describe("ChatTextArea automations", () => {
 		await waitFor(() => expect(field("ticket")).toHaveFocus())
 		expect(screen.queryByTestId("top-bar-panel")).not.toBeInTheDocument()
 		expect(await screen.findByTestId("automation-start-form")).toBeInTheDocument()
+	})
+
+	describe("in an automation thread", () => {
+		it("answers an Ask you or adds context, with no model chip or mode switch", async () => {
+			const run = askingRun()
+			setAutomationRunsForTest([run])
+			mocks.state = { currentTaskItem: automationItem(run) }
+			const { textarea, onSend } = await renderComposer()
+			expect(textarea).toHaveAttribute("placeholder", "Answer, or pick an option above")
+			expect(screen.queryByTestId("mode-switch")).not.toBeInTheDocument()
+			expect(screen.queryByTestId("model-effort-chip")).not.toBeInTheDocument()
+			// A /name here is text for this run, not a new run.
+			type(textarea, "/review-ticket the second one")
+			expect(screen.queryByTestId("automation-args-row")).not.toBeInTheDocument()
+			fireEvent.keyDown(textarea, { key: "Enter" })
+			expect(onSend).toHaveBeenCalled()
+			setAutomationRunsForTest([])
+		})
+
+		it("says Add context while the run goes on with nothing to answer", async () => {
+			const run = runningRun()
+			setAutomationRunsForTest([run])
+			mocks.state = { currentTaskItem: automationItem(run) }
+			const { textarea } = await renderComposer()
+			expect(textarea).toHaveAttribute("placeholder", "Add context for the next steps")
+			setAutomationRunsForTest([])
+		})
+
+		it("is closed once the run has ended, with why and Run again", async () => {
+			const run = doneRun()
+			setAutomationRunsForTest([run])
+			mocks.state = { currentTaskItem: automationItem(run) }
+			const { textarea } = await renderComposer()
+			expect(textarea).toBeDisabled()
+			expect(screen.getByTestId("automation-composer-ended")).toHaveTextContent(
+				"This automation has ended. Run it again from ⋯ or start /ticket-to-pr in a thread.",
+			)
+			expect(screen.getByTestId("automation-composer-run-again")).toBeInTheDocument()
+			expect(screen.getByTestId("send-button")).toBeDisabled()
+			setAutomationRunsForTest([])
+		})
 	})
 })

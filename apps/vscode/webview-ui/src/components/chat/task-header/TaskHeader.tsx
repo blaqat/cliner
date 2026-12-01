@@ -1,6 +1,7 @@
 import { ClineMessage } from "@shared/ExtensionMessage"
 import { StringArrayRequest, StringRequest } from "@shared/proto/cline/common"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { AutomationGlyph } from "@/components/automations/AutomationRunParts"
 import { buildThreadPath, type LineageRow, threadTitle } from "@/components/chat/chat-view/utils/threadUtils"
 import { useBranchTaskSuggestion } from "@/components/chat/composer/BranchTaskSuggestion"
 import { handleMenuKeyDown } from "@/components/chat/composer/menuKeyboard"
@@ -140,6 +141,7 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({ task, onClose, onOpenSubagentPr
 				style={{ borderColor: getEnvironmentColor(environment, "border") }}>
 				{oneView.listToggle}
 				<div className="flex min-w-0 flex-1 flex-wrap items-center gap-x-1 gap-y-1">
+					{currentTaskItem?.automation && <AutomationGlyph />}
 					<Breadcrumb crumbs={crumbs} onRename={taskId ? rename : undefined} />
 					{(imageCount > 0 || fileCount > 0) && (
 						<span

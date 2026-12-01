@@ -2,7 +2,7 @@ import type { AutomationRun } from "@shared/automations"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
-import { AutomationRunBar } from "./AutomationRunBar"
+import { RunEndLine } from "./AutomationRunParts"
 import { clearRunFoldsForTest, RunBlock } from "./RunBlock"
 import { clearRunStartsForTest } from "./runActions"
 
@@ -216,7 +216,7 @@ describe("RunBlock", () => {
 
 	it.each([
 		"task page",
-		"thread run bar",
+		"automation row",
 	])("replaces stale git recovery guidance on the %s after initializing", async (where) => {
 		const run = failedRun()
 		run.steps[3] = {
@@ -235,7 +235,9 @@ describe("RunBlock", () => {
 			where === "task page" ? (
 				<RunBlock onOpenThread={vi.fn()} run={run} statuses={{}} />
 			) : (
-				<AutomationRunBar taskGroupId="g1" threadId="t1" />
+				<div data-testid="automation-run-bar">
+					<RunEndLine run={run} />
+				</div>
 			),
 		)
 		const block = screen.getByTestId(where === "task page" ? "run-block-run-1" : "automation-run-bar")
@@ -267,7 +269,7 @@ describe("RunBlock", () => {
 		fireEvent.click(commit)
 		expect(mocks.worktreeAction).toHaveBeenCalledWith(expect.objectContaining({ action: "openSourceControl" }))
 
-		const retry = within(block).getByTestId(where === "task page" ? "run-retry-run-1" : "automation-run-bar-retry")
+		const retry = within(block).getByTestId(where === "task page" ? "run-retry-run-1" : "automation-run-retry")
 		fireEvent.click(retry)
 		await waitFor(() => expect(mocks.resume).toHaveBeenCalledTimes(1))
 		expect(block).not.toHaveTextContent("the repository has no commits yet.")
@@ -298,14 +300,14 @@ describe("RunBlock", () => {
 		const { rerender } = render(
 			<>
 				<RunBlock onOpenThread={vi.fn()} run={failedRun()} statuses={{}} />
-				<AutomationRunBar taskGroupId="g1" threadId="t1" />
+				<RunEndLine run={failedRun()} />
 			</>,
 		)
 		fireEvent.click(screen.getByTestId("run-retry-run-1"))
 		fireEvent.click(screen.getByTestId("run-retry-run-1"))
-		fireEvent.click(screen.getByTestId("automation-run-bar-retry"))
+		fireEvent.click(screen.getByTestId("automation-run-retry"))
 		expect(screen.getByTestId("run-retry-run-1")).toBeDisabled()
-		expect(screen.getByTestId("automation-run-bar-retry")).toBeDisabled()
+		expect(screen.getByTestId("automation-run-retry")).toBeDisabled()
 		expect(screen.getByTestId("run-starting-run-1")).toHaveTextContent("Starting the run")
 		release()
 		await waitFor(() => expect(mocks.resume).toHaveBeenCalledTimes(1))
@@ -445,71 +447,6 @@ describe("RunBlock", () => {
 		fireEvent.click(screen.getByTestId("run-toggle-run-1"))
 		rerender(<RunBlock defaultOpen={false} onOpenThread={vi.fn()} run={{ ...done, endedAt: 99 }} statuses={{}} />)
 		expect(screen.queryByTestId("run-steps-run-1")).not.toBeInTheDocument()
-	})
-})
-
-describe("AutomationRunBar", () => {
-	it("in a run's thread: says which step it's on and stops; no step list or cost (the task page has those)", () => {
-		const run = waitingRun()
-		run.status = "running"
-		run.steps[2].status = "done"
-		run.steps[3] = { ...run.steps[3], status: "running", threads: [thread("build", "t4", "running")] }
-		setAutomationRunsForTest([run])
-		const { unmount } = render(<AutomationRunBar onOpenTaskGroup={vi.fn()} threadId="t4" />)
-		const bar = screen.getByTestId("automation-run-bar")
-		expect(screen.getByTestId("automation-run-bar-status")).toHaveTextContent("Step 4 of 4: Build")
-		expect(bar).toHaveTextContent("This thread is step 4 of 4")
-		expect(bar).not.toHaveTextContent("$")
-		fireEvent.click(screen.getByTestId("automation-run-bar-stop"))
-		expect(mocks.stop).toHaveBeenCalled()
-		unmount()
-		// In a thread whose step already finished, typing there doesn't step in anymore.
-		render(<AutomationRunBar onOpenTaskGroup={vi.fn()} threadId="t2" />)
-		expect(screen.getByTestId("automation-run-bar")).not.toHaveTextContent("This thread is step")
-	})
-
-	it("says what the run is waiting for and jumps to it", () => {
-		const run = waitingRun()
-		run.steps[2].status = "done"
-		run.steps[3] = {
-			...run.steps[3],
-			status: "running",
-			threads: [thread("build", "t4", "waiting", { waitingOn: "Approve an edit to src/a.ts" })],
-		}
-		setAutomationRunsForTest([run])
-		render(<AutomationRunBar onOpenTaskGroup={vi.fn()} taskGroupId="g1" threadId="t1" />)
-		expect(screen.getByTestId("automation-run-bar-status")).toHaveTextContent("Waiting for you: Approve an edit to src/a.ts")
-		fireEvent.click(screen.getByTestId("automation-run-bar-go"))
-		expect(mocks.navigate).toHaveBeenCalledWith({ kind: "thread", id: "t4" })
-	})
-
-	it("after a failure: why, the fix, and Retry; closing it leaves the run on the task page", async () => {
-		setAutomationRunsForTest([failedRun()])
-		render(<AutomationRunBar taskGroupId="g1" threadId="t1" />)
-		const bar = screen.getByTestId("automation-run-bar")
-		expect(bar).toHaveTextContent("Failed at step 4")
-		expect(bar).toHaveTextContent("isn't a git repository")
-		fireEvent.click(within(bar).getByTestId("run-fix-worktrees"))
-		expect(mocks.settings).toHaveBeenCalledWith("worktrees")
-		fireEvent.click(screen.getByTestId("automation-run-bar-retry"))
-		await waitFor(() => expect(mocks.resume).toHaveBeenCalled())
-		fireEvent.click(screen.getByRole("button", { name: "Close" }))
-		expect(screen.queryByTestId("automation-run-bar")).not.toBeInTheDocument()
-	})
-
-	it("points at Ready for review for a while after the run is done", () => {
-		const onOpenTaskGroup = vi.fn()
-		setAutomationRunsForTest([{ ...waitingRun(), id: "run-done", status: "done", endedAt: Date.now() - 60_000 }])
-		render(<AutomationRunBar onOpenTaskGroup={onOpenTaskGroup} taskGroupId="g1" threadId="t2" />)
-		expect(screen.getByTestId("automation-run-bar-status")).toHaveTextContent("Ready for review is on the task page")
-		fireEvent.click(screen.getByTestId("automation-run-bar-task"))
-		expect(onOpenTaskGroup).toHaveBeenCalledWith("g1")
-	})
-
-	it("doesn't show long after the run is done", () => {
-		setAutomationRunsForTest([{ ...waitingRun(), status: "done" }])
-		render(<AutomationRunBar taskGroupId="g1" threadId="t2" />)
-		expect(screen.queryByTestId("automation-run-bar")).not.toBeInTheDocument()
 	})
 })
 

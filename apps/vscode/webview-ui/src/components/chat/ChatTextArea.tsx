@@ -12,12 +12,15 @@ import { forwardRef, useCallback, useEffect, useLayoutEffect, useMemo, useRef, u
 import DynamicTextArea from "react-textarea-autosize"
 import { AutomationArgsRow, type AutomationArgsRowHandle } from "@/components/automations/AutomationArgsRow"
 import AutomationStartForm from "@/components/automations/AutomationStartForm"
+import { AutomationsChip, AutomationsChipLine } from "@/components/automations/AutomationsChip"
 import {
 	type AutomationDraft,
 	automationDraftValues,
 	parseAutomationDraft,
 	serializeAutomationDraft,
 } from "@/components/automations/automationInput"
+import { automationComposerState, runForAutomationThread } from "@/components/automations/automationRunView"
+import { useRunActions } from "@/components/automations/runActions"
 import { runProblems } from "@/components/automations/willRun"
 import ContextMenu from "@/components/chat/ContextMenu"
 import { CHAT_CONSTANTS } from "@/components/chat/chat-view/constants"
@@ -27,6 +30,7 @@ import { getModeSpecificFields } from "@/components/settings/utils/providerUtils
 import { getSideThreadSlots } from "@/components/sideThreads/sideThreadStore"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { usePlatform } from "@/context/PlatformContext"
+import { useAutomationRuns } from "@/hooks/useAutomationRuns"
 import { applyAutomationList, refreshAutomations, runnableAutomations, useAutomations } from "@/hooks/useAutomations"
 import { useNormalizedApiConfiguration } from "@/hooks/useNormalizedApiConfiguration"
 import { cn } from "@/lib/utils"
@@ -253,7 +257,35 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		// A draft starting with `/automation-name ` is an automation draft: its arguments show as chips above
 		// the text box, and the text box holds only the context for the run. Everything below that reads or
 		// writes `inputValue` (mentions, notes, paste, the highlight layer) works on that context.
-		const automationInput = useMemo(() => parseAutomationDraft(draftValue, runnable), [draftValue, runnable])
+		// An automation thread: typing answers its Ask you or adds context for the steps to come, never a model
+		// turn; once the run has ended the composer says so and offers Run again.
+		const automationRuns = useAutomationRuns()
+		const automationThread = currentTaskItem?.automation
+		const automationThreadRun = automationThread ? runForAutomationThread(automationRuns, currentTaskItem) : undefined
+		const automationThreadState = automationThread
+			? automationComposerState(automationThreadRun, automationThread.name)
+			: undefined
+		const automationThreadClosed =
+			automationThreadState?.kind === "ended" || automationThreadState?.kind === "unknown"
+				? automationThreadState.reason
+				: undefined
+		const automationThreadActions = useRunActions(
+			automationThreadRun ?? {
+				id: "",
+				automation: "",
+				title: "",
+				values: {},
+				taskGroupId: "",
+				status: "done",
+				steps: [],
+				startedAt: 0,
+			},
+		)
+		// `/name` inside an automation thread isn't a new run: the text goes to this run.
+		const automationInput = useMemo(
+			() => (automationThread ? null : parseAutomationDraft(draftValue, runnable)),
+			[draftValue, runnable, automationThread],
+		)
 		const automationDraftRef = useRef<AutomationDraft | null>(automationInput)
 		automationDraftRef.current = automationInput
 		const inputValue = automationInput ? automationInput.context : draftValue
@@ -335,7 +367,11 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			: modeCommand
 				? modelSendBlock(modelSettings, composerApiSelection, modeCommand.mode)
 				: modelBlock
-		const sendDisabled = automationInput ? !automationReady || automationStarting : sendingDisabled || !!sendBlock
+		const sendDisabled = automationThread
+			? !!automationThreadClosed || (!inputValue.trim() && !selectedImages.length && !selectedFiles.length)
+			: automationInput
+				? !automationReady || automationStarting
+				: sendingDisabled || !!sendBlock
 		const modelChipRef = useRef<HTMLButtonElement>(null)
 		// A script runs only when the message starts with it, so `/` mid-message doesn't offer scripts.
 		const slashAtMessageStart = useMemo(() => {
@@ -946,7 +982,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						// plan/act mode outline until a real blur/refocus cycle.
 						if (automationInput) {
 							void runAutomation()
-						} else if (submitKind === "send" || submitKind === "steer" || !onSendAs) {
+						} else if (automationThread || submitKind === "send" || submitKind === "steer" || !onSendAs) {
 							onSend()
 						} else {
 							onSendAs(submitKind)
@@ -1041,6 +1077,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 				handleSlashCommandsSelect,
 				sendDisabled,
 				automationInput,
+				automationThread,
 				automationValues,
 				runAutomation,
 				menuScriptCommands,
@@ -1937,6 +1974,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						<DynamicTextArea
 							autoFocus={true}
 							data-testid="chat-input"
+							disabled={!!automationThreadClosed}
 							maxRows={10}
 							minRows={1}
 							onBlur={handleBlur}
@@ -1969,7 +2007,11 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 									? ""
 									: automationInput
 										? "Add context for this run (optional): notes, @files, images"
-										: placeholderText
+										: automationThreadState && "placeholder" in automationThreadState
+											? automationThreadState.placeholder
+											: automationThreadClosed
+												? "This automation has ended"
+												: placeholderText
 							}
 							ref={(el) => {
 								if (typeof ref === "function") {
@@ -2067,23 +2109,26 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 								{usageIndicator.render(rowLayout)}
 							</div>
 						)}
-						{/* The model name gives way first; the effort text and Send keep their size. */}
-						<ShrinkSlot floor={composerChipMinWidth(rowContent, rowLayout)}>
-							<ModelEffortChip
-								bareChip={rowLayout.bareChip}
-								compactEffort={rowLayout.compactEffort}
-								fallbackLabel={modelDisplayName}
-								mode={mode}
-								tightChip={rowLayout.tightChip}
-								triggerRef={modelChipRef}
-							/>
-						</ShrinkSlot>
+						{/* The model name gives way first; the effort text and Send keep their size. An automation thread
+						    never talks to a model, so it has no model chip or mode switch. */}
+						{!automationThread && (
+							<ShrinkSlot floor={composerChipMinWidth(rowContent, rowLayout)}>
+								<ModelEffortChip
+									bareChip={rowLayout.bareChip}
+									compactEffort={rowLayout.compactEffort}
+									fallbackLabel={modelDisplayName}
+									mode={mode}
+									tightChip={rowLayout.tightChip}
+									triggerRef={modelChipRef}
+								/>
+							</ShrinkSlot>
+						)}
 						<SendSplitButton
 							compactMode={rowLayout.tightChip}
 							disabled={sendDisabled}
-							disabledReason={sendBlock?.reason}
+							disabledReason={automationThread ? automationThreadClosed : sendBlock?.reason}
 							flash={modeSwitchFlash}
-							hideModeSwitch={rowLayout.hideModeSwitch}
+							hideModeSwitch={rowLayout.hideModeSwitch || !!automationThread}
 							mode={mode}
 							onPickMode={(next) => {
 								if (next !== mode) onModeToggle()
@@ -2095,7 +2140,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 							}}
 							runLabel={automationInput ? `Run ${automationInput.automation.name} (Enter)` : undefined}
 							running={
-								showRunningSendButtons
+								showRunningSendButtons && !automationThread
 									? {
 											enterSendsAs,
 											modKey: metaKeyChar,
@@ -2112,7 +2157,25 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						/>
 					</div>
 				</div>
-				{modelBlock && (
+				{automationThreadClosed && (
+					<div
+						className="flex flex-wrap items-center gap-x-2 gap-y-0.5 px-3.5 pb-1.5 text-xs text-description"
+						data-testid="automation-composer-ended"
+						role="status">
+						<span className="min-w-0">{automationThreadClosed}</span>
+						{automationThreadRun && (
+							<button
+								className="cursor-pointer border-0 bg-transparent p-0 text-link hover:text-link-hover hover:underline disabled:opacity-50"
+								data-testid="automation-composer-run-again"
+								disabled={automationThreadActions.busy}
+								onClick={() => void automationThreadActions.runAgain()}
+								type="button">
+								{automationThreadActions.busy ? "Starting…" : "Run again"}
+							</button>
+						)}
+					</div>
+				)}
+				{modelBlock && !automationThread && (
 					<div
 						className="flex items-center gap-1.5 px-3.5 pb-1.5 text-xs"
 						data-testid="model-send-block"
@@ -2165,8 +2228,10 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						<WorkspaceButton />
 						<span className="shrink-0 px-0.5 opacity-70">for</span>
 						<WherePill onOpenTaskGroup={onOpenTaskGroup} />
+						<AutomationsChip className="ml-auto" />
 					</div>
 				)}
+				{currentTaskItem && <AutomationsChipLine />}
 			</div>
 		)
 	},

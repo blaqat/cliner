@@ -1,0 +1,265 @@
+import type { ClineMessage } from "@shared/ExtensionMessage"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
+import { beforeEach, describe, expect, it, vi } from "vitest"
+import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
+import { AutomationsChip } from "./AutomationsChip"
+import { AutomationInputsRow, AutomationOutputCard, AutomationReplyToNote, AutomationStepCard } from "./AutomationThreadCards"
+import { askingRun, automationItem, doneRun, eachRun, failedRun, runningRun, threadQuestionRun } from "./automationRunFixtures"
+import { clearRunStartsForTest } from "./runActions"
+
+const mocks = vi.hoisted(() => ({
+	answer: vi.fn(),
+	answerStep: vi.fn(),
+	resume: vi.fn(),
+	check: vi.fn(),
+	readOutput: vi.fn(),
+	createNote: vi.fn(),
+	notebookAction: vi.fn(),
+	navigate: vi.fn(),
+	automations: [] as unknown[],
+}))
+
+vi.mock("@/context/ExtensionStateContext", () => ({
+	useExtensionState: () => ({
+		taskHistory: [],
+		taskGroups: [{ id: "g1", title: "P-12 work" }],
+		navigateToTaskGroup: vi.fn(),
+		navigateToSettings: vi.fn(),
+		navigateToWalkthrough: vi.fn(),
+	}),
+}))
+vi.mock("@/components/navigation/NavigationHistoryContext", () => ({
+	useNavigationHistory: () => ({ navigate: mocks.navigate }),
+}))
+vi.mock("@/components/inbox/useThreadStatuses", () => ({ useThreadStatuses: () => ({}) }))
+vi.mock("@/hooks/useAutomations", () => ({
+	useAutomations: () => ({ automations: mocks.automations }),
+}))
+vi.mock("@/services/grpc-client", () => ({
+	AutomationServiceClient: {
+		answerAutomationQuestion: (request: unknown) => mocks.answer(request),
+		answerStepQuestion: (request: unknown) => mocks.answerStep(request),
+		resumeAutomationRun: (request: unknown) => mocks.resume(request),
+		checkAutomationRun: (request: unknown) => mocks.check(request),
+		readAutomationOutput: (request: unknown) => mocks.readOutput(request),
+		pauseAutomationRun: vi.fn(async () => ({})),
+		stopAutomationRun: vi.fn(async () => ({})),
+		subscribeToAutomationRuns: vi.fn(() => () => {}),
+	},
+	TaskGroupServiceClient: {
+		createNote: (request: unknown) => mocks.createNote(request),
+		notebookAction: (request: unknown) => mocks.notebookAction(request),
+	},
+	WorktreeServiceClient: { threadWorktreeAction: vi.fn(async () => ({ summaryJson: "" })) },
+}))
+
+const row = (say: "automation_step" | "automation_output" | "task", text: string, ts = 100): ClineMessage => ({
+	ts,
+	type: "say",
+	say,
+	text,
+})
+
+beforeEach(() => {
+	vi.clearAllMocks()
+	clearRunStartsForTest()
+	mocks.automations = []
+	mocks.check.mockResolvedValue({ problemsJson: "[]" })
+	mocks.resume.mockResolvedValue({})
+	mocks.answerStep.mockResolvedValue({})
+	vi.stubGlobal(
+		"ResizeObserver",
+		class {
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		},
+	)
+})
+
+describe("the automation thread's first row", () => {
+	it("shows /name, argument chips, the context and attachments", () => {
+		const run = runningRun()
+		setAutomationRunsForTest([run])
+		render(<AutomationInputsRow item={automationItem(run)} message={row("task", "/ticket-to-pr ticket=P-12")} />)
+		const inputs = screen.getByTestId("automation-inputs")
+		expect(inputs).toHaveTextContent("/ticket-to-pr")
+		expect(
+			within(inputs)
+				.getAllByTestId("automation-input-arg")
+				.map((chip) => chip.textContent),
+		).toEqual(["ticket:P-12", "base:main"])
+		expect(inputs).toHaveTextContent("Context from you")
+		expect(inputs).toHaveTextContent("Keep the API stable.")
+		expect(inputs).toHaveTextContent("api.md")
+	})
+})
+
+describe("automation_step cards", () => {
+	it("a Prompt thread: its thread with model, mode and workspace, Open, and the reply", () => {
+		const run = runningRun()
+		setAutomationRunsForTest([run])
+		render(
+			<AutomationStepCard
+				endTs={130_000}
+				message={row("automation_step", '{"runId":"run-a","stepId":"research"}', 10_000)}
+			/>,
+		)
+		const card = screen.getByTestId("automation-step-card-research")
+		expect(card).toHaveTextContent("Research")
+		expect(card).toHaveTextContent("Done")
+		expect(card).toHaveTextContent("2 min")
+		expect(card).toHaveTextContent("Opus 5.5 · Act · workspace")
+		expect(card).toHaveTextContent("The gateway returns 502s under load.")
+		fireEvent.click(within(card).getByText("Open"))
+		expect(mocks.navigate).toHaveBeenCalledWith({ kind: "thread", id: "t-research" })
+	})
+
+	it("Threads together: one sub-row per member", () => {
+		setAutomationRunsForTest([runningRun()])
+		render(<AutomationStepCard message={row("automation_step", '{"runId":"run-a","stepId":"plan"}')} />)
+		const card = screen.getByTestId("automation-step-card-plan")
+		expect(within(card).getByTestId("automation-step-thread-plan-a")).toBeInTheDocument()
+		expect(within(card).getByTestId("automation-step-thread-plan-b")).toBeInTheDocument()
+	})
+
+	it("a step thread's question with its options inline", async () => {
+		setAutomationRunsForTest([threadQuestionRun()])
+		render(<AutomationStepCard message={row("automation_step", '{"runId":"run-c","stepId":"build"}')} />)
+		const card = screen.getByTestId("automation-step-card-build")
+		expect(card).toHaveAttribute("data-status", "waiting")
+		expect(card).toHaveTextContent("Asks: Use the v2 client?")
+		fireEvent.click(within(card).getByText("Yes"))
+		await waitFor(() => expect(mocks.answerStep).toHaveBeenCalledWith(expect.objectContaining({ text: "Yes" })))
+	})
+
+	it("a failed step: the error, its fix and Retry", async () => {
+		setAutomationRunsForTest([failedRun()])
+		render(<AutomationStepCard message={row("automation_step", '{"runId":"run-e","stepId":"build"}')} />)
+		const card = screen.getByTestId("automation-step-card-build")
+		expect(card).toHaveTextContent("The model limit was reached.")
+		expect(within(card).getByTestId("run-fix-models")).toBeInTheDocument()
+		fireEvent.click(within(card).getByTestId("automation-step-retry-build"))
+		await waitFor(() => expect(mocks.resume).toHaveBeenCalled())
+	})
+
+	it("For each: the items with status, the step each is on, and Open for an item's automation", () => {
+		const parent = eachRun()
+		const item = { ...runningRun("item-3"), threadId: "auto-item-3" }
+		setAutomationRunsForTest([parent, item])
+		render(<AutomationStepCard message={row("automation_step", '{"runId":"run-h","stepId":"tickets"}')} />)
+		const items = screen.getByTestId("automation-step-items")
+		expect(items).toHaveTextContent("P-3Running · Build")
+		fireEvent.click(within(items).getByText("Open"))
+		expect(mocks.navigate).toHaveBeenCalledWith({ kind: "thread", id: "auto-item-3" })
+	})
+
+	it("says so when the run isn't loaded", () => {
+		setAutomationRunsForTest([])
+		render(<AutomationStepCard message={row("automation_step", '{"runId":"gone","stepId":"x"}')} />)
+		expect(screen.getByTestId("automation-card-missing")).toHaveTextContent("its run isn’t loaded")
+	})
+})
+
+describe("the Ask you question", () => {
+	it("says where typed answers go when they go back to an earlier thread", () => {
+		const run = askingRun()
+		mocks.automations = [
+			{
+				name: "ticket-to-pr",
+				definition: {
+					steps: [{ kind: "checkpoint", id: "pick", replyTo: "research", choices: [], choicesFrom: "", question: "" }],
+				},
+			},
+		]
+		setAutomationRunsForTest([run])
+		render(<AutomationReplyToNote item={automationItem(run)} />)
+		expect(screen.getByTestId("automation-reply-to-note")).toHaveTextContent(
+			"Typing an answer sends it to Research; pick an option to go on.",
+		)
+	})
+})
+
+describe("automation_output", () => {
+	it("the last one shows the final output with Copy and Save to notebook, then outputs by step", async () => {
+		mocks.readOutput.mockResolvedValue({ value: "Full output text" })
+		mocks.createNote.mockResolvedValue({ path: "/notes/g1/ticket-to-pr-output.md" })
+		mocks.notebookAction.mockResolvedValue({ json: "{}" })
+		setAutomationRunsForTest([doneRun()])
+		render(<AutomationOutputCard latest message={row("automation_output", '{"runId":"run-g"}')} />)
+		const card = screen.getByTestId("automation-output-card")
+		expect(card).toHaveTextContent("Final output")
+		expect(card).toHaveTextContent("Opened PR #42 with the retry fix.")
+		expect(within(card).getByTestId("automation-output-items")).toHaveTextContent("Review")
+		fireEvent.click(within(card).getByText("Save to notebook"))
+		await waitFor(() =>
+			expect(mocks.notebookAction).toHaveBeenCalledWith(
+				expect.objectContaining({
+					taskGroupId: "g1",
+					slug: "ticket-to-pr-output",
+					action: "save",
+					content: "Full output text",
+				}),
+			),
+		)
+		expect(within(card).getByText("Open note")).toBeInTheDocument()
+	})
+
+	it("an earlier ending is one line", () => {
+		setAutomationRunsForTest([doneRun()])
+		render(
+			<AutomationOutputCard
+				latest={false}
+				message={row("automation_output", '{"runId":"run-g","status":"failed","stepTitle":"Review"}')}
+			/>,
+		)
+		expect(screen.getByTestId("automation-output-earlier")).toHaveTextContent("Ended failed at Review · resumed")
+	})
+
+	it("a failed run's ending says why, with Retry", () => {
+		setAutomationRunsForTest([failedRun()])
+		render(<AutomationOutputCard latest message={row("automation_output", '{"runId":"run-e"}')} />)
+		const card = screen.getByTestId("automation-output-card")
+		expect(card).toHaveTextContent("Ended · Failed")
+		expect(within(card).getByTestId("automation-run-retry")).toBeInTheDocument()
+	})
+})
+
+describe("AutomationsChip", () => {
+	it("shows nothing without an active run or unseen failure", () => {
+		setAutomationRunsForTest([doneRun()])
+		const { container } = render(<AutomationsChip />)
+		expect(container).toBeEmptyDOMElement()
+	})
+
+	it("one run: its title and progress; opens a popover that never opened by itself", async () => {
+		setAutomationRunsForTest([runningRun()])
+		render(<AutomationsChip />)
+		expect(screen.queryByTestId("automations-chip-popover")).not.toBeInTheDocument()
+		const chip = screen.getByTestId("automations-chip")
+		expect(chip).toHaveTextContent("Ticket to PR · P-12 · 2/4")
+		fireEvent.click(chip)
+		const popover = await screen.findByTestId("automations-chip-popover")
+		const entry = within(popover).getByTestId("automations-chip-run-run-a")
+		expect(entry).toHaveTextContent("Step 3 of 4: Build")
+		fireEvent.click(within(entry).getByText("Open"))
+		expect(mocks.navigate).toHaveBeenCalledWith({ kind: "thread", id: "auto-run-a" })
+	})
+
+	it("several runs, Needs you in the warning color, and a red dot for an unseen failure", async () => {
+		setAutomationRunsForTest([runningRun(), askingRun(), failedRun()])
+		render(<AutomationsChip />)
+		const chip = screen.getByTestId("automations-chip")
+		expect(chip).toHaveTextContent("2 automations")
+		expect(chip.className).toContain("text-warning")
+		expect(screen.getByTestId("automations-chip-failure-dot")).toBeInTheDocument()
+		fireEvent.click(chip)
+		const popover = await screen.findByTestId("automations-chip-popover")
+		expect(
+			within(popover)
+				.getAllByTestId("automation-run-option")
+				.map((option) => option.textContent),
+		).toEqual(["Plan A", "Plan B"])
+		expect(within(popover).getByTestId("automations-chip-run-run-e")).toHaveTextContent("Failed at Build")
+	})
+})

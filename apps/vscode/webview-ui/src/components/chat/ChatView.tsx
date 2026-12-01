@@ -3,10 +3,18 @@ import { combineCommandSequences } from "@shared/combineCommandSequences"
 import { combineHookSequences } from "@shared/combineHookSequences"
 import { getApiMetrics, getCostBreakdown, getLastApiReqTotalTokens } from "@shared/getApiMetrics"
 import { BooleanRequest, StringRequest } from "@shared/proto/cline/common"
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useMount } from "react-use"
 import { AutomationBuilder } from "@/components/automations/AutomationBuilder"
-import { AutomationRunBar } from "@/components/automations/AutomationRunBar"
+import { AutomationThreadHeader } from "@/components/automations/AutomationThreadHeader"
+import { runForAutomationThread } from "@/components/automations/automationRunView"
+import {
+	markRunSeen,
+	peekAutomationJump,
+	requestAutomationJump,
+	subscribeAutomationJumps,
+	takeAutomationJump,
+} from "@/components/automations/automationThreadActions"
 import { closeAutomationBuilder, useAutomationBuilderTarget } from "@/components/automations/builderNavigation"
 import { openTask } from "@/components/inbox/sessionActions"
 import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
@@ -24,6 +32,7 @@ import { type ThreadPanelData, ThreadPanelFrame, ThreadPanelHost } from "@/compo
 import WalkthroughView from "@/components/walkthrough/WalkthroughView"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useShowNavbar } from "@/context/PlatformContext"
+import { useAutomationRuns } from "@/hooks/useAutomationRuns"
 import { useNormalizedApiConfiguration } from "@/hooks/useNormalizedApiConfiguration"
 import { cn } from "@/lib/utils"
 import { FileServiceClient, UiServiceClient } from "@/services/grpc-client"
@@ -438,6 +447,42 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		}, 100)
 	}, [openMessageTarget, currentTaskItem?.id, displayMessages, scrollBehavior, clearOpenMessageTarget])
 
+	// An automation thread: opening it marks its run seen (a failure there is no longer unseen), and the
+	// list row's Output chip, Answer… and the header's Inputs & outputs land on the right row or the composer.
+	const automationRuns = useAutomationRuns()
+	const automationRun = runForAutomationThread(automationRuns, currentTaskItem)
+	const seenKey = automationRun ? `${automationRun.id}:${automationRun.status}:${automationRun.endedAt ?? ""}` : ""
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once per opening, and again when it ends while open
+	useEffect(() => {
+		if (automationRun && currentTaskItem?.automation && !taskGroupView) markRunSeen(automationRun.id)
+	}, [seenKey, currentTaskItem?.id, taskGroupView])
+	const pendingJump = useSyncExternalStore(subscribeAutomationJumps, () => peekAutomationJump(currentTaskItem?.id))
+	useEffect(() => {
+		const threadId = currentTaskItem?.id
+		if (!pendingJump || !threadId || !currentTaskItem?.automation || taskGroupView) return
+		if (pendingJump === "composer") {
+			takeAutomationJump(threadId)
+			setTimeout(() => textAreaRef.current?.focus(), 0)
+			return
+		}
+		if (displayMessages.length === 0) return // still loading
+		const say = pendingJump === "inputs" ? "task" : "automation_output"
+		let index = -1
+		displayMessages.forEach((message, at) => {
+			if (message.say === say && (index < 0 || say === "automation_output")) index = at
+		})
+		takeAutomationJump(threadId)
+		if (index >= 0) scrollBehavior.scrollToMessage(index)
+	}, [pendingJump, currentTaskItem, taskGroupView, displayMessages, scrollBehavior, textAreaRef])
+	// Inputs & outputs: the first press shows the inputs, the next the output card, and so on.
+	const ioToggle = useRef<"inputs" | "output">("output")
+	const showInputsAndOutputs = useCallback(() => {
+		if (!currentTaskItem?.id) return
+		ioToggle.current = ioToggle.current === "inputs" ? "output" : "inputs"
+		const hasOutput = displayMessages.some((message) => message.say === "automation_output")
+		requestAutomationJump(currentTaskItem.id, hasOutput ? ioToggle.current : "inputs")
+	}, [currentTaskItem?.id, displayMessages])
+
 	// A transcript-only subagent row in the header's subagent panel scrolls the
 	// transcript to that subagent's status row and expands its details there.
 	const openSubagentDetails = useCallback(
@@ -631,6 +676,9 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	)
 	const threadLines = task && !subagentView && !taskGroupView && (
 		<>
+			{currentTaskItem?.automation && (
+				<AutomationThreadHeader item={currentTaskItem} onShowInputsAndOutputs={showInputsAndOutputs} />
+			)}
 			<SideThreadBanner />
 			<ThreadStrip />
 		</>
@@ -654,14 +702,6 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 				/>
 			)}
 			{!subagentView && <QueuedPrompts items={queuedPrompts} />}
-			{/* On the task page the run block itself shows where the run is, so the bar stays away. */}
-			{!subagentView && !taskGroupView && task && (
-				<AutomationRunBar
-					onOpenTaskGroup={openTaskGroup}
-					taskGroupId={currentTaskItem?.taskGroupId}
-					threadId={currentTaskItem?.id}
-				/>
-			)}
 			{(!subagentView || subagentView.pendingDecision === "question") && (
 				<InputSection
 					apiMetrics={apiMetrics}
