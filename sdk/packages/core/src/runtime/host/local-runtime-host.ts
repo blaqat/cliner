@@ -1810,6 +1810,21 @@ export class LocalRuntimeHost implements RuntimeHost {
 			title?: string | null;
 		},
 	): Promise<{ updated: boolean }> {
+		const active = this.sessions.get(sessionId.trim());
+		if (
+			active &&
+			!active.artifacts &&
+			updates.prompt === undefined &&
+			updates.title === undefined
+		) {
+			// A new session is written to disk with its first prompt, from its
+			// in-memory metadata. Until then there is no row to update, so keep a
+			// metadata change on the session instead of refusing it.
+			if (updates.metadata !== undefined) {
+				active.sessionMetadata = updates.metadata ?? undefined;
+			}
+			return { updated: true };
+		}
 		const result = await this.invokeOptionalValue<{
 			updated: boolean;
 			metadata?: SessionManifest["metadata"] | null;
@@ -2679,6 +2694,7 @@ export class LocalRuntimeHost implements RuntimeHost {
 	private async ensureSessionPersisted(session: ActiveSession): Promise<void> {
 		if (session.artifacts) return;
 		const workspacePath = resolveWorkspacePath(session.config);
+		const metadata = session.sessionMetadata;
 		session.artifacts = (await this.invoke("createRootSessionWithArtifacts", {
 			sessionId: session.sessionId,
 			source: session.source,
@@ -2698,9 +2714,23 @@ export class LocalRuntimeHost implements RuntimeHost {
 			enableSpawn: session.config.enableSpawnAgent,
 			enableTeams: session.config.enableAgentTeams,
 			prompt: session.pendingPrompt,
-			metadata: session.sessionMetadata,
+			metadata,
 			startedAt: session.startedAt,
 		})) as RootSessionArtifacts;
+		// A metadata update kept in memory while the row was being created
+		// (see updateSession) isn't in it yet: write it now.
+		if (session.sessionMetadata !== metadata) {
+			const result = await this.invokeOptionalValue<{
+				updated: boolean;
+				metadata?: SessionManifest["metadata"] | null;
+			}>("updateSession", {
+				sessionId: session.sessionId,
+				metadata: session.sessionMetadata ?? null,
+			}).catch(() => undefined);
+			if (result?.updated && result.metadata !== undefined) {
+				session.artifacts.manifest.metadata = result.metadata ?? undefined;
+			}
+		}
 		if (session.compactionState) {
 			const result = await this.persistActiveSessionCompactionState(
 				session,
