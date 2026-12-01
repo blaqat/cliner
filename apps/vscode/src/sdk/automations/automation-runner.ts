@@ -94,6 +94,8 @@ interface AutomationUserContext extends AutomationStartContext {
 	selected?: string
 	/** Only steps after this one get it: they started after the user gave it. */
 	afterStep?: string
+	/** The step that was going when the user gave it: it gets it too when it runs again (a retry). */
+	duringStep?: string
 }
 
 export interface AutomationSubmission extends AutomationStartContext {
@@ -227,7 +229,7 @@ export interface AutomationRunnerDeps {
 	 * Another VS Code window is running this run right now, so this window must not treat it as
 	 * interrupted or run it too.
 	 */
-	ownedElsewhere?: (runId: string) => Promise<boolean>
+	ownedElsewhere?: (runId: string, options?: { includePaused?: boolean }) => Promise<boolean>
 	/**
 	 * Makes this window the run's owner before it recovers, resumes or stops it. Undefined when another
 	 * open window owns it; otherwise the run as saved, which may be newer than this window's copy.
@@ -254,11 +256,15 @@ interface LiveRun {
 	pauseGate?: Promise<void>
 	execution?: Promise<void>
 	deleting?: boolean
+	/** Another window took the run over: this window stops it without writing anything for it. */
+	lost?: boolean
 	/** Spent before this go (a resume allows the limit again). */
 	costBase: number
 	keepNotes?: boolean
 	/** The user's context; `placed` when the automation puts `{{context}}` itself. */
 	context: { text: string; images: string[]; files: string[]; placed: boolean }
+	/** An Ask you answer saved before the run went on: the step takes it instead of asking again. */
+	savedAnswer?: { stepId: string; answer: CheckpointAnswer }
 }
 
 /** The longest context kept on the wire for the run block; threads get all of it. */
@@ -343,6 +349,8 @@ function restoreCostStopMessage(run: AutomationRun): AutomationRun {
 
 /** Why this window can't act on a run another open window is running. */
 const RUNNING_ELSEWHERE = "This automation is running in another VS Code window. Use it there."
+/** Why this window can't delete a run another open window is running or holds paused. */
+const DELETING_ELSEWHERE = "This automation is running or paused in another VS Code window. Stop it there, then delete it."
 
 /** A run that was going when its window closed: what finished stays, the rest is stopped or skipped. */
 function interruptedRun(run: AutomationRun, now: number): AutomationRun {
@@ -387,9 +395,14 @@ function feedbackFor(option: string, text: string): string | undefined {
 	return typed
 }
 
-/** The step the newest work started at: context the user adds now reaches only the steps after it. */
-function lastStartedStep(run: AutomationRun): string | undefined {
-	return run.steps.filter((step) => step.status !== "pending" && step.status !== "skipped").at(-1)?.id
+/**
+ * Where context the user adds now applies: the steps after the newest one that started, and that step
+ * itself if it's still going (it already has its prompt, but gets the context if it runs again).
+ */
+function contextScope(run: AutomationRun): Pick<AutomationUserContext, "afterStep" | "duringStep"> {
+	const last = run.steps.filter((step) => step.status !== "pending" && step.status !== "skipped").at(-1)
+	const going = last && (last.status === "running" || last.status === "waiting")
+	return { afterStep: last?.id, ...(going && last.kind !== "checkpoint" ? { duringStep: last.id } : {}) }
 }
 
 /** The transcript row for an answer: the picked option shows on the question, the row has what was typed. */
@@ -422,8 +435,10 @@ export class AutomationRunner {
 			resolve: (outcome: ThreadOutcome) => void
 			reply?: string
 			askingAgain?: boolean
-			/** False until the message this wait is for is sent. */
+			/** False until the turn this wait is for starts: what the thread reports before is its old turn. */
 			armed?: boolean
+			/** The message is going out: the next "running" is its turn starting. */
+			sending?: boolean
 		}
 	>()
 	/** Full replies of every run's steps, by run id (the wire copy is trimmed). */
@@ -598,6 +613,34 @@ export class AutomationRunner {
 		}
 		const recovered = await this.recoverInterrupted()
 		if (touched || recovered) void this.changed().catch(() => {})
+	}
+
+	/**
+	 * Another window took these runs over, thinking this one had closed (it slept past its lease). They
+	 * stop here, threads included, without writing a row or a file, and show as that window saved them.
+	 */
+	async lose(runs: readonly StoredAutomationRun[]): Promise<void> {
+		const threads: string[] = []
+		for (const saved of runs) {
+			const live = this.live.get(saved.id)
+			if (!live) continue
+			live.lost = true
+			live.stopped = true
+			this.releasePause(live)
+			for (const step of live.run.steps)
+				for (const thread of step.threads)
+					if (thread.threadId && (thread.status === "running" || thread.status === "waiting"))
+						threads.push(thread.threadId)
+			for (const answer of live.answers.values()) answer.resolve(undefined)
+			live.answers.clear()
+			for (const waiter of this.waiting.values()) if (waiter.runId === saved.id) waiter.resolve({ kind: "stopped" })
+			this.live.delete(saved.id)
+		}
+		await this.absorb(
+			runs.map((run) => ({ run })),
+			[],
+		)
+		await Promise.all(threads.map((id) => this.deps.stopThread(id).catch(() => {})))
 	}
 
 	/** Ends runs whose window closed without them changing on disk (its lease ran out). */
@@ -1072,10 +1115,41 @@ export class AutomationRunner {
 			keepNotes: definition.keepNotes,
 			context: { ...context, files: prior.context?.files ?? [], placed: placesContext(definition.steps) },
 		}
+		// An Ask you retried after it was answered (VS Code closed before the run went on) keeps that answer,
+		// unless it was a revision sent back to an earlier step: then the question is asked again.
+		const priorContext = this.userContexts.get(prior.id) ?? []
+		const from = steps[fromIndex]
+		const fromKept = prior.steps.find((candidate) => candidate.id === from?.id && candidate.kind === from?.kind)
+		const lastAnswer = fromKept?.answers?.at(-1)
+		const savedEntry =
+			fromStepId === undefined && from?.kind === "checkpoint" && lastAnswer && (lastAnswer.choice || !from.replyTo)
+				? [...priorContext]
+						.reverse()
+						.find(
+							(entry) =>
+								entry.stepId === from.id &&
+								entry.decisionId &&
+								(lastAnswer.choice
+									? entry.selected === lastAnswer.text
+									: entry.selected === undefined && entry.text === lastAnswer.text),
+						)
+				: undefined
+		if (savedEntry && lastAnswer)
+			live.savedAnswer = {
+				stepId: from.id,
+				answer: {
+					text: lastAnswer.text,
+					choice: lastAnswer.choice,
+					images: savedEntry.images,
+					files: savedEntry.files,
+				},
+			}
 		// Ask you steps that run again ask again: their earlier answers no longer reach the steps.
 		const redo = new Set(steps.slice(fromIndex).map((step) => step.id))
-		const userContext = (this.userContexts.get(prior.id) ?? []).filter(
-			(entry) => !((entry.decisionId || entry.question !== undefined) && entry.stepId && redo.has(entry.stepId)),
+		const userContext = priorContext.filter(
+			(entry) =>
+				entry === savedEntry ||
+				!((entry.decisionId || entry.question !== undefined) && entry.stepId && redo.has(entry.stepId)),
 		)
 		return { live, steps, args: runArgs(args, context.text, prior.parent), fromIndex, userContext }
 	}
@@ -1180,23 +1254,29 @@ export class AutomationRunner {
 							if (live.stopped) break
 							// Filled each round: a revision in between changes what {{steps.x}} says.
 							runStep.question = fill(step.question)
-							const decisionId = `automation:${run.id}:${step.id}:${run.resumedAt ?? run.startedAt}:${runStep.answers?.length ?? 0}`
-							await this.writeRow(run, {
-								kind: "followup",
-								decisionId,
-								question: runStep.question,
-								options: choices,
-							})
-							if (live.stopped) break
-							const response = new Promise<CheckpointAnswer | undefined>((resolve) =>
-								live.answers.set(step.id, { decisionId, resolve }),
-							)
-							runStep.status = "waiting"
-							runStep.decisionId = decisionId
-							this.syncStatus(live)
-							this.changed()
-							const answer = await response
-							runStep.decisionId = undefined
+							// Answered before VS Code closed, but the run didn't go on: that answer counts.
+							const saved = live.savedAnswer?.stepId === step.id ? live.savedAnswer.answer : undefined
+							live.savedAnswer = undefined
+							let answer: CheckpointAnswer | undefined = saved
+							if (!answer) {
+								const decisionId = `automation:${run.id}:${step.id}:${run.resumedAt ?? run.startedAt}:${runStep.answers?.length ?? 0}`
+								await this.writeRow(run, {
+									kind: "followup",
+									decisionId,
+									question: runStep.question,
+									options: choices,
+								})
+								if (live.stopped) break
+								const response = new Promise<CheckpointAnswer | undefined>((resolve) =>
+									live.answers.set(step.id, { decisionId, resolve }),
+								)
+								runStep.status = "waiting"
+								runStep.decisionId = decisionId
+								this.syncStatus(live)
+								this.changed()
+								answer = await response
+								runStep.decisionId = undefined
+							}
 							if (!answer || live.stopped) break
 							runStep.status = "running"
 							this.syncStatus(live)
@@ -1288,7 +1368,7 @@ export class AutomationRunner {
 				run.fix = fix
 			}
 		} finally {
-			if (!isActiveRun(run)) {
+			if (!isActiveRun(run) && !live.lost) {
 				this.skipRest(run)
 				if (!live.deleting) {
 					this.saveFinalOutput(run, live.outputs, definition.output?.trim() ? fill(definition.output) : undefined)
@@ -1299,7 +1379,7 @@ export class AutomationRunner {
 			}
 			// Record the final state while the run is still live, then let it go.
 			this.changed()
-			this.live.delete(run.id)
+			if (this.live.get(run.id) === live) this.live.delete(run.id)
 		}
 	}
 
@@ -1579,7 +1659,7 @@ export class AutomationRunner {
 		const at = order(step.id)
 		const additions = this.contextForRun(live.run).filter((entry) => {
 			const after = order(entry.afterStep)
-			return after < 0 || after < at
+			return after < 0 || after < at || entry.duringStep === step.id
 		})
 		const fromYou = additions
 			.filter((entry) => !entry.stepId || !refs.has(entry.stepId))
@@ -1659,8 +1739,11 @@ export class AutomationRunner {
 		let outcome: ThreadOutcome
 		try {
 			if (send) {
-				await send()
 				const waiter = this.waiting.get(threadId)
+				if (waiter) waiter.sending = true
+				// A turn that starts during the send arms the wait then, so one that ends at once (a provider
+				// error, a quick question) still counts; one that hasn't started yet counts from here.
+				await send()
 				if (waiter) waiter.armed = true
 			} else {
 				// The first turn may finish before startup returns.
@@ -1791,7 +1874,11 @@ export class AutomationRunner {
 	): void {
 		const found = this.threadOf(threadId)
 		const waiter = this.waiting.get(threadId)
-		if (!found || !waiter || waiter.armed === false) return
+		if (!found || !waiter) return
+		if (waiter.armed === false) {
+			if (status !== "running" || !waiter.sending) return
+			waiter.armed = true
+		}
 		const { live, thread } = found
 		const set = (next: AutomationRunThread["status"], waitingOn?: string, question?: AutomationThreadQuestion) => {
 			if (
@@ -1934,8 +2021,9 @@ export class AutomationRunner {
 		const step = run.steps.find((entry) => entry.kind === "checkpoint" && entry.status === "waiting")
 		if (run.status === "paused") {
 			// While paused, Send adds context, before and after a restart alike; the question waits for Resume.
-			if (decisionId || selectedOption !== undefined)
-				throw new Error("This automation is paused. Resume it, then answer its question.")
+			// Typed text may carry the shown question's id (the composer attaches it): it's context all the same.
+			if (selectedOption !== undefined) throw new Error("This automation is paused. Resume it, then answer its question.")
+			decisionId = undefined
 		} else if (step && this.live.has(runId)) {
 			if (selectedOption !== undefined)
 				return this.answerQuestion(
@@ -1950,10 +2038,20 @@ export class AutomationRunner {
 		if (decisionId || selectedOption !== undefined) throw new Error("That run isn't waiting for this answer anymore.")
 		const { text } = submission
 		if (!text.trim() && !images?.length && !files?.length) return
-		const entry: AutomationUserContext = { text, images, files, afterStep: lastStartedStep(run) }
+		const entry: AutomationUserContext = { text, images, files, ...contextScope(run) }
 		this.addUserContext(runId, entry)
-		await this.changed()
-		await this.writeRow(run, answerRow(entry))
+		try {
+			await this.changed()
+			await this.writeRow(run, answerRow(entry))
+		} catch (error) {
+			// Not added: the draft goes back to the composer, and sending it again must not add it twice.
+			this.userContexts.set(
+				runId,
+				(this.userContexts.get(runId) ?? []).filter((candidate) => candidate !== entry),
+			)
+			void this.changed().catch(() => {})
+			throw error
+		}
 	}
 
 	async answerStepQuestion(runId: string, threadId: string, text: string, decisionId?: string): Promise<void> {
@@ -2016,12 +2114,21 @@ export class AutomationRunner {
 			if (child.run.parent?.runId === live.run.id && child.run.status === "paused") this.resumePaused(child)
 	}
 
+	/**
+	 * Why this window can't delete the run right now, or undefined when it can: another open window is
+	 * running it or holds it paused (it would resume it against deleted threads), or it's being deleted.
+	 */
+	async deletionBlocked(runId: string): Promise<string | undefined> {
+		await this.load()
+		if (!this.live.has(runId) && (await this.deps.ownedElsewhere?.(runId, { includePaused: true }))) return DELETING_ELSEWHERE
+		if (this.deleting.has(runId)) return "That run is already being deleted."
+		return undefined
+	}
+
 	/** Holds the run while history stops work and deletes the thread tree. */
 	async stopForDeletion(runId: string): Promise<() => void> {
-		await this.load()
-		if (!this.live.has(runId) && (await this.deps.ownedElsewhere?.(runId)))
-			throw new Error("This automation is running in another VS Code window. Stop it there, then delete it.")
-		if (this.deleting.has(runId)) throw new Error("That run is already being deleted.")
+		const blocked = await this.deletionBlocked(runId)
+		if (blocked) throw new Error(blocked)
 		this.deleting.add(runId)
 		const release = () => {
 			this.deleting.delete(runId)

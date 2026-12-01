@@ -1513,10 +1513,15 @@ function makeDeletionHistory(lifecycle: SdkSessionLifecycle, failure?: Error) {
 		if (failure) throw failure
 	})
 	const internals = history as unknown as {
-		withHistoryHost: (fn: (host: { delete: typeof deleteRecord }) => Promise<unknown>) => Promise<unknown>
+		withHistoryHost: (
+			fn: (host: { delete: typeof deleteRecord; listHistory: () => Promise<unknown[]> }) => Promise<unknown>,
+		) => Promise<unknown>
 		findLegacyTask: () => undefined
 	}
-	vi.spyOn(internals, "withHistoryHost").mockImplementation(async (fn) => fn({ delete: deleteRecord }))
+	// Delete All also reads the full listing; the records come from the mocked `listHistory` below.
+	vi.spyOn(internals, "withHistoryHost").mockImplementation(async (fn) =>
+		fn({ delete: deleteRecord, listHistory: async () => [] }),
+	)
 	vi.spyOn(internals, "findLegacyTask").mockReturnValue(undefined)
 	vi.spyOn(history, "listHistory").mockResolvedValue([{ sessionId: "session-123", metadata: {} } as never])
 	return { history, deletingPersistence, releasePersistence, deleteRecord }

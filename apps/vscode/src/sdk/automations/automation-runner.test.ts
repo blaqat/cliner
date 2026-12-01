@@ -935,6 +935,16 @@ describe("review fixes", () => {
 			selected: "Ship",
 		})
 		expect(restored.run().status).toBe("stopped")
+
+		// Resume goes on with the saved answer instead of asking the same question again.
+		await restored.runner.resume(run.id, definition)
+		await flush()
+		expect(repaired.filter((row) => row.kind === "followup")).toEqual([])
+		expect(restored.run().steps[0]).toMatchObject({ status: "done", choice: "Ship" })
+		expect(restored.run().steps[0].answers).toHaveLength(1)
+		expect(restored.started).toHaveLength(1)
+		expect(restored.started[0].prompt).toContain("## From you")
+		expect(restored.started[0].prompt).toContain("Ship")
 	})
 
 	it("turns an answer away when the run can't be saved, so the question stays open", async () => {
@@ -1036,6 +1046,30 @@ describe("review fixes", () => {
 		expect(followups(h.rows).map((row) => row.question)).toEqual(["Approve first?", "Approve revised?"])
 	})
 
+	it("doesn't hang when the reply's turn ends while it's still being sent", async () => {
+		const definition = ticketToPr()
+		const [, research, , checkpoint] = definition.steps
+		if (checkpoint.kind !== "checkpoint" || research.kind !== "thread") throw new Error("fixture changed")
+		checkpoint.choicesFrom = ""
+		checkpoint.choices = ["Approve"]
+		checkpoint.replyTo = research.id
+		definition.steps = [research, checkpoint]
+		const h = threadedHarness(definition, {
+			// Offline: the turn starts and fails before the send returns.
+			sendThreadMessage: async (id) => {
+				h.runner.threadStatusChanged(id, "running", () => [])
+				h.runner.threadStatusChanged(id, "error", () => [say("error", "Unauthorized")])
+			},
+		})
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		await h.finish("thread-1", "first")
+		await h.runner.submitToRun(run.id, { text: "Tighten it." })
+		await flush()
+		expect(h.run().status).toBe("failed")
+		expect(h.run().steps[0].threads[0].error).toBe("Unauthorized")
+	})
+
 	it("turns away an answer meant for an earlier question", async () => {
 		const definition = ticketToPr()
 		definition.steps = [definition.steps[1]]
@@ -1097,7 +1131,8 @@ describe("review fixes", () => {
 		const [asked] = followups(h.rows)
 		await h.runner.pause(run.id)
 		await expect(h.runner.submitToRun(run.id, { text: "" }, asked.decisionId, "Ship")).rejects.toThrow("paused")
-		await h.runner.submitToRun(run.id, { text: "Mind the cache." })
+		// The composer attaches the shown question's id to typed text: while paused that's context too.
+		await h.runner.submitToRun(run.id, { text: "Mind the cache." }, asked.decisionId)
 		expect(h.run().steps[0].answers).toBeUndefined()
 
 		const restored = threadedHarness(definition, { load: async () => structuredClone([...h.saved()]) })
@@ -1105,6 +1140,46 @@ describe("review fixes", () => {
 		await restored.runner.submitToRun(run.id, { text: "And the logs." })
 		expect(restored.run().steps[0].answers).toBeUndefined()
 		expect(restored.saved()[0].userContext?.map((entry) => entry.text)).toEqual(["Mind the cache.", "And the logs."])
+	})
+
+	it("doesn't keep context whose row couldn't be written, so sending it again adds it once", async () => {
+		const definition = ticketToPr()
+		const [, early] = definition.steps
+		definition.steps = [early]
+		let failRow = true
+		const h = threadedHarness(definition, {
+			writeRunRow: async (_threadId, _runId, row) => {
+				if (row.kind === "answer" && failRow) throw new Error("disk full")
+			},
+		})
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		await expect(h.runner.submitToRun(run.id, { text: "once" })).rejects.toThrow("disk full")
+		failRow = false
+		await h.runner.submitToRun(run.id, { text: "once" })
+		await flush()
+		expect(h.saved()[0].userContext?.map((entry) => entry.text)).toEqual(["once"])
+	})
+
+	it("hands context added while a step ran to that step's retry", async () => {
+		const definition = ticketToPr()
+		const [, early, , , late] = definition.steps
+		if (early.kind !== "thread" || late.kind !== "thread") throw new Error("fixture changed")
+		late.worktree = false
+		late.prompt = "Late."
+		definition.steps = [early, late]
+		const h = threadedHarness(definition)
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		await h.runner.submitToRun(run.id, { text: "use the staging db" })
+		h.runner.threadStatusChanged("thread-1", "error", () => [say("error", "Rate limited")])
+		await flush()
+		expect(h.run().status).toBe("failed")
+		await h.runner.resume(run.id, definition)
+		await flush()
+		expect(h.started[1].prompt).toContain("## From you\n\nuse the staging db")
+		await h.finish(h.started[1].threadId, "early reply")
+		expect(h.started[2].prompt).toContain("use the staging db")
 	})
 
 	it("doesn't hand an earlier step answers given after it when the run goes back to it", async () => {

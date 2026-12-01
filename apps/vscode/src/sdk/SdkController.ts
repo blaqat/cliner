@@ -210,6 +210,7 @@ import {
 	sessionHistoryRecordToHistoryItem,
 	sessionRecordActivityTs,
 	sessionRecordStartedTs,
+	ThreadsNotDeletedError,
 } from "./sdk-task-history"
 import { prepareTaskResumeStartInput } from "./sdk-task-resume"
 import { SdkTaskStartCoordinator } from "./sdk-task-start-coordinator"
@@ -1175,6 +1176,7 @@ export class Controller {
 					() => this.messageTranslatorState.nextTs(),
 				),
 			stopAutomationForDeletion: (id) => this.automations.runner.stopForDeletion(id),
+			automationDeletionBlocked: (id) => this.automations.runner.deletionBlocked(id),
 			automationDeleted: (id) => this.automations.runner.remove(id),
 			beforeDeleteSession: async (id) => {
 				this.automations.runner.threadStatusChanged(id, "stopped", () => [])
@@ -4943,7 +4945,11 @@ export class Controller {
 
 	async deleteTasksFromState(ids: string[]): Promise<HistoryItem[]> {
 		const openThread = await this.openThreadClosedBy(ids)
-		const history = await this.taskHistory.deleteTasksFromState(ids)
+		const history = await this.taskHistory.deleteTasksFromState(ids).catch(async (error) => {
+			// Some went before it failed: show what's left, so the list matches the store.
+			await this.postStateToWebview().catch(() => {})
+			throw error
+		})
 		// beforeDeleteSession cleared the open thread; the next state post tells the webview where to land.
 		if (openThread && !this.task) {
 			this.deletedOpenThread = { ...openThread, seq: (this.deletedOpenThread?.seq ?? 0) + 1 }
@@ -5042,6 +5048,7 @@ export class Controller {
 			if (hasFavoritedTasks) {
 				const tasksDeleted = await this.taskHistory.deleteAllTaskHistory({
 					preserveFavorites: true,
+					onLeft: (left, reason) => this.reportThreadsLeft(left, reason),
 				})
 				await this.postStateToWebview()
 				return DeleteAllTaskHistoryCount.create({ tasksDeleted })
@@ -5063,9 +5070,18 @@ export class Controller {
 			}
 		}
 
-		const tasksDeleted = await this.taskHistory.deleteAllTaskHistory()
+		const tasksDeleted = await this.taskHistory.deleteAllTaskHistory({
+			onLeft: (left, reason) => this.reportThreadsLeft(left, reason),
+		})
 		await this.postStateToWebview()
 		return DeleteAllTaskHistoryCount.create({ tasksDeleted })
+	}
+
+	/** Delete All deleted the rest: say which threads are still there, and why. */
+	private reportThreadsLeft(left: string[], reason?: string): void {
+		void HostProvider.window
+			.showMessage({ type: ShowMessageType.WARNING, message: new ThreadsNotDeletedError(left, reason).message })
+			.catch(() => {})
 	}
 
 	async updateTaskHistory(item: HistoryItem): Promise<HistoryItem[]> {
@@ -5419,12 +5435,25 @@ export class Controller {
 		return id ? this.automationForThread(id) : undefined
 	}
 
+	/**
+	 * Saved threads known not to be automation threads (a thread never becomes one), so a send or an
+	 * approval click in a plain thread looks it up in history once, not on every request.
+	 */
+	private readonly plainThreads = new Set<string>()
+
 	private async automationForThread(threadId: string): Promise<HistoryItem["automation"]> {
 		// Retain the routing decision if the SDK record was just deleted in another window.
 		const run = this.automationThreadStatuses?.[threadId]
 			? this.automations.runner.list().find((entry) => entry.threadId === threadId)
 			: undefined
-		return run ? { runId: run.id, name: run.automation } : (await this.taskHistory?.findHistoryItem?.(threadId))?.automation
+		if (run) return { runId: run.id, name: run.automation }
+		if (this.plainThreads?.has(threadId)) return undefined
+		const item = await this.taskHistory?.findHistoryItem?.(threadId)
+		if (item && !item.automation && this.plainThreads) {
+			if (this.plainThreads.size >= 500) this.plainThreads.clear()
+			this.plainThreads.add(threadId)
+		}
+		return item?.automation
 	}
 
 	private async createAutomationRunThread(
@@ -6031,7 +6060,14 @@ export class Controller {
 						)
 				}
 			}
-			await Promise.all(ids.map((id) => this.taskHistory.setTaskGroup(id, taskGroupId)))
+			// A step moved on its own leaves its automation: deleting or moving the automation no longer takes it.
+			const root = byId.get(rootId)
+			const detach = !!root?.automationStep && !root.isSubagent && ids.includes(rootId)
+			await Promise.all(
+				ids.map((id) =>
+					this.taskHistory.setTaskGroup(id, taskGroupId, { detachFromAutomation: detach && id === rootId }),
+				),
+			)
 			if (byId.get(rootId)?.automation) {
 				await this.automations.runner.load()
 				this.automations.runner.moveThread(rootId, taskGroupId ?? "")

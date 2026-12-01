@@ -73,7 +73,8 @@ describe("AutomationsHost.start", () => {
 describe("AutomationsHost across windows", () => {
 	let root: string
 	const hosts: AutomationsHost[] = []
-	const makeWindow = (options: { leaseStaleMs?: number } = {}): AutomationsHost => {
+	const stoppedThreads: string[] = []
+	const makeWindow = (options: { leaseStaleMs?: number; leaseConfirmMs?: number } = {}): AutomationsHost => {
 		let n = 0
 		const window = hosts.length
 		const host: AutomationsHost = new AutomationsHost({
@@ -83,11 +84,19 @@ describe("AutomationsHost across windows", () => {
 			findOrCreateTask: async (ticket) => `group-${ticket}`,
 			createTask: async () => "group-new",
 			startThread: async () => `thread-${window}-${++n}`,
-			stopThread: async () => {},
+			stopThread: async (id) => {
+				stoppedThreads.push(id)
+			},
 			onRunsChanged: () => {},
 		})
 		hosts.push(host)
 		return host
+	}
+	/** Makes every window's lease look as old as after a long sleep. */
+	const ageLeases = async () => {
+		const dir = path.join(root, "storage", "automation-runs", ".owners")
+		const old = new Date(Date.now() - 60 * 60 * 1000)
+		for (const name of await fs.readdir(dir)) await fs.utimes(path.join(dir, name), old, old)
 	}
 	const settle = async (...windows: AutomationsHost[]) => {
 		await new Promise((resolve) => setTimeout(resolve, 0))
@@ -135,7 +144,7 @@ describe("AutomationsHost across windows", () => {
 		const b = makeWindow()
 		await b.runner.load()
 		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("running")
-		await expect(b.runner.stopForDeletion(run.id)).rejects.toThrow("running in another VS Code window")
+		await expect(b.runner.stopForDeletion(run.id)).rejects.toThrow("in another VS Code window")
 		await expect(b.resume(run.id, {})).rejects.toThrow("running in another VS Code window")
 		await a.dispose()
 		await b.refresh()
@@ -145,15 +154,84 @@ describe("AutomationsHost across windows", () => {
 		})
 	})
 
+	it("never deletes a run another open window holds paused", async () => {
+		const a = makeWindow()
+		const saved = await a.store.save(ticketToPr(), "workspace")
+		const run = await a.start("ticket-to-pr", { ticket: "A-5" }, { fingerprint: saved.fingerprint })
+		await settle(a)
+		await a.runner.pause(run.id)
+		await settle(a)
+		const b = makeWindow()
+		await b.runner.load()
+		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("paused")
+		expect(await b.runner.deletionBlocked(run.id)).toContain("paused in another VS Code window")
+		await expect(b.runner.stopForDeletion(run.id)).rejects.toThrow("paused in another VS Code window")
+		expect(await runFiles()).toHaveLength(1)
+		// Once that window closes, it's this window's to delete.
+		await a.dispose()
+		expect(await b.runner.deletionBlocked(run.id)).toBeUndefined()
+	})
+
 	it("takes over a run whose window crashed once its lease runs out", async () => {
 		const a = makeWindow()
 		const saved = await a.store.save(ticketToPr(), "workspace")
 		const run = await a.start("ticket-to-pr", { ticket: "A-3" }, { fingerprint: saved.fingerprint })
 		await settle(a)
-		const b = makeWindow({ leaseStaleMs: 1 })
+		const b = makeWindow({ leaseStaleMs: 1, leaseConfirmMs: 0 })
 		await new Promise((resolve) => setTimeout(resolve, 20))
 		await b.runner.load()
 		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("stopped")
+	})
+
+	it("after a sleep, waits a full beat of its own time before taking over a run whose lease looks stale", async () => {
+		const a = makeWindow()
+		const saved = await a.store.save(ticketToPr(), "workspace")
+		const run = await a.start("ticket-to-pr", { ticket: "A-6" }, { fingerprint: saved.fingerprint })
+		await settle(a)
+		// The machine slept: the wall clock moved on, A's next beat hasn't come yet.
+		await ageLeases()
+		const b = makeWindow({ leaseConfirmMs: 80 })
+		await b.runner.load()
+		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("running")
+		// A beats again within the wait: still A's.
+		const lease = path.join(root, "storage", "automation-runs", ".owners")
+		const [owner] = await fs.readdir(lease)
+		await fs.writeFile(path.join(lease, owner), String(Date.now()))
+		await new Promise((resolve) => setTimeout(resolve, 100))
+		await b.refresh()
+		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("running")
+		// A never beats again: B takes over once the lease stayed stale for the wait.
+		await ageLeases()
+		await b.refresh()
+		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("running")
+		await new Promise((resolve) => setTimeout(resolve, 100))
+		await b.refresh()
+		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("stopped")
+	})
+
+	it("stops a run here, writing nothing, once another window took it over", async () => {
+		const a = makeWindow()
+		const saved = await a.store.save(ticketToPr(), "workspace")
+		const run = await a.start("ticket-to-pr", { ticket: "A-7" }, { fingerprint: saved.fingerprint })
+		await settle(a)
+		const threadId = a.runner.list().find((entry) => entry.id === run.id)?.steps[1]?.threads[0]?.threadId
+		expect(threadId).toBeDefined()
+		await ageLeases()
+		const b = makeWindow({ leaseConfirmMs: 0 })
+		await b.runner.load()
+		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("stopped")
+		// A wakes and writes: it finds the run taken and stops it here instead of writing over B's.
+		await a.runner.markSeen(run.id)
+		await settle(a)
+		expect(a.runner.isLocal(run.id)).toBe(false)
+		expect(a.runner.list().find((entry) => entry.id === run.id)?.status).toBe("stopped")
+		expect(stoppedThreads).toContain(threadId)
+		const fresh = makeWindow()
+		await fresh.runner.load()
+		expect(fresh.runner.list().find((entry) => entry.id === run.id)).toMatchObject({
+			status: "stopped",
+			error: expect.stringContaining("VS Code closed"),
+		})
 	})
 
 	it("merges another window's change into a run this window is running", async () => {
@@ -200,5 +278,23 @@ describe("AutomationsHost across windows", () => {
 		expect(host.runner.list().map((run) => run.id)).toEqual(["old-run"])
 		expect(await runFiles()).toEqual(["old-run.json"])
 		await expect(fs.stat(path.join(storage, "automation-runs.json"))).rejects.toThrow()
+
+		// The run is deleted; then an earlier build still open elsewhere writes the old file again, with a new run.
+		host.runner.remove("old-run")
+		await settle(host)
+		const again = (id: string) => ({
+			id,
+			automation: old.name,
+			title: id,
+			values: {},
+			taskGroupId: "g",
+			status: "done",
+			steps: [],
+			startedAt: 1,
+		})
+		await fs.writeFile(path.join(storage, "automation-runs.json"), JSON.stringify([again("old-run"), again("newer-run")]))
+		const next = makeWindow()
+		await next.runner.load()
+		expect(next.runner.list().map((run) => run.id)).toEqual(["newer-run"])
 	})
 })

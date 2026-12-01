@@ -1218,6 +1218,19 @@ describe("interject ordering", () => {
 		expect(submitToRun).toHaveBeenCalledWith("run-1", { text: "More" }, undefined, undefined)
 	})
 
+	it("looks a plain thread up in history once, not on every send", async () => {
+		const findHistoryItem = vi.fn(async (id: string) => ({ id, task: id, ts: 1 }))
+		const controller = {
+			automationThreadStatuses: {},
+			automations: { runner: { list: () => [] } },
+			taskHistory: { findHistoryItem },
+			plainThreads: new Set<string>(),
+		}
+		const lookup = (SdkController.prototype as never as Record<string, (id: string) => Promise<unknown>>).automationForThread
+		for (let send = 0; send < 3; send++) expect(await lookup.call(controller, "plain")).toBeUndefined()
+		expect(findHistoryItem).toHaveBeenCalledTimes(1)
+	})
+
 	it("waits for abort before sending the next turn with attachments", async () => {
 		const order: string[] = []
 		let releaseAbort: () => void = () => {}
@@ -1816,6 +1829,40 @@ describe("aside task membership", () => {
 		])
 		await SdkController.prototype.setThreadTaskGroup.call(controller as never, "parent", "A")
 		expect(stored.get("aside")).toBe("A")
+	})
+
+	it("a step moved on its own leaves its automation, so deleting or moving the automation no longer takes it", async () => {
+		const { controller, stored } = makeFilingController([
+			record("auto", { taskGroupId: "A", automation: { runId: "r", name: "x" } }),
+			record("step", { taskGroupId: "A", parentTaskId: "auto", automationStep: { runId: "r", stepId: "s", specId: "s" } }),
+			record("stepAside", { taskGroupId: "A", parentTaskId: "step", forkedAtTs: 1 }),
+		])
+		await SdkController.prototype.setThreadTaskGroup.call(controller as never, "step", "B")
+		expect(Object.fromEntries(stored)).toEqual({ step: "B", stepAside: "B" })
+		expect(controller.taskHistory.setTaskGroup.mock.calls).toEqual(
+			expect.arrayContaining([
+				["step", "B", { detachFromAutomation: true }],
+				["stepAside", "B", { detachFromAutomation: false }],
+			]),
+		)
+	})
+
+	it("moving an automation thread keeps its steps attached", async () => {
+		const { controller } = makeFilingController([
+			record("auto", { taskGroupId: "A", automation: { runId: "r", name: "x" } }),
+			record("step", { taskGroupId: "A", parentTaskId: "auto", automationStep: { runId: "r", stepId: "s", specId: "s" } }),
+		])
+		await SdkController.prototype.setThreadTaskGroup.call(
+			{ ...controller, automations: { runner: { load: vi.fn(async () => {}), moveThread: vi.fn() } } } as never,
+			"auto",
+			"B",
+		)
+		expect(controller.taskHistory.setTaskGroup.mock.calls).toEqual(
+			expect.arrayContaining([
+				["auto", "B", { detachFromAutomation: false }],
+				["step", "B", { detachFromAutomation: false }],
+			]),
+		)
 	})
 
 	it("filing an aside files the thread it was forked from, so the family never splits", async () => {

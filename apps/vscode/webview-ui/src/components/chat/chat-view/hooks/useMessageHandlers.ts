@@ -4,6 +4,7 @@ import { PlanActMode, TogglePlanActModeRequest } from "@shared/proto/cline/state
 import { AskResponseRequest, InterjectPromptRequest, NewTaskRequest } from "@shared/proto/cline/task"
 import { IntentEvent } from "@shared/proto/cline/ui"
 import { useCallback, useEffect, useRef, useState } from "react"
+import { reportAutomationSendError } from "@/components/automations/automationSendError"
 import { getComposerSendTaskGroup, setComposerTaskGroup } from "@/components/taskGroup/composerTaskGroup"
 import { noteThreadStopped } from "@/components/toasts/threadToastRules"
 import {
@@ -178,12 +179,14 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 						}),
 					)
 					if (recoveryDraft) chatState.consumeDraftSnapshot(recoveryDraft)
+					reportAutomationSendError(currentTaskItem.id, "")
 				} catch (error) {
 					setInputValue(submittedText)
 					setQuotes(submittedQuotes)
 					setSelectedImages(submittedImages)
 					setSelectedFiles(submittedFiles)
-					console.error("Failed to send to the automation:", error)
+					// The draft is back: the composer says why, so the send doesn't look ignored.
+					reportAutomationSendError(currentTaskItem.id, error instanceof Error ? error.message : String(error))
 				}
 				return
 			}

@@ -73,6 +73,8 @@ export interface SdkTaskHistoryOptions {
 	resolveNotebookChanges?: (taskId: string, messages: ClineMessage[]) => Promise<ClineMessage[]>
 	beforeDeleteSession?: (taskId: string) => Promise<void>
 	stopAutomationForDeletion?: (runId: string) => Promise<() => void>
+	/** Why a run can't be deleted from this window now (another window holds it), or undefined. */
+	automationDeletionBlocked?: (runId: string) => Promise<string | undefined>
 	automationDeleted?: (runId: string) => void
 	mcpHub: McpHub
 	sessions: SdkSessionLifecycle
@@ -115,6 +117,8 @@ interface DeletionPlan {
 	owners: Map<string, string>
 	/** Protected step threads moved out from under their automation thread instead of deleted, with that thread. */
 	detach: Map<string, string>
+	/** Requested threads left alone, with why: an automation another window holds, and its steps. */
+	blocked: Map<string, string>
 }
 
 /** Some threads couldn't be deleted; they and what they belong to are still there to try again. */
@@ -716,10 +720,15 @@ export class SdkTaskHistory {
 		}
 	}
 
-	/** Deletion must bypass display pagination and its projection cache. */
+	/**
+	 * Every record, subagents and pre-SDK tasks included. Deletion must bypass display pagination, its
+	 * projection cache and the SDK's listing limit (which counts subagents), so nothing old is missed.
+	 */
 	async listModelSelectionDependencies(): Promise<SessionHistoryRecord[]> {
 		const records = await this.withHistoryHost((host) =>
-			host.listHistory({ hydrate: false, includeSubagents: true, limit: Number.MAX_SAFE_INTEGER }),
+			"listAllHistory" in host && typeof host.listAllHistory === "function"
+				? host.listAllHistory()
+				: host.listHistory({ hydrate: false, includeSubagents: true, limit: Number.MAX_SAFE_INTEGER }),
 		)
 		const ids = new Set(records.map((record) => record.sessionId))
 		return [
@@ -1284,7 +1293,7 @@ export class SdkTaskHistory {
 			}
 
 			const historyItem = sessionHistoryRecordToHistoryItem(sdkRecord as SessionHistoryRecord)
-			historyItem.size = await this.getCachedTaskSize(host, sdkRecord as SessionHistoryRecord)
+			historyItem.size = await this.getCachedTaskSize(sdkRecord as SessionHistoryRecord)
 			return historyItem
 		})
 		if (sdkHistoryItem) {
@@ -1304,7 +1313,8 @@ export class SdkTaskHistory {
 	 * under it, and their subagents; an item's run has its own root and stays. Threads `keep` protects (a
 	 * favorite) stay with their subagents, and are moved out from under the automation thread first.
 	 * Requested roots are read directly and descendants from every record, so an old automation past any
-	 * listing limit still stops its run and takes its threads.
+	 * listing limit still stops its run and takes its threads. Every automation's owner is checked before
+	 * any run stops: one another window holds is left out (with its steps) instead of blocking the rest.
 	 */
 	private async planDeletion(
 		ids: string[],
@@ -1313,7 +1323,7 @@ export class SdkTaskHistory {
 	): Promise<DeletionPlan> {
 		const requested = [...new Set(ids)]
 		const automations = new Map<string, string>()
-		const plan: DeletionPlan = { ids: requested, automations, owners: new Map(), detach: new Map() }
+		const plan: DeletionPlan = { ids: requested, automations, owners: new Map(), detach: new Map(), blocked: new Map() }
 		if (!this.options.stopAutomationForDeletion) return plan
 		for (const id of requested) {
 			if (this.isCloudTask(id)) continue
@@ -1322,10 +1332,28 @@ export class SdkTaskHistory {
 			if (automation) automations.set(id, automation.runId)
 		}
 		if (!automations.size) return plan
-		for (const runId of automations.values()) releases.push(await this.options.stopAutomationForDeletion(runId))
-		const history = (await this.listHistory({ hydrate: false, includeSubagents: true, limit: Number.MAX_SAFE_INTEGER })).map(
-			sessionHistoryRecordToHistoryItem,
-		)
+		for (const [id, runId] of automations) {
+			const reason = await this.options.automationDeletionBlocked?.(runId)
+			if (!reason) continue
+			plan.blocked.set(id, reason)
+			automations.delete(id)
+		}
+		for (const [id, runId] of automations) {
+			try {
+				releases.push(await this.options.stopAutomationForDeletion(runId))
+			} catch (error) {
+				// Taken by another window since the check: leave it, like the ones found above.
+				plan.blocked.set(id, error instanceof Error ? error.message : String(error))
+				automations.delete(id)
+			}
+		}
+		const history = (await this.listModelSelectionDependencies()).map(sessionHistoryRecordToHistoryItem)
+		// A held automation keeps the steps under it, even ones requested on their own (Delete All).
+		for (const item of history) {
+			const root = item.parentTaskId ?? ""
+			if (!item.isSubagent && item.automationStep && plan.blocked.has(root) && requested.includes(item.id))
+				plan.blocked.set(item.id, plan.blocked.get(root) ?? "")
+		}
 		const owners = plan.owners
 		// A step belongs to the automation thread it still sits under; one moved elsewhere is no longer its.
 		for (const item of history) {
@@ -1349,7 +1377,9 @@ export class SdkTaskHistory {
 			const owner = owners.get(id)
 			return owner ? 1 + depth(owner) : 0
 		}
-		plan.ids = [...new Set([...owners.keys(), ...requested])].sort((a, b) => depth(b) - depth(a))
+		plan.ids = [...new Set([...owners.keys(), ...requested])]
+			.filter((id) => !plan.blocked.has(id))
+			.sort((a, b) => depth(b) - depth(a))
 		return plan
 	}
 
@@ -1394,21 +1424,37 @@ export class SdkTaskHistory {
 			for (const id of plan.ids) if (!ids.includes(id)) releases.push(this.options.sessions.beginTaskDeletion?.(id))
 			await this.prepareSessionsDeletion(plan.ids)
 			const { left, reason } = await this.deletePlanned(plan)
-			if (left.length) throw new ThreadsNotDeletedError(left, reason)
+			const blockedReason = plan.blocked.values().next().value
+			// Only held automations were asked for: say why, as is.
+			if (!left.length && blockedReason && !plan.ids.length) throw new Error(blockedReason)
+			if (left.length || plan.blocked.size)
+				throw new ThreadsNotDeletedError([...left, ...plan.blocked.keys()], reason ?? blockedReason)
 			return (await this.listHistory()).map(sessionHistoryRecordToHistoryItem)
 		} finally {
 			for (const release of releases) release?.()
 		}
 	}
 
-	async deleteAllTaskHistory(options: { preserveFavorites?: boolean } = {}): Promise<number> {
+	/**
+	 * Deletes every thread (but favorites, with `preserveFavorites`). Returns how many went; `onLeft`
+	 * hears about the ones still there, and why, so the user is told.
+	 */
+	async deleteAllTaskHistory(
+		options: { preserveFavorites?: boolean; onLeft?: (left: string[], reason?: string) => void } = {},
+	): Promise<number> {
 		const releaseHistory = this.options.sessions.beginHistoryDeletion?.()
 		const releases: Array<(() => void) | undefined> = []
 		try {
 			await this.options.sessions.waitForPendingStarts?.()
-			// Every record, past any display page: "Delete all" means all.
-			const history = (await this.listHistory({ hydrate: false, limit: Number.MAX_SAFE_INTEGER })).filter(
-				(item) => !this.isCloudTask(item.sessionId),
+			// Every record, past any display page and listing limit: "Delete all" means all.
+			const [all, listed] = await Promise.all([
+				this.listModelSelectionDependencies(),
+				// Also threads known only from their files, which the full listing doesn't read.
+				this.listHistory({ hydrate: false, limit: Number.MAX_SAFE_INTEGER }),
+			])
+			const ids = new Set(all.map((record) => record.sessionId))
+			const history = [...all, ...listed.filter((record) => !ids.has(record.sessionId))].filter(
+				(item) => !item.isSubagent && !this.isCloudTask(item.sessionId),
 			)
 			const items = history.map(sessionHistoryRecordToHistoryItem)
 			const favorite = (item: HistoryItem) => !!options.preserveFavorites && !!item.isFavorited
@@ -1426,7 +1472,9 @@ export class SdkTaskHistory {
 			)
 			for (const id of plan.ids) releases.push(this.options.sessions.beginTaskDeletion?.(id))
 			await this.prepareSessionsDeletion(plan.ids)
-			const { left } = await this.deletePlanned(plan)
+			const { left, reason } = await this.deletePlanned(plan)
+			if (left.length || plan.blocked.size)
+				options.onLeft?.([...left, ...plan.blocked.keys()], reason ?? plan.blocked.values().next().value)
 			return plan.ids.length - left.length
 		} finally {
 			for (const release of releases) release?.()
@@ -1579,8 +1627,19 @@ export class SdkTaskHistory {
 		await this.updateOwnedMetadata(taskId, "required", () => ({ tags: capturedTags, dismissedAutoTags: capturedDismissed }))
 	}
 
-	async setTaskGroup(taskId: string, taskGroupId: string | undefined): Promise<void> {
-		await this.updateOwnedMetadata(taskId, "required", () => ({ taskGroupId: taskGroupId || "" }))
+	/**
+	 * Files a thread into a task. `detachFromAutomation` is for an automation step moved on its own: it
+	 * becomes a plain thread, so deleting or moving its automation no longer takes it along.
+	 */
+	async setTaskGroup(
+		taskId: string,
+		taskGroupId: string | undefined,
+		options: { detachFromAutomation?: boolean } = {},
+	): Promise<void> {
+		await this.updateOwnedMetadata(taskId, "required", () => ({
+			taskGroupId: taskGroupId || "",
+			...(options.detachFromAutomation ? { parentTaskId: "", automationStep: null } : {}),
+		}))
 	}
 
 	/**
@@ -1692,7 +1751,7 @@ export class SdkTaskHistory {
 		await this.updateTaskHistoryItem(historyItem)
 	}
 
-	private async getCachedTaskSize(host: VscodeSessionHost, record: SessionHistoryRecord): Promise<number | undefined> {
+	private async getCachedTaskSize(record: SessionHistoryRecord): Promise<number | undefined> {
 		// metadata.size is a display cache: fill it when absent, and let explicit item.size updates replace it.
 		const cachedSize = metadataNumber(record.metadata, "size")
 		if (cachedSize !== undefined && cachedSize >= 0) {
@@ -1701,7 +1760,7 @@ export class SdkTaskHistory {
 
 		const artifactSize = await this.getSessionArtifactSize(record)
 		if (artifactSize !== undefined) {
-			await this.cacheTaskSize(host, record, artifactSize)
+			await this.cacheTaskSize(record, artifactSize)
 			return artifactSize
 		}
 
@@ -1725,17 +1784,16 @@ export class SdkTaskHistory {
 		}
 	}
 
-	private async cacheTaskSize(host: VscodeSessionHost, record: SessionHistoryRecord, size: number): Promise<void> {
+	/**
+	 * Saves the thread's size into its metadata: only that field, under the metadata lock and against the
+	 * latest record, so a copy read before measuring never writes over a row or a rename saved since.
+	 */
+	private async cacheTaskSize(record: SessionHistoryRecord, size: number): Promise<void> {
 		if (!Number.isFinite(size) || size < 0 || metadataNumber(record.metadata, "size") === size) {
 			return
 		}
-
-		await host.update(record.sessionId, {
-			metadata: {
-				...(record.metadata ?? {}),
-				size,
-			},
-		})
-		this.invalidateMetadataHistoryCache()
+		await this.updateOwnedMetadata(record.sessionId, "best-effort", (metadata) =>
+			metadataNumber(metadata, "size") === size ? undefined : { size },
+		)
 	}
 }

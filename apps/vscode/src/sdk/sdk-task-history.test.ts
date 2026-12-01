@@ -282,6 +282,77 @@ describe("SdkTaskHistory", () => {
 		expect(deleteSession.mock.calls.flat()).toEqual(["old-step", "old-root"])
 	})
 
+	it("reads every record past the SDK's listing limit when deleting an automation", async () => {
+		const { history, deleteSession, listHistory } = makeHistory(
+			[
+				makeSessionRecord("root", { metadata: { automation: { runId: "run", name: "recipe" } } }),
+				makeSessionRecord("old-step", {
+					metadata: { parentTaskId: "root", automationStep: { runId: "run", stepId: "s", specId: "s" } },
+				}),
+			],
+			undefined,
+			undefined,
+			undefined,
+			{ stopAutomationForDeletion: vi.fn(async () => () => {}) },
+		)
+		const all = await listHistory()
+		// The SDK's listing stops at its scan limit however large a limit is asked for; the full listing doesn't.
+		listHistory.mockImplementation(async () => all.slice(0, 1))
+		const listAllHistory = vi.fn(async () => all)
+		;(history as unknown as { withHistoryHost: (fn: (host: unknown) => unknown) => unknown }).withHistoryHost = (fn) =>
+			fn({
+				get: async (id: string) => all.find((record) => record.sessionId === id),
+				listHistory,
+				listAllHistory,
+				delete: deleteSession,
+			})
+		await history.deleteTasksFromState(["root"])
+		expect(listAllHistory).toHaveBeenCalled()
+		expect(deleteSession.mock.calls.flat()).toEqual(["old-step", "root"])
+	})
+
+	it("leaves an automation another window holds, with its steps, and deletes the rest of a selection", async () => {
+		const stopAutomationForDeletion = vi.fn(async () => () => {})
+		const { history, deleteSession } = makeHistory(
+			[
+				makeSessionRecord("held", { metadata: { automation: { runId: "held-run", name: "recipe" } } }),
+				makeSessionRecord("held-step", {
+					metadata: { parentTaskId: "held", automationStep: { runId: "held-run", stepId: "s", specId: "s" } },
+				}),
+				makeSessionRecord("free", { metadata: { automation: { runId: "free-run", name: "recipe" } } }),
+				makeSessionRecord("plain"),
+			],
+			undefined,
+			undefined,
+			undefined,
+			{
+				stopAutomationForDeletion,
+				automationDeletionBlocked: async (runId) =>
+					runId === "held-run" ? "This automation is running or paused in another VS Code window." : undefined,
+			},
+		)
+		const left: string[][] = []
+		expect(await history.deleteAllTaskHistory({ onLeft: (ids) => left.push(ids) })).toBe(2)
+		// Nothing of the held run was stopped, and the one it held didn't stop the others.
+		expect(stopAutomationForDeletion.mock.calls.flat()).toEqual(["free-run"])
+		expect(deleteSession.mock.calls.flat().sort()).toEqual(["free", "plain"])
+		expect(left).toEqual([["held", "held-step"]])
+	})
+
+	it("says why when the only automation asked for is held by another window", async () => {
+		const stopAutomationForDeletion = vi.fn(async () => () => {})
+		const { history, deleteSession } = makeHistory(
+			[makeSessionRecord("held", { metadata: { automation: { runId: "held-run", name: "recipe" } } })],
+			undefined,
+			undefined,
+			undefined,
+			{ stopAutomationForDeletion, automationDeletionBlocked: async () => "Stop it there, then delete it." },
+		)
+		await expect(history.deleteTasksFromState(["held"])).rejects.toThrow("Stop it there, then delete it.")
+		expect(stopAutomationForDeletion).not.toHaveBeenCalled()
+		expect(deleteSession).not.toHaveBeenCalled()
+	})
+
 	it("deletes every automation attempt and its subagents while keeping For each item roots", async () => {
 		const releases = vi.fn()
 		const stopAutomationForDeletion = vi.fn(async () => releases)
@@ -1171,6 +1242,21 @@ describe("SdkTaskHistory", () => {
 		)
 	})
 
+	it("saves a measured size without writing back the metadata it read before measuring", async () => {
+		let saveRow: () => Promise<unknown> = async () => {}
+		vi.mocked(getFolderSize.loose).mockImplementation((async () => {
+			// Another write lands while the folder is measured.
+			await saveRow()
+			return 4096
+		}) as never)
+		const { history, getSession } = makeHistory([
+			makeSessionRecord("task-1", { messagesPath: "/tmp/cline/sessions/task-1/task-1.messages.json" }),
+		])
+		saveRow = () => history.renameTask("task-1", "Renamed meanwhile")
+		await expect(history.findHistoryItem("task-1")).resolves.toMatchObject({ size: 4096 })
+		expect((await getSession("task-1"))?.metadata).toMatchObject({ threadTitle: "Renamed meanwhile", size: 4096 })
+	})
+
 	it("keeps existing SDK task size metadata without measuring artifacts", async () => {
 		const { history, updateSession } = makeHistory([makeSessionRecord("task-1", { metadata: { size: 2048 } })])
 
@@ -1777,7 +1863,7 @@ function makeHistory(
 	telemetry?: TelemetryService,
 	legacyExtensionStorageDir?: string,
 	cloud?: CloudHistorySource,
-	automation?: Pick<SdkTaskHistoryOptions, "stopAutomationForDeletion" | "automationDeleted">,
+	automation?: Pick<SdkTaskHistoryOptions, "stopAutomationForDeletion" | "automationDeleted" | "automationDeletionBlocked">,
 ) {
 	let currentRecords = records
 	const updateSession = vi.fn(

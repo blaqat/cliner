@@ -20,6 +20,7 @@ import {
 	serializeAutomationDraft,
 } from "@/components/automations/automationInput"
 import { automationComposerState, runForAutomationThread } from "@/components/automations/automationRunView"
+import { useAutomationSendError } from "@/components/automations/automationSendError"
 import { useRunActions } from "@/components/automations/runActions"
 import { runProblems } from "@/components/automations/willRun"
 import ContextMenu from "@/components/chat/ContextMenu"
@@ -269,6 +270,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			automationThreadState?.kind === "ended" || automationThreadState?.kind === "unknown"
 				? automationThreadState.reason
 				: undefined
+		const automationSendError = useAutomationSendError(automationThread ? currentTaskItem?.id : undefined)
 		const automationThreadActions = useRunActions(
 			automationThreadRun ?? {
 				id: "",
@@ -2173,6 +2175,16 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 								{automationThreadActions.busy ? "Starting…" : "Run again"}
 							</button>
 						)}
+					</div>
+				)}
+				{automationSendError && !automationThreadClosed && (
+					<div
+						className="flex items-start gap-1.5 px-3.5 pb-1.5 text-xs"
+						data-testid="automation-composer-send-error"
+						role="alert"
+						style={{ color: "var(--vscode-errorForeground)" }}>
+						<TriangleAlertIcon className="mt-0.5 shrink-0" size={12} />
+						<span className="min-w-0">Not sent: {automationSendError} Your text is back in the box.</span>
 					</div>
 				)}
 				{modelBlock && !automationThread && (

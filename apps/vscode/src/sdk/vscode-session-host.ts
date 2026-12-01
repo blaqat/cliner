@@ -400,6 +400,11 @@ export class VscodeSessionHost implements SdkSessionHost {
 		return this.inner.listHistory(options)
 	}
 
+	/** Every session record, subagents included, with no listing limit (not hydrated). */
+	async listAllHistory(): Promise<SessionHistoryRecord[]> {
+		return this.inner.listAllHistory()
+	}
+
 	async delete(sessionId: string): Promise<boolean> {
 		return this.inner.delete(sessionId)
 	}

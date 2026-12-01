@@ -2186,6 +2186,28 @@ describe("useMessageHandlers — automation threads", () => {
 		expect(state.setSelectedFiles).toHaveBeenLastCalledWith(["/notes.md"])
 	})
 
+	it("says why a refused Send didn't go, instead of only logging it", async () => {
+		mockCurrentTaskItem = { id: "auto-root", automation: { runId: "run-1", name: "ship" } }
+		askResponse.mockRejectedValueOnce(new Error("That run isn't waiting for this answer anymore."))
+		const reported: { taskId: string; message: string }[] = []
+		const listen = (event: Event) => reported.push((event as CustomEvent).detail)
+		document.addEventListener("cline:automation-send-error", listen)
+		const state = makeChatState(completedConversation)
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, state))
+		await act(async () => {
+			await result.current.handleSendMessage("more context", [], [])
+		})
+		expect(state.setInputValue).toHaveBeenLastCalledWith("more context")
+		await act(async () => {
+			await result.current.handleSendMessage("more context", [], [])
+		})
+		document.removeEventListener("cline:automation-send-error", listen)
+		expect(reported).toEqual([
+			{ taskId: "auto-root", message: "That run isn't waiting for this answer anymore." },
+			{ taskId: "auto-root", message: "" },
+		])
+	})
+
 	it("sends Interject in an automation thread to its run, and names the thread Interject came from elsewhere", async () => {
 		mockCurrentTaskItem = { id: "auto-root", automation: { runId: "run-1", name: "ship" } }
 		const automation = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))

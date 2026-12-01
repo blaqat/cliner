@@ -18,6 +18,8 @@ export interface AutomationsHostDeps
 	onRunsChanged: (runs: readonly AutomationRun[]) => void
 	/** How long another window's lease lasts without a beat; tests shorten it. */
 	leaseStaleMs?: number
+	/** How long a stale lease must stay stale before a takeover; tests shorten it. */
+	leaseConfirmMs?: number
 }
 
 /** The automation store and runner for one extension. */
@@ -27,7 +29,10 @@ export class AutomationsHost {
 
 	constructor(deps: AutomationsHostDeps) {
 		this.precheck = deps.precheck
-		const files = new AutomationRunFiles(deps.getStorageDir, randomUUID(), { leaseStaleMs: deps.leaseStaleMs })
+		const files = new AutomationRunFiles(deps.getStorageDir, randomUUID(), {
+			leaseStaleMs: deps.leaseStaleMs,
+			leaseConfirmMs: deps.leaseConfirmMs,
+		})
 		this.files = files
 		this.store = new AutomationStore({
 			getWorkspaceRoot: deps.getWorkspaceRoot,
@@ -52,7 +57,8 @@ export class AutomationsHost {
 						const next = this.pendingRuns
 						this.pendingRuns = undefined
 						if (!next) return
-						const { merged, removed } = await files.save(next, (id) => this.runner.isLocal(id))
+						const { merged, removed, lost } = await files.save(next, (id) => this.runner.isLocal(id))
+						if (lost.length) await this.runner.lose(lost)
 						if (merged.length || removed.length) await this.runner.absorb(merged, removed)
 					})
 					this.pendingWrite = write
@@ -60,7 +66,7 @@ export class AutomationsHost {
 				}
 				return this.pendingWrite
 			},
-			ownedElsewhere: (runId) => files.ownedElsewhere(runId),
+			ownedElsewhere: (runId, options) => files.ownedElsewhere(runId, options),
 			claim: (runId) => files.claim(runId),
 		})
 	}
@@ -79,7 +85,8 @@ export class AutomationsHost {
 	/** Takes in what other windows changed. Queued with this window's writes, so neither sees half of the other. */
 	refresh(): Promise<void> {
 		const read = this.writing.then(async () => {
-			const { changed, removed } = await this.files.refresh((id) => this.runner.isLocal(id))
+			const { changed, removed, lost } = await this.files.refresh((id) => this.runner.isLocal(id))
+			if (lost.length) await this.runner.lose(lost)
 			if (changed.length || removed.length) await this.runner.absorb(changed, removed)
 			else await this.runner.recover()
 		})
