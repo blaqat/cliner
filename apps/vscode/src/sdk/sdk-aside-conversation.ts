@@ -36,6 +36,25 @@ export function findSdkMessageAnchor(
 	return { sourceIndex: projectedTarget?.sdkMessageIndex, toolCallId: projectedTarget?.sdkToolCallId, targetIndex }
 }
 
+/**
+ * The latest finished row before `index` that the transcript has a place for. While a reply streams, the rows
+ * after the last saved message (a request starting, a tool row) can have none yet.
+ */
+function previousAnchoredTs(
+	messages: SdkInitialMessages,
+	visibleMessages: ClineMessage[],
+	index: number,
+	cwd?: string,
+): number | undefined {
+	for (let i = index - 1; i >= 0; i--) {
+		const row = visibleMessages[i]
+		if (!row.text || row.partial) continue
+		const { sourceIndex } = findSdkMessageAnchor(messages, visibleMessages, row.ts, cwd)
+		if (sourceIndex !== undefined && sourceIndex < messages.length) return row.ts
+	}
+	return undefined
+}
+
 /** Copies the native transcript, preserving tool pairs and attachment blocks. */
 export function buildAsideConversation(
 	messages: SdkInitialMessages,
@@ -46,23 +65,18 @@ export function buildAsideConversation(
 	const { sourceIndex, toolCallId, targetIndex } = findSdkMessageAnchor(messages, visibleMessages, messageTs, cwd)
 	if (targetIndex < 0) throw new Error("Aside message not found")
 	const target = visibleMessages[targetIndex]
-	if (sourceIndex === undefined && !target.text) {
-		const previous = visibleMessages
-			.slice(0, targetIndex)
-			.reverse()
-			.find((message) => !!message.text)
-		if (previous) return buildAsideConversation(messages, visibleMessages, previous.ts, cwd)
-	}
-	if (sourceIndex === undefined && target.partial && target.text) {
-		const previous = visibleMessages
-			.slice(0, targetIndex)
-			.reverse()
-			.find((message) => !!message.text && !message.partial)
-		const prefix = previous ? buildAsideConversation(messages, visibleMessages, previous.ts, cwd) : []
+	if (sourceIndex === undefined && target.partial && target.text && target.say !== "api_req_started") {
+		const previous = previousAnchoredTs(messages, visibleMessages, targetIndex, cwd)
+		const prefix = previous !== undefined ? buildAsideConversation(messages, visibleMessages, previous, cwd) : []
 		return sanitizeInitialMessagesForSessionStart([...prefix, { role: "assistant", content: target.text }])
 	}
-	if (sourceIndex === undefined || sourceIndex >= messages.length)
+	if (sourceIndex === undefined || sourceIndex >= messages.length) {
+		// A row the transcript has no place for yet (no text, a request starting, a tool still running): fork
+		// from the latest row before it that has one.
+		const previous = previousAnchoredTs(messages, visibleMessages, targetIndex, cwd)
+		if (previous !== undefined) return buildAsideConversation(messages, visibleMessages, previous, cwd)
 		throw new Error("Aside message has no SDK transcript position")
+	}
 	const copied = structuredClone(messages.slice(0, sourceIndex + 1))
 	// An assistant message can contain several rendered blocks. Cut after the selected block.
 	if (toolCallId) {

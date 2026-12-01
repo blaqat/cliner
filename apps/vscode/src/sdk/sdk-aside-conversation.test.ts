@@ -70,3 +70,19 @@ it("copies a streaming answer even before the SDK commits it", () => {
 	]
 	expect(buildAsideConversation(raw, visible, 2)).toEqual([raw[0], { role: "assistant", content: "Partial answer" }])
 })
+
+it("forks a busy thread from its last saved message when the latest rows have no place yet", () => {
+	const raw: SdkInitialMessages = [{ role: "user", content: "Question" }]
+	const request = { ts: 2, type: "say" as const, say: "api_req_started" as const, text: '{"request":"Question"}' }
+	// The request has started and nothing has streamed yet.
+	expect(
+		buildAsideConversation(raw, [{ ts: 1, type: "say" as const, say: "task" as const, text: "Question" }, request], 2),
+	).toEqual([raw[0]])
+	// A reply is streaming after the request row: the copy keeps what streamed so far.
+	const streaming = [
+		{ ts: 1, type: "say" as const, say: "task" as const, text: "Question" },
+		request,
+		{ ts: 3, type: "say" as const, say: "text" as const, text: "Partial", partial: true },
+	]
+	expect(buildAsideConversation(raw, streaming, 3)).toEqual([raw[0], { role: "assistant", content: "Partial" }])
+})
