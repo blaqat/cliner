@@ -10,6 +10,7 @@ import { RunDot } from "./AutomationRunParts"
 import { RUN_STATUS_WORDS, runForAutomationThread, runStatusLine } from "./automationRunView"
 import { errorText, pauseRun } from "./automationThreadActions"
 import { openAutomationBuilder } from "./builderNavigation"
+import { ResumeFromStep, useResumeChoices } from "./ResumeFromStep"
 import { ProblemList, stopRun, useRunActions } from "./runActions"
 import { runTimeAndCost } from "./runFacts"
 
@@ -42,6 +43,8 @@ export function AutomationThreadHeader({ item, onShowInputsAndOutputs, now = Dat
 	const run = runForAutomationThread(runs, item)
 	const actions = useRunActions(run ?? EMPTY_RUN)
 	const [error, setError] = useState("")
+	const [choosing, setChoosing] = useState(false)
+	const choices = useResumeChoices(run ?? EMPTY_RUN)
 	const path = automations.find((candidate) => candidate.name === (run?.automation ?? item.automation?.name))?.path
 	const act = (work: () => unknown) => {
 		setError("")
@@ -53,6 +56,8 @@ export function AutomationThreadHeader({ item, onShowInputsAndOutputs, now = Dat
 	}
 	const live = !!run && isLiveRun(run)
 	const active = !!run && isActiveRun(run)
+	// The host goes on from a step only once the run has ended (a paused one is stopped first).
+	const canChoose = !!run && !active && !actions.busy && choices.points.length > 0
 	return (
 		<div className="px-4 pb-1" data-testid="automation-thread-header">
 			<div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11px]">
@@ -118,6 +123,23 @@ export function AutomationThreadHeader({ item, onShowInputsAndOutputs, now = Dat
 						}
 					/>
 					<HeaderIconButton
+						aria-expanded={choosing && canChoose}
+						data-testid="automation-header-resume-from"
+						disabled={!canChoose}
+						icon="debug-step-back"
+						label="Resume from a step…"
+						onClick={() => setChoosing((open) => !open)}
+						tooltip={
+							!run
+								? "Its run isn't loaded"
+								: active
+									? "Resume from a step (stop it or wait for it to end first)"
+									: choices.points.length
+										? "Resume from a step: pick one; it and every step after it run again, in this thread"
+										: "Resume from a step (no step can run yet)"
+						}
+					/>
+					<HeaderIconButton
 						data-testid="automation-header-edit"
 						disabled={!path}
 						icon="edit"
@@ -134,6 +156,17 @@ export function AutomationThreadHeader({ item, onShowInputsAndOutputs, now = Dat
 					/>
 				</span>
 			</div>
+			{run && choosing && canChoose && (
+				<div className="text-[11px]">
+					<ResumeFromStep
+						actions={actions}
+						onClose={() => setChoosing(false)}
+						points={choices.points}
+						run={run}
+						stepLabel={choices.stepLabel}
+					/>
+				</div>
+			)}
 			{error && (
 				<div className="mt-0.5 text-[11px] text-error" role="alert">
 					{error}

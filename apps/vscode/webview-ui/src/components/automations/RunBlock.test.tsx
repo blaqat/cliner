@@ -14,6 +14,7 @@ const mocks = vi.hoisted(() => ({
 	settings: vi.fn(),
 	navigate: vi.fn(),
 	worktreeAction: vi.fn(),
+	seen: vi.fn(),
 	history: [] as unknown[],
 }))
 
@@ -30,6 +31,7 @@ vi.mock("@/services/grpc-client", () => ({
 		resumeAutomationRun: (request: unknown) => mocks.resume(request),
 		checkAutomationRun: (request: unknown) => mocks.check(request),
 		listAutomations: vi.fn(async () => ({ automations: [] })),
+		markAutomationRunSeen: (request: unknown) => mocks.seen(request),
 		subscribeToAutomationRuns: vi.fn(() => () => {}),
 	},
 	WorktreeServiceClient: {
@@ -117,6 +119,7 @@ beforeEach(() => {
 	mocks.settings.mockReset()
 	mocks.navigate.mockReset()
 	mocks.worktreeAction.mockReset().mockResolvedValue({ json: "{}" })
+	mocks.seen.mockReset().mockResolvedValue({})
 	clearRunStartsForTest()
 	clearRunFoldsForTest()
 	mocks.history = [
@@ -200,6 +203,33 @@ describe("RunBlock", () => {
 		await waitFor(() =>
 			expect(mocks.resume).toHaveBeenCalledWith(expect.objectContaining({ runId: "run-1", stepId: "", fresh: false })),
 		)
+	})
+
+	it("an old run's failure is seen once its block is on screen, so the chip's red dot goes", () => {
+		let intersect: (entries: { isIntersecting: boolean }[]) => void = () => {}
+		vi.stubGlobal(
+			"IntersectionObserver",
+			class {
+				constructor(callback: typeof intersect) {
+					intersect = callback
+				}
+				observe() {}
+				disconnect() {}
+			},
+		)
+		const run = { ...failedRun(), endedAt: 9_000 }
+		render(<RunBlock onOpenThread={vi.fn()} run={run} statuses={{}} />)
+		intersect([{ isIntersecting: false }])
+		expect(mocks.seen).not.toHaveBeenCalled()
+		intersect([{ isIntersecting: true }])
+		expect(mocks.seen).toHaveBeenCalledWith(expect.objectContaining({ value: "run-1" }))
+		vi.unstubAllGlobals()
+
+		// Already seen, or a run with an automation thread (seen by opening the thread): nothing to mark.
+		mocks.seen.mockClear()
+		render(<RunBlock onOpenThread={vi.fn()} run={{ ...run, id: "run-2", seenAt: 10_000 }} statuses={{}} />)
+		render(<RunBlock onOpenThread={vi.fn()} run={{ ...run, id: "run-3", threadId: "auto" }} statuses={{}} />)
+		expect(mocks.seen).not.toHaveBeenCalled()
 	})
 
 	it("goes back to an earlier step, or runs again fresh", async () => {

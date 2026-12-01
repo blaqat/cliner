@@ -308,18 +308,28 @@ export function OutputChip({
 	run: AutomationRun
 	onOpenThread: (threadId: string, jump?: AutomationJump) => void
 }) {
-	const [copied, setCopied] = useState<"yes" | "no">()
+	const [copied, setCopied] = useState<"yes" | "empty" | "failed">()
 	const copy = async () => {
-		const text = await readFinalOutput(run.id, run.output ?? "")
+		let result: "yes" | "empty" | "failed"
 		try {
-			if (!text) throw new Error("empty")
-			await navigator.clipboard.writeText(text)
-			setCopied("yes")
+			// The full text, never the trimmed wire copy: a failed read copies nothing and says so.
+			const text = await readFinalOutput(run.id, run.output)
+			if (text) await navigator.clipboard.writeText(text)
+			result = text ? "yes" : "empty"
 		} catch {
-			setCopied("no")
+			result = "failed"
 		}
-		setTimeout(() => setCopied(undefined), 1500)
+		setCopied(result)
+		setTimeout(() => setCopied(undefined), result === "failed" ? 4000 : 1500)
 	}
+	const copyLabel =
+		copied === "yes"
+			? "Copied"
+			: copied === "empty"
+				? "Nothing to copy"
+				: copied === "failed"
+					? "Couldn't read the full output; nothing was copied. Click to try again"
+					: "Copy the final output"
 	return (
 		// biome-ignore lint/a11y/noStaticElementInteractions: keeps clicks on the chip from opening the row too
 		<span
@@ -337,12 +347,18 @@ export function OutputChip({
 				Output
 			</button>
 			<button
-				aria-label={copied === "yes" ? "Copied" : copied === "no" ? "Nothing to copy" : "Copy the final output"}
+				aria-label={copyLabel}
 				className="flex w-5 cursor-pointer items-center justify-center border-0 border-l border-editor-group-border bg-transparent text-description hover:bg-list-hover hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-(--vscode-focusBorder)"
 				onClick={() => void copy()}
-				title={copied === "yes" ? "Copied" : copied === "no" ? "Nothing to copy" : "Copy the final output"}
+				title={copyLabel}
 				type="button">
-				<span aria-hidden className={cn("codicon text-[11px]!", copied === "yes" ? "codicon-check" : "codicon-copy")} />
+				<span
+					aria-hidden
+					className={cn(
+						"codicon text-[11px]!",
+						copied === "yes" ? "codicon-check" : copied === "failed" ? "codicon-warning text-error" : "codicon-copy",
+					)}
+				/>
 			</button>
 		</span>
 	)

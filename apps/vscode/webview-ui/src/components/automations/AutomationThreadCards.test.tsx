@@ -4,6 +4,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
 import { AutomationsChip } from "./AutomationsChip"
 import { AutomationInputsRow, AutomationOutputCard, AutomationReplyToNote, AutomationStepCard } from "./AutomationThreadCards"
+import { AutomationThreadHeader } from "./AutomationThreadHeader"
 import { askingRun, automationItem, doneRun, eachRun, failedRun, runningRun, threadQuestionRun } from "./automationRunFixtures"
 import { clearRunStartsForTest } from "./runActions"
 
@@ -205,6 +206,43 @@ describe("automation_output", () => {
 		expect(within(card).getByText("Open note")).toBeInTheDocument()
 	})
 
+	it("a failed read of a trimmed output saves nothing and offers Try again; the preview says it's one", async () => {
+		const run = doneRun()
+		run.output = "## Summary\n\nThe start of a long output…"
+		setAutomationRunsForTest([run])
+		mocks.readOutput.mockRejectedValueOnce(new Error("That output is no longer available."))
+		mocks.createNote.mockResolvedValue({ path: "/notes/g1/ticket-to-pr-output.md" })
+		mocks.notebookAction.mockResolvedValue({ json: "{}" })
+		render(<AutomationOutputCard latest message={row("automation_output", '{"runId":"run-g"}')} />)
+		const card = screen.getByTestId("automation-output-card")
+		expect(within(card).getByTestId("automation-output-preview")).toHaveTextContent("A preview")
+		fireEvent.click(within(card).getByText("Save to notebook"))
+		const failed = await within(card).findByTestId("automation-output-read-failed")
+		expect(failed).toHaveTextContent("nothing was copied or saved: That output is no longer available.")
+		expect(mocks.createNote).not.toHaveBeenCalled()
+		expect(mocks.notebookAction).not.toHaveBeenCalled()
+
+		mocks.readOutput.mockResolvedValueOnce({ value: "The whole long output" })
+		fireEvent.click(within(failed).getByRole("button", { name: "Try again" }))
+		await waitFor(() =>
+			expect(mocks.notebookAction).toHaveBeenCalledWith(expect.objectContaining({ content: "The whole long output" })),
+		)
+		expect(within(card).queryByTestId("automation-output-read-failed")).not.toBeInTheDocument()
+		expect(within(card).queryByTestId("automation-output-preview")).not.toBeInTheDocument()
+	})
+
+	it("a failed read of an untrimmed output copies the output it already has", async () => {
+		const writeText = vi.fn(async () => {})
+		vi.stubGlobal("navigator", { ...navigator, clipboard: { writeText } })
+		setAutomationRunsForTest([doneRun()])
+		mocks.readOutput.mockRejectedValueOnce(new Error("That output is no longer available."))
+		render(<AutomationOutputCard latest message={row("automation_output", '{"runId":"run-g"}')} />)
+		fireEvent.click(within(screen.getByTestId("automation-output-card")).getAllByText("Copy")[0])
+		await waitFor(() => expect(writeText).toHaveBeenCalledWith("## Summary\n\nOpened PR #42 with the retry fix."))
+		expect(screen.queryByTestId("automation-output-read-failed")).not.toBeInTheDocument()
+		vi.unstubAllGlobals()
+	})
+
 	it("an earlier ending is one line", () => {
 		setAutomationRunsForTest([doneRun()])
 		render(
@@ -222,6 +260,35 @@ describe("automation_output", () => {
 		const card = screen.getByTestId("automation-output-card")
 		expect(card).toHaveTextContent("Ended · Failed")
 		expect(within(card).getByTestId("automation-run-retry")).toBeInTheDocument()
+	})
+})
+
+describe("the automation thread's header", () => {
+	it("goes on from a chosen step, in this thread, once the run has ended", async () => {
+		const failed = failedRun()
+		setAutomationRunsForTest([failed])
+		render(<AutomationThreadHeader item={automationItem(failed)} onShowInputsAndOutputs={vi.fn()} />)
+		fireEvent.click(screen.getByTestId("automation-header-resume-from"))
+		const choose = screen.getByTestId(`run-resume-step-${failed.id}`)
+		expect(
+			within(choose)
+				.getAllByRole("option")
+				.map((option) => option.textContent),
+		).toEqual(["1 · Research", "2 · Plan", "3 · Build"])
+		fireEvent.change(choose, { target: { value: "research" } })
+		fireEvent.click(screen.getByRole("button", { name: "Go on from here" }))
+		await waitFor(() =>
+			expect(mocks.resume).toHaveBeenCalledWith(expect.objectContaining({ runId: failed.id, stepId: "research" })),
+		)
+		expect(screen.queryByTestId(`run-resume-chooser-${failed.id}`)).not.toBeInTheDocument()
+	})
+
+	it("says why it can't while the run is going", () => {
+		const running = runningRun()
+		setAutomationRunsForTest([running])
+		render(<AutomationThreadHeader item={automationItem(running)} onShowInputsAndOutputs={vi.fn()} />)
+		expect(screen.getByTestId("automation-header-resume-from")).toBeDisabled()
+		expect(screen.getByTestId("automation-header-resume-from")).toHaveAccessibleName("Resume from a step…")
 	})
 })
 

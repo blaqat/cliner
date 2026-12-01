@@ -9,13 +9,13 @@ import { AutomationBuilder } from "@/components/automations/AutomationBuilder"
 import { AutomationThreadHeader } from "@/components/automations/AutomationThreadHeader"
 import { runForAutomationThread } from "@/components/automations/automationRunView"
 import {
-	markRunSeen,
 	peekAutomationJump,
 	requestAutomationJump,
 	subscribeAutomationJumps,
 	takeAutomationJump,
 } from "@/components/automations/automationThreadActions"
 import { closeAutomationBuilder, useAutomationBuilderTarget } from "@/components/automations/builderNavigation"
+import { useMarkAutomationThreadSeen } from "@/components/automations/useRunSeen"
 import { openTask } from "@/components/inbox/sessionActions"
 import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
 import { NewChatHero, NewChatListToggle } from "@/components/oneView/NewChatHero"
@@ -451,11 +451,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	// list row's Output chip, Answer… and the header's Inputs & outputs land on the right row or the composer.
 	const automationRuns = useAutomationRuns()
 	const automationRun = runForAutomationThread(automationRuns, currentTaskItem)
-	const seenKey = automationRun ? `${automationRun.id}:${automationRun.status}:${automationRun.endedAt ?? ""}` : ""
-	// biome-ignore lint/correctness/useExhaustiveDependencies: once per opening, and again when it ends while open
-	useEffect(() => {
-		if (automationRun && currentTaskItem?.automation && !taskGroupView) markRunSeen(automationRun.id)
-	}, [seenKey, currentTaskItem?.id, taskGroupView])
+	useMarkAutomationThreadSeen(automationRun, !!currentTaskItem?.automation, !isHidden && !taskGroupView)
 	const pendingJump = useSyncExternalStore(subscribeAutomationJumps, () => peekAutomationJump(currentTaskItem?.id))
 	useEffect(() => {
 		const threadId = currentTaskItem?.id

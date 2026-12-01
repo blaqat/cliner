@@ -34,17 +34,25 @@ export function markRunSeen(runId: string): void {
 	)
 }
 
-/** The run's full final output; the trimmed wire copy when the host can't read it. */
-export async function readFinalOutput(runId: string, fallback = ""): Promise<string> {
+/**
+ * The run's full final output. When the host can't read it, the wire copy stands in only if it wasn't
+ * trimmed (the host ends a trimmed copy with "…"); otherwise this throws, so a cut-off text is never
+ * copied or saved as the whole output.
+ */
+export async function readFinalOutput(runId: string, wireCopy?: string): Promise<string> {
 	try {
 		const { value } = await AutomationServiceClient.readAutomationOutput(
 			ReadAutomationOutputRequest.create({ runId, stepId: FINAL_OUTPUT_STEP, name: "" }),
 		)
-		return value || fallback
-	} catch {
-		return fallback
+		return value
+	} catch (error) {
+		if (wireCopy && !isTrimmedOutput(wireCopy)) return wireCopy
+		throw error
 	}
 }
+
+/** Whether a wire copy of an output is the host's trimmed preview rather than the whole text. */
+export const isTrimmedOutput = (text: string) => text.endsWith("…")
 
 // ---------------------------------------------------------------------------
 // Where to land when an automation thread opens (the row's Output chip, Answer…, Inputs & outputs)

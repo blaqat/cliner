@@ -5,8 +5,6 @@ import {
 	type AutomationRunStepStatus,
 	type AutomationRunThread,
 	isLiveRun,
-	resumePoints,
-	stepsForRun,
 } from "@shared/automations"
 import { AnswerAutomationCheckpointRequest } from "@shared/proto/cline/automation"
 import { LoaderCircleIcon } from "lucide-react"
@@ -16,13 +14,14 @@ import { type ThreadStatuses, threadStatusFor } from "@/components/inbox/threadS
 import { Button } from "@/components/ui/button"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useAutomationRuns } from "@/hooks/useAutomationRuns"
-import { useAutomations } from "@/hooks/useAutomations"
 import { cn } from "@/lib/utils"
 import { AutomationServiceClient } from "@/services/grpc-client"
 import { ReadyForReview } from "./ReadyForReview"
+import { ResumeFromStep, useResumeChoices } from "./ResumeFromStep"
 import { MissingOutputs, RunOutput } from "./RunThreadOutputs"
 import { ProblemDetails, ProblemList, stopRun, useRunActions } from "./runActions"
 import { currentStep, runNeeds, runStatusText, runTimeAndCost, STEP_STATUS_LABELS } from "./runFacts"
+import { useMarkFailureSeenWhenShown } from "./useRunSeen"
 
 export { stopRun } from "./runActions"
 
@@ -213,21 +212,9 @@ function CheckpointChoices({
 
 /** Retry, Resume from an earlier step, and Run again, under a finished run. */
 function RunActions({ run, actions }: { run: AutomationRun; actions: ReturnType<typeof useRunActions> }) {
-	const { automations } = useAutomations()
-	const definition = automations.find((item) => item.name === run.automation)?.definition
 	const [choosing, setChoosing] = useState(false)
-	const { points: resumeIds, retryId } = resumePoints(run, definition)
-	const steps = definition ? stepsForRun(definition.steps, run) : run.steps
-	const retryNumber = steps.findIndex((step) => step.id === retryId) + 1
 	// Earlier steps the run can go back to (the retry step has its own button).
-	const points = resumeIds.filter((id) => id !== retryId)
-	const [from, setFrom] = useState("")
-	const fromId = points.includes(from) ? from : (points.at(-1) ?? "")
-	const stepLabel = (id: string) => {
-		const index = steps.findIndex((step) => step.id === id)
-		const title = run.steps.find((step) => step.id === id)?.title ?? steps[index]?.title ?? id
-		return `${index >= 0 ? index + 1 : "?"} · ${title}`
-	}
+	const { points, retryId, retryNumber, stepLabel } = useResumeChoices(run, { skipRetry: true })
 	return (
 		<div className="mt-1.5" data-testid={`run-actions-${run.id}`}>
 			<div className="flex flex-wrap items-center gap-x-2.5 gap-y-1">
@@ -266,34 +253,13 @@ function RunActions({ run, actions }: { run: AutomationRun; actions: ReturnType<
 				)}
 			</div>
 			{choosing && (
-				<div className="mt-1 flex min-w-0 flex-wrap items-center gap-1.5">
-					<select
-						aria-label="Step to go on from"
-						className="min-w-0 max-w-full flex-1 rounded-xs border border-(--vscode-dropdown-border) bg-(--vscode-dropdown-background) px-1 py-0.5 text-xs text-(--vscode-dropdown-foreground)"
-						data-testid={`run-resume-step-${run.id}`}
-						onChange={(event) => setFrom(event.target.value)}
-						value={fromId}>
-						{points.map((id) => (
-							<option key={id} value={id}>
-								{stepLabel(id)}
-							</option>
-						))}
-					</select>
-					<Button
-						disabled={actions.busy || !fromId}
-						onClick={() => {
-							setChoosing(false)
-							void actions.resumeFrom(fromId)
-						}}
-						size="xs"
-						variant="secondary">
-						Go on from here
-					</Button>
-					<LinkButton onClick={() => setChoosing(false)}>Cancel</LinkButton>
-					<div className="w-full text-[11px] text-description">
-						That step and every step after it run again; earlier ones keep their threads and replies.
-					</div>
-				</div>
+				<ResumeFromStep
+					actions={actions}
+					onClose={() => setChoosing(false)}
+					points={points}
+					run={run}
+					stepLabel={stepLabel}
+				/>
 			)}
 			{!!actions.problems?.length && (
 				<div className="mt-1">
@@ -642,6 +608,8 @@ export function RunBlock({
 	const { taskHistory } = useExtensionState()
 	const allRuns = useAutomationRuns()
 	const actions = useRunActions(run)
+	const block = useRef<HTMLDivElement>(null)
+	useMarkFailureSeenWhenShown(block, run)
 	const timeAndCost = runTimeAndCost(run, taskHistory, now, allRuns)
 	const live = isLiveRun(run)
 	const [, refold] = useReducer((count: number) => count + 1, 0)
@@ -673,7 +641,8 @@ export function RunBlock({
 						? "border-error/40"
 						: "border-editor-group-border",
 			)}
-			data-testid={`run-block-${run.id}`}>
+			data-testid={`run-block-${run.id}`}
+			ref={block}>
 			<div className="flex min-w-0 items-center gap-1.5">
 				<button
 					aria-controls={`run-steps-${run.id}`}

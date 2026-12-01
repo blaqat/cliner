@@ -27,7 +27,7 @@ import {
 	STEP_KIND_ICONS,
 	STEP_STATUS_WORDS,
 } from "./automationRunView"
-import { errorText, readFinalOutput } from "./automationThreadActions"
+import { errorText, isTrimmedOutput, readFinalOutput } from "./automationThreadActions"
 import { ReadyForReview } from "./ReadyForReview"
 import { MissingOutputs, RunOutput } from "./RunThreadOutputs"
 import { ProblemDetails, useRunActions } from "./runActions"
@@ -524,16 +524,27 @@ function OutputCardBody({ run, runs }: { run: AutomationRun; runs: readonly Auto
 	const [feedback, setFeedback] = useState("")
 	const [savedSlug, setSavedSlug] = useState<string>()
 	const [busy, setBusy] = useState(false)
+	// A failed read of the full text, and the action to try again; nothing was copied or saved.
+	const [readFailed, setReadFailed] = useState<{ message: string; retry: () => void }>()
 	const output = full ?? run.output ?? ""
-	const loadFull = async () =>
-		full !== undefined
-			? full
-			: readFinalOutput(run.id, run.output ?? "").then((text) => {
-					setFull(text)
-					return text
-				})
+	/** The full text, cached once read; undefined (with a Try again) when the host couldn't read it. */
+	const loadFull = async (retry: () => void): Promise<string | undefined> => {
+		if (full !== undefined) return full
+		setReadFailed(undefined)
+		try {
+			const text = await readFinalOutput(run.id, run.output)
+			setFull(text)
+			return text
+		} catch (error) {
+			setReadFailed({ message: errorText(error), retry })
+			return undefined
+		}
+	}
+	const openFull = () => void loadFull(openFull)
 	const copy = async () => {
-		const text = await loadFull()
+		setFeedback("")
+		const text = await loadFull(() => void copy())
+		if (text === undefined) return
 		try {
 			await navigator.clipboard.writeText(text)
 			setFeedback("Copied")
@@ -545,7 +556,8 @@ function OutputCardBody({ run, runs }: { run: AutomationRun; runs: readonly Auto
 		setBusy(true)
 		setFeedback("")
 		try {
-			const text = await loadFull()
+			const text = await loadFull(() => void saveToNotebook())
+			if (text === undefined) return
 			const { path } = await TaskGroupServiceClient.createNote(
 				CreateNoteRequest.create({
 					taskGroupId: run.taskGroupId,
@@ -588,6 +600,11 @@ function OutputCardBody({ run, runs }: { run: AutomationRun; runs: readonly Auto
 			{output ? (
 				<div className="mt-1.5">
 					<Expandable markdown text={output} />
+					{full === undefined && isTrimmedOutput(output) && (
+						<div className="mt-0.5 text-[11px] text-description" data-testid="automation-output-preview">
+							A preview: the output is longer. Copy and Save to notebook use all of it.
+						</div>
+					)}
 				</div>
 			) : (
 				!ended && (
@@ -601,7 +618,7 @@ function OutputCardBody({ run, runs }: { run: AutomationRun; runs: readonly Auto
 					<LinkButton onClick={() => void copy()}>Copy</LinkButton>
 					<LinkButton
 						aria-expanded={full !== undefined}
-						onClick={() => (full === undefined ? void loadFull() : setFull(undefined))}
+						onClick={() => (full === undefined ? openFull() : setFull(undefined))}
 						title="The whole output, here">
 						{full === undefined ? "Open full text" : "Show the short copy"}
 					</LinkButton>
@@ -618,6 +635,12 @@ function OutputCardBody({ run, runs }: { run: AutomationRun; runs: readonly Auto
 							{feedback}
 						</span>
 					)}
+				</div>
+			)}
+			{readFailed && (
+				<div className="mt-1 text-[11px] text-error" data-testid="automation-output-read-failed" role="alert">
+					Couldn’t read the full output, so nothing was copied or saved: {readFailed.message}{" "}
+					<LinkButton onClick={readFailed.retry}>Try again</LinkButton>
 				</div>
 			)}
 			{stepsWithOutputs.length > 0 && (
