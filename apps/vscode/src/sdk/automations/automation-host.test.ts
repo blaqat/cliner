@@ -176,13 +176,14 @@ describe("AutomationsHost across windows", () => {
 	})
 
 	it("unmarks a paused run once its window crashed, on a refresh with no run file changing", async () => {
-		const a = makeWindow({ leaseStaleMs: 50, leaseConfirmMs: 0 })
+		// Leases stay fresh for the whole test unless aged on purpose, however slow the machine is.
+		const a = makeWindow({ leaseStaleMs: 2_000, leaseConfirmMs: 0 })
 		const saved = await a.store.save(ticketToPr(), "workspace")
 		const run = await a.start("ticket-to-pr", { ticket: "A-10" }, { fingerprint: saved.fingerprint })
 		await settle(a)
 		await a.runner.pause(run.id)
 		await settle(a)
-		const b = makeWindow({ leaseStaleMs: 50, leaseConfirmMs: 0 })
+		const b = makeWindow({ leaseStaleMs: 2_000, leaseConfirmMs: 0 })
 		await b.runner.load()
 		await new Promise((resolve) => setTimeout(resolve, 0))
 		await b.ownershipChecked()
