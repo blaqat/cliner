@@ -3,7 +3,7 @@ import { AutomationInfo, AutomationList } from "@shared/proto/cline/automation"
 import { fireEvent, act as reactAct, render, screen, waitFor, within } from "@testing-library/react"
 import { useState } from "react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { askingRun, automationItem, doneRun, runningRun } from "@/components/automations/automationRunFixtures"
+import { askingRun, automationItem, doneRun, runningRun, stoppedRun } from "@/components/automations/automationRunFixtures"
 import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
 import { resetAutomationsForTest } from "@/hooks/useAutomations"
 import { TopBarPanelOverlay } from "../topbar/TopBarPanelOverlay"
@@ -432,6 +432,18 @@ describe("ChatTextArea automations", () => {
 			)
 			expect(screen.getByTestId("automation-composer-run-again")).toBeInTheDocument()
 			expect(screen.getByTestId("send-button")).toBeDisabled()
+			setAutomationRunsForTest([])
+		})
+
+		it("offers Resume, not Run again, once the run stopped (another window that closed, or Stop)", async () => {
+			const run = stoppedRun()
+			setAutomationRunsForTest([run])
+			mocks.state = { currentTaskItem: automationItem(run) }
+			await renderComposer()
+			expect(screen.getByTestId("automation-composer-ended")).toHaveTextContent(
+				"This automation stopped. Resume it to go on from where it stopped.",
+			)
+			expect(screen.getByTestId("automation-composer-run-again")).toHaveTextContent("Resume")
 			setAutomationRunsForTest([])
 		})
 	})

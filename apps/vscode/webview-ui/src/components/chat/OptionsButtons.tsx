@@ -11,6 +11,7 @@ const OptionButton = styled.button<{ $isSelected?: boolean; $isNotSelectable?: b
 	border: 1px solid var(--vscode-editorGroup-border);
 	border-radius: 2px;
 	cursor: ${(props) => (props.$isNotSelectable ? "default" : "pointer")};
+	opacity: ${(props) => (props.$isNotSelectable && !props.$isSelected ? 0.6 : 1)};
 	text-align: left;
 	font-size: 12px;
 

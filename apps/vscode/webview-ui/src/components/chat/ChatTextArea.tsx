@@ -2178,9 +2178,19 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 								className="cursor-pointer border-0 bg-transparent p-0 text-link hover:text-link-hover hover:underline disabled:opacity-50"
 								data-testid="automation-composer-run-again"
 								disabled={automationThreadActions.busy}
-								onClick={() => void automationThreadActions.runAgain()}
+								onClick={() =>
+									void (automationThreadRun.status === "done"
+										? automationThreadActions.runAgain()
+										: automationThreadActions.retry())
+								}
 								type="button">
-								{automationThreadActions.busy ? "Starting…" : "Run again"}
+								{automationThreadActions.busy
+									? "Starting…"
+									: automationThreadRun.status === "stopped"
+										? "Resume"
+										: automationThreadRun.status === "failed"
+											? "Retry"
+											: "Run again"}
 							</button>
 						)}
 					</div>

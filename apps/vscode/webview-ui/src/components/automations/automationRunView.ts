@@ -385,7 +385,12 @@ export function automationComposerState(run: AutomationRun | undefined, name: st
 	if (!isActiveRun(run))
 		return {
 			kind: "ended",
-			reason: `This automation has ended. Run it again from ⋯ or start /${name} in a thread.`,
+			reason:
+				run.status === "stopped"
+					? "This automation stopped. Resume it to go on from where it stopped."
+					: run.status === "failed"
+						? "This automation failed. Retry it to go on from the failed step."
+						: `This automation has ended. Run it again from ⋯ or start /${name} in a thread.`,
 		}
 	if (run.elsewhere) return { kind: "elsewhere", reason: RUN_ELSEWHERE_REASON }
 	// Paused, Send adds context, and does so the same way after a restart; the question waits for Resume.
