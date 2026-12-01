@@ -1177,6 +1177,47 @@ describe("cloud tasks stay in the cloud", () => {
 })
 
 describe("interject ordering", () => {
+	it("refuses when focus moved off the thread the draft came from, so the draft goes back", async () => {
+		const cancelTask = vi.fn()
+		const controller = {
+			task: { taskId: "other" },
+			sessions: { assertTaskAvailable: vi.fn(), getActiveSession: () => undefined },
+			taskControl: { cancelTask },
+		}
+		await expect(
+			SdkController.prototype.interjectPrompt.call(controller as never, "Now", [], [], undefined, "parent"),
+		).rejects.toThrow("switched threads")
+		expect(cancelTask).not.toHaveBeenCalled()
+	})
+
+	it("never starts a model turn in an automation thread", async () => {
+		const cancelTask = vi.fn()
+		const controller = {
+			task: { taskId: "auto-root" },
+			automations: {},
+			focusedAutomation: async () => ({ runId: "run-1", name: "ship" }),
+			sessions: { assertTaskAvailable: vi.fn(), getActiveSession: () => undefined },
+			taskControl: { cancelTask },
+		}
+		await expect(
+			SdkController.prototype.interjectPrompt.call(controller as never, "Now", [], [], undefined, "auto-root"),
+		).rejects.toThrow("never talks to a model")
+		expect(cancelTask).not.toHaveBeenCalled()
+	})
+
+	it("hands an automation thread's send to its run even after focus moved on", async () => {
+		const submitToRun = vi.fn(async () => {})
+		const controller = {
+			task: { taskId: "somewhere-else" },
+			automationForThread: async (id: string) => (id === "auto-root" ? { runId: "run-1", name: "ship" } : undefined),
+			automations: { runner: { submitToRun }, flushed: async () => {} },
+		}
+		expect(
+			await SdkController.prototype.submitAutomationResponse.call(controller as never, "auto-root", { text: "More" }),
+		).toBe(true)
+		expect(submitToRun).toHaveBeenCalledWith("run-1", { text: "More" }, undefined, undefined)
+	})
+
 	it("waits for abort before sending the next turn with attachments", async () => {
 		const order: string[] = []
 		let releaseAbort: () => void = () => {}

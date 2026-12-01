@@ -39,6 +39,14 @@ describe("OptionsButtons", () => {
 		expect(askResponseMock).toHaveBeenCalledTimes(1)
 	})
 
+	it("hands the pick to onPick, which sends it with the composer's draft", async () => {
+		const onPick = vi.fn(async () => undefined)
+		render(<OptionsButtons decisionId="round-1" inputValue="only staging" isActive onPick={onPick} options={["Ship"]} />)
+		fireEvent.click(screen.getByRole("button", { name: "Ship" }))
+		await waitFor(() => expect(onPick).toHaveBeenCalledWith("Ship", "round-1"))
+		expect(askResponseMock).not.toHaveBeenCalled()
+	})
+
 	it("re-enables options after askResponse rejects", async () => {
 		const consoleError = vi.spyOn(console, "error").mockImplementation(() => undefined)
 		askResponseMock.mockRejectedValue(new Error("failed"))

@@ -119,6 +119,8 @@ message InterjectPromptRequest {
   repeated string images = 3;
   repeated string files = 4;
   ComposerProvenance provenance = 5;
+  // The thread the draft was sent from; the host refuses when another thread is focused by then.
+  optional string task_id = 2001;
 }
 
 message StopSubagentRequest {

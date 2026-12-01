@@ -1,3 +1,6 @@
+import { promises as fs } from "node:fs"
+import os from "node:os"
+import path from "node:path"
 import type { SessionHistoryRecord } from "@cline/core"
 import type { HistoryItem } from "@shared/HistoryItem"
 import getFolderSize from "get-folder-size"
@@ -135,6 +138,150 @@ describe("SdkTaskHistory", () => {
 		})
 	})
 
+	it("never loses an automation row to another window writing back an older copy with its rename", async () => {
+		let metadata: Record<string, unknown> = { automation: { runId: "run", name: "recipe" } }
+		const read = () => makeSessionRecord("root", { metadata: structuredClone(metadata) })
+		const windowOn = (writeDelayMs: number, lockDir: string) => {
+			const host = {
+				get: vi.fn(async () => read()),
+				listHistory: vi.fn(async () => [read()]),
+				update: vi.fn(async (_id: string, updates: { metadata?: Record<string, unknown> | null }) => {
+					await new Promise((resolve) => setTimeout(resolve, writeDelayMs))
+					metadata = updates.metadata ?? metadata
+					return { updated: true }
+				}),
+			} as unknown as VscodeSessionHost
+			return new SdkTaskHistory({
+				mcpHub: {} as McpHub,
+				sessions: {
+					removeSession: vi.fn(),
+					getActiveSession: () => ({ sdkHost: host }),
+				} as unknown as SdkSessionLifecycle,
+				metadataLockDir: lockDir,
+			})
+		}
+		const lockDir = await fs.mkdtemp(path.join(os.tmpdir(), "cline-history-locks-"))
+		try {
+			// Window A appends the user's answer (a slow write); window B renames the thread meanwhile.
+			const a = windowOn(40, lockDir)
+			const b = windowOn(0, lockDir)
+			const appending = a.appendAutomationMessage("root", {
+				ts: 1,
+				type: "say",
+				say: "user_feedback",
+				text: "only staging",
+			})
+			await new Promise((resolve) => setTimeout(resolve, 10))
+			await Promise.all([appending, b.renameTask("root", "Renamed")])
+			expect(metadata.threadTitle).toBe("Renamed")
+			expect(metadata.automationMessages).toEqual([expect.objectContaining({ text: "only staging" })])
+		} finally {
+			await fs.rm(lockDir, { recursive: true, force: true })
+		}
+	})
+
+	it("keeps a favorite step thread and its subagents when deleting all but favorites, moving it out of its automation", async () => {
+		const stopAutomationForDeletion = vi.fn(async () => () => {})
+		const { history, deleteSession, getSession } = makeHistory(
+			[
+				makeSessionRecord("root", { metadata: { automation: { runId: "run", name: "recipe" } } }),
+				makeSessionRecord("step", {
+					metadata: {
+						parentTaskId: "root",
+						automationStep: { runId: "run", stepId: "s", specId: "s" },
+						isFavorited: true,
+					},
+				}),
+				makeSessionRecord("agent", { isSubagent: true, parentSessionId: "step" }),
+				makeSessionRecord("plain-step", {
+					metadata: { parentTaskId: "root", automationStep: { runId: "run", stepId: "t", specId: "t" } },
+				}),
+				// Moved out from under the automation before: it carries the run's id but isn't its anymore.
+				makeSessionRecord("detached", {
+					metadata: { automationStep: { runId: "run", stepId: "u", specId: "u" }, isFavorited: true },
+				}),
+			],
+			undefined,
+			undefined,
+			undefined,
+			{ stopAutomationForDeletion },
+		)
+		await history.deleteAllTaskHistory({ preserveFavorites: true })
+		expect(deleteSession.mock.calls.flat().sort()).toEqual(["plain-step", "root"])
+		const kept = sessionHistoryRecordToHistoryItem((await getSession("step"))!)
+		expect(kept.parentTaskId).toBeUndefined()
+		expect(kept.automationStep).toBeUndefined()
+	})
+
+	it("leaves a step thread that was moved out of its automation when the automation is deleted", async () => {
+		const { history, deleteSession } = makeHistory(
+			[
+				makeSessionRecord("root", { metadata: { automation: { runId: "run", name: "recipe" } } }),
+				makeSessionRecord("moved", { metadata: { automationStep: { runId: "run", stepId: "s", specId: "s" } } }),
+			],
+			undefined,
+			undefined,
+			undefined,
+			{ stopAutomationForDeletion: vi.fn(async () => () => {}) },
+		)
+		await history.deleteTasksFromState(["root"])
+		expect(deleteSession.mock.calls.flat()).toEqual(["root"])
+	})
+
+	it("deletes leaves first and keeps what a thread that couldn't be deleted belongs to", async () => {
+		const automationDeleted = vi.fn()
+		const { history, deleteSession } = makeHistory(
+			[
+				makeSessionRecord("root", { metadata: { automation: { runId: "run", name: "recipe" } } }),
+				makeSessionRecord("step", {
+					metadata: { parentTaskId: "root", automationStep: { runId: "run", stepId: "s", specId: "s" } },
+				}),
+				makeSessionRecord("agent", { isSubagent: true, parentSessionId: "step" }),
+			],
+			undefined,
+			undefined,
+			undefined,
+			{ stopAutomationForDeletion: vi.fn(async () => () => {}), automationDeleted },
+		)
+		const realDelete = deleteSession.getMockImplementation()!
+		deleteSession.mockImplementation(async (id: string) => {
+			if (id === "agent") throw new Error("locked")
+			return realDelete(id)
+		})
+		await expect(history.deleteTasksFromState(["root"])).rejects.toThrow("couldn't be deleted")
+		// Nothing above the subagent went: the run and its thread are still there to retry.
+		expect(deleteSession.mock.calls.flat()).toEqual(["agent"])
+		expect(automationDeleted).not.toHaveBeenCalled()
+	})
+
+	it("deletes an automation and its threads however far back in history they are", async () => {
+		const stopAutomationForDeletion = vi.fn(async () => () => {})
+		const automationDeleted = vi.fn()
+		const recent = Array.from({ length: 5 }, (_, index) => makeSessionRecord(`recent-${index}`))
+		const { history, deleteSession, listHistory } = makeHistory(
+			[
+				...recent,
+				makeSessionRecord("old-root", { metadata: { automation: { runId: "old-run", name: "recipe" } } }),
+				makeSessionRecord("old-step", {
+					metadata: { parentTaskId: "old-root", automationStep: { runId: "old-run", stepId: "s", specId: "s" } },
+				}),
+			],
+			undefined,
+			undefined,
+			undefined,
+			{ stopAutomationForDeletion, automationDeleted },
+		)
+		// The store returns one page unless asked for more: the old records are past the usual page.
+		const all = await listHistory()
+		listHistory.mockImplementation(async (options?: { limit?: number }) =>
+			(options?.limit ?? 0) > 10_000 ? all : all.slice(0, 3),
+		)
+		await history.deleteTasksFromState(["old-root"])
+		expect(stopAutomationForDeletion).toHaveBeenCalledWith("old-run")
+		expect(automationDeleted).toHaveBeenCalledWith("old-run")
+		expect(deleteSession.mock.calls.flat()).toEqual(["old-step", "old-root"])
+	})
+
 	it("deletes every automation attempt and its subagents while keeping For each item roots", async () => {
 		const releases = vi.fn()
 		const stopAutomationForDeletion = vi.fn(async () => releases)
@@ -160,7 +307,8 @@ describe("SdkTaskHistory", () => {
 		expect(stopAutomationForDeletion).toHaveBeenCalledExactlyOnceWith("run")
 		expect(automationDeleted).toHaveBeenCalledExactlyOnceWith("run")
 		expect(releases).toHaveBeenCalledOnce()
-		expect(deleteSession.mock.calls.flat()).toEqual(["step", "old-attempt", "agent", "root"])
+		// Leaves first: a thread goes only after what's under it.
+		expect(deleteSession.mock.calls.flat()).toEqual(["agent", "step", "old-attempt", "root"])
 		expect(remaining.map(({ id }) => id)).toEqual(["item"])
 	})
 
@@ -1687,6 +1835,7 @@ function makeHistory(
 		telemetry,
 		legacyExtensionStorageDir,
 		cloud,
+		metadataLockDir: path.join(os.tmpdir(), "cline-history-test-locks"),
 		...automation,
 	})
 

@@ -14,6 +14,19 @@ import { Controller } from ".."
  */
 export async function askResponse(controller: Controller, request: AskResponseRequest): Promise<Empty> {
 	try {
+		const provenance = normalizeProvenance(request.provenance)
+		// An automation thread's send goes to its run, bound to the thread it came from: focus may have
+		// moved on by now, and that must neither drop it nor deliver it elsewhere.
+		if (
+			request.taskId &&
+			(await controller.submitAutomationResponse?.(
+				request.taskId,
+				{ text: request.text, images: request.images, files: request.files, provenance },
+				request.decisionId || undefined,
+				request.selectedOption,
+			))
+		)
+			return Empty.create()
 		if (!controller.task || (request.taskId && controller.task.taskId !== request.taskId)) {
 			Logger.warn("askResponse: No active task to receive response")
 			return Empty.create()
@@ -36,8 +49,8 @@ export async function askResponse(controller: Controller, request: AskResponseRe
 				return Empty.create()
 		}
 
-		const provenance = normalizeProvenance(request.provenance)
 		if (
+			!request.taskId &&
 			request.selectedOption !== undefined &&
 			(await controller.submitAutomationResponse?.(
 				controller.task.taskId,

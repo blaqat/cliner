@@ -215,7 +215,18 @@ describe("deleteTaskGroupWithThreads", () => {
 			.sort()
 		// Subagents go with their thread; other tasks and unfiled threads stay.
 		expect(deleted).toEqual(["aside", "busy", "plain", "wt"])
-		expect(order.indexOf("group:g")).toBeLessThan(order.findIndex((step) => step.startsWith("delete:")))
+		// The threads go before the task, so a delete that fails partway can be tried again.
+		expect(order.indexOf("group:g")).toBeGreaterThan(order.findIndex((step) => step.startsWith("delete:")))
+	})
+
+	it("keeps the task when a thread can't be deleted, so the same delete can be tried again", async () => {
+		const { deps, order } = setup({ items: task })
+		deps.deleteThreads = vi.fn(async () => {
+			throw new Error("1 thread couldn't be deleted")
+		})
+		const result = await deleteTaskGroupWithThreads("g", false, deps)
+		expect(result).toMatchObject({ deleted: false, blocked: expect.stringContaining("The task stays.") })
+		expect(order).not.toContain("group:g")
 	})
 
 	it("stops when the worktree manager warns and keeps every thread", async () => {
@@ -311,7 +322,7 @@ describe("with a task worktree", () => {
 			expect(order.indexOf("stop:plain")).toBeLessThan(order.indexOf("remove-worktree:task:g"))
 			expect(order.indexOf("remove-worktree:task:g")).toBeLessThan(order.indexOf("remove-worktree:wt"))
 			expect(order.indexOf("remove-worktree:wt")).toBeLessThan(order.indexOf("group:g"))
-			expect(order.at(-1)).toMatch(/^delete:/)
+			expect(order.at(-1)).toBe("group:g")
 		})
 
 		it("deletes nothing while the task worktree has uncopied files, then discards them on the user's yes", async () => {
@@ -414,14 +425,14 @@ describe("with a task worktree", () => {
 			expect(order).toEqual([])
 		})
 
-		it("keeps the threads when the task itself can't be deleted afterwards", async () => {
+		it("keeps the task when it can't be deleted after its threads, so deleting it again finishes the job", async () => {
 			const { deps, order } = setup({ items: task, taskWorktree: { users }, deleteGroupError: "disk full" })
 			const result = await deleteTaskGroupWithThreads("g", false, deps)
 			expect(result.deleted).toBe(false)
 			expect(result.blocked).toBe(
-				"Couldn’t delete the task (disk full). No thread was deleted; 1 worktree was already removed.",
+				"Couldn’t delete the task (disk full). Its threads were deleted; try again to delete the task.",
 			)
-			expect(order.some((step) => step.startsWith("delete:"))).toBe(false)
+			expect(order.some((step) => step.startsWith("delete:"))).toBe(true)
 		})
 	})
 

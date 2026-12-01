@@ -1,6 +1,7 @@
-import { promises as fs } from "node:fs"
+import { randomUUID } from "node:crypto"
 import path from "node:path"
 import { type AutomationProblem, type AutomationRun, stepsForRun } from "@shared/automations"
+import { AutomationRunFiles } from "./automation-run-files"
 import {
 	AutomationRunner,
 	type AutomationRunnerDeps,
@@ -9,11 +10,14 @@ import {
 } from "./automation-runner"
 import { AutomationStore } from "./automation-store"
 
-export interface AutomationsHostDeps extends Omit<AutomationRunnerDeps, "load" | "save" | "onChange"> {
+export interface AutomationsHostDeps
+	extends Omit<AutomationRunnerDeps, "load" | "save" | "onChange" | "claim" | "ownedElsewhere"> {
 	getWorkspaceRoot: () => string | undefined
-	/** Extension storage: trust fingerprints and run history live here, never in the repo. */
+	/** Extension storage: trust fingerprints and run history live here, never in the repo. Every window shares it. */
 	getStorageDir: () => string
 	onRunsChanged: (runs: readonly AutomationRun[]) => void
+	/** How long another window's lease lasts without a beat; tests shorten it. */
+	leaseStaleMs?: number
 }
 
 /** The automation store and runner for one extension. */
@@ -23,7 +27,8 @@ export class AutomationsHost {
 
 	constructor(deps: AutomationsHostDeps) {
 		this.precheck = deps.precheck
-		const runsFile = () => path.join(deps.getStorageDir(), "automation-runs.json")
+		const files = new AutomationRunFiles(deps.getStorageDir, randomUUID(), { leaseStaleMs: deps.leaseStaleMs })
+		this.files = files
 		this.store = new AutomationStore({
 			getWorkspaceRoot: deps.getWorkspaceRoot,
 			getTrustFile: () => path.join(deps.getStorageDir(), "automation-trust.json"),
@@ -32,34 +37,60 @@ export class AutomationsHost {
 			...deps,
 			onChange: deps.onRunsChanged,
 			load: async () => {
-				const parsed = JSON.parse(await fs.readFile(runsFile(), "utf8"))
-				return Array.isArray(parsed) ? (parsed as StoredAutomationRun[]) : []
+				const runs = await files.readAll()
+				// From now on, follow what other windows write.
+				files.watch(() => void this.refresh())
+				return runs
 			},
 			save: (runs) => {
 				// One write at a time, and only the newest runs: changes come in bursts while threads stream.
+				// Every caller whose runs a write takes gets that write's result.
 				this.pendingRuns = runs
-				this.writing = this.writing.then(async () => {
-					const next = this.pendingRuns
-					this.pendingRuns = undefined
-					if (!next) return
-					const file = runsFile()
-					await fs.mkdir(path.dirname(file), { recursive: true })
-					await fs.writeFile(`${file}.tmp`, JSON.stringify(next))
-					await fs.rename(`${file}.tmp`, file)
-				})
-				this.writing = this.writing.catch(() => {})
-				return this.writing
+				if (!this.pendingWrite) {
+					const write = this.writing.then(async () => {
+						this.pendingWrite = undefined
+						const next = this.pendingRuns
+						this.pendingRuns = undefined
+						if (!next) return
+						const { merged, removed } = await files.save(next, (id) => this.runner.isLocal(id))
+						if (merged.length || removed.length) await this.runner.absorb(merged, removed)
+					})
+					this.pendingWrite = write
+					this.writing = write.catch(() => {})
+				}
+				return this.pendingWrite
 			},
+			ownedElsewhere: (runId) => files.ownedElsewhere(runId),
+			claim: (runId) => files.claim(runId),
 		})
 	}
 
+	private readonly files: AutomationRunFiles
 	private writing: Promise<void> = Promise.resolve()
+	private pendingWrite: Promise<void> | undefined
 	private pendingRuns: readonly StoredAutomationRun[] | undefined
 	private readonly precheck: AutomationRunnerDeps["precheck"]
 
 	/** Resolves once the newest runs are on disk. */
 	flushed(): Promise<void> {
 		return this.writing
+	}
+
+	/** Takes in what other windows changed. Queued with this window's writes, so neither sees half of the other. */
+	refresh(): Promise<void> {
+		const read = this.writing.then(async () => {
+			const { changed, removed } = await this.files.refresh((id) => this.runner.isLocal(id))
+			if (changed.length || removed.length) await this.runner.absorb(changed, removed)
+			else await this.runner.recover()
+		})
+		this.writing = read.catch(() => {})
+		return read
+	}
+
+	/** This window is closing: its runs are written, and other windows may take them over. */
+	async dispose(): Promise<void> {
+		await this.writing
+		await this.files.dispose()
 	}
 
 	/**

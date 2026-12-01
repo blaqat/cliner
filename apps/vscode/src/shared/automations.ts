@@ -661,6 +661,8 @@ export interface AutomationRunThread {
 export interface AutomationThreadQuestion {
 	text: string
 	options: string[]
+	/** The thread's pending question; an answer meant for an earlier one is turned away. */
+	decisionId?: string
 }
 
 /** One answer at an Ask you step: a picked choice, or text the user typed. */
@@ -703,6 +705,8 @@ export interface AutomationRunStep {
 	choice?: string
 	/** Every answer given at this Ask you step, oldest first (a `replyTo` step can take several). */
 	answers?: AutomationAnswer[]
+	/** Checkpoint: the round it's waiting on; an answer meant for an earlier round is turned away. */
+	decisionId?: string
 	error?: string
 	fix?: AutomationFix
 }

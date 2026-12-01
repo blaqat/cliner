@@ -70,6 +70,16 @@ describe("runQuestion", () => {
 		})
 	})
 
+	it("names the question it shows, so a stale button can't answer a later one", () => {
+		const asking = askingRun()
+		asking.steps[2].decisionId = "round-2"
+		expect(runQuestion(asking)).toMatchObject({ kind: "ask", decisionId: "round-2" })
+		const thread = threadQuestionRun()
+		const waiting = thread.steps.flatMap((step) => step.threads).find((entry) => entry.question)!
+		waiting.question = { ...waiting.question!, decisionId: "q-7" }
+		expect(runQuestion(thread)).toMatchObject({ kind: "thread", decisionId: "q-7" })
+	})
+
 	it("asks nothing of a run that isn't live", () => {
 		expect(runQuestion(failedRun())).toBeUndefined()
 		expect(runQuestion(pausedRun())).toBeUndefined()
@@ -81,6 +91,18 @@ describe("runStatusLine", () => {
 		expect(runStatusLine(runningRun())).toBe("Step 3 of 4: Build")
 		expect(runStatusLine(pausedRun())).toBe("Paused after Plan")
 		expect(runStatusLine(failedRun())).toBe("Failed at Build: The model limit was reached.")
+	})
+
+	it("says why a run stopped when the host gave a reason, like its cost limit", () => {
+		const stopped = {
+			...runningRun(),
+			status: "stopped" as const,
+			error: "Stopped at its $1.00 cost limit ($1.10 spent). Resume to allow another $1.00.",
+		}
+		expect(runStatusLine(stopped)).toBe(
+			"Stopped at Build: Stopped at its $1.00 cost limit ($1.10 spent). Resume to allow another $1.00.",
+		)
+		expect(runStatusLine({ ...stopped, error: undefined })).toBe("Stopped at Build")
 	})
 })
 
@@ -123,7 +145,15 @@ describe("the automation thread's composer", () => {
 		expect(automationComposerState(runningRun(), "ticket-to-pr")).toMatchObject({
 			placeholder: "Add context for the next steps",
 		})
-		expect(automationComposerState(pausedRun(), "ticket-to-pr").kind).toBe("context")
+		expect(automationComposerState(pausedRun(), "ticket-to-pr")).toEqual({
+			kind: "context",
+			placeholder: "Paused: add context for the next steps",
+		})
+		// Paused at an Ask you, Send still adds context (before and after a reload); Resume, then answer.
+		expect(automationComposerState({ ...askingRun(), status: "paused" }, "ticket-to-pr")).toEqual({
+			kind: "context",
+			placeholder: "Paused: add context for the next steps, or resume to answer",
+		})
 		expect(automationComposerState(doneRun(), "ticket-to-pr")).toEqual({
 			kind: "ended",
 			reason: "This automation has ended. Run it again from ⋯ or start /ticket-to-pr in a thread.",

@@ -24,6 +24,8 @@ function harness(
 	overrides: Partial<Omit<AutomationRunnerDeps, "startThread">> & {
 		/** Runs before the thread starts; throw to fail it. */
 		startThread?: (input: StartThreadInput) => Promise<void>
+		/** Thread ids are `<prefix>-1`, `<prefix>-2`… (a reloaded window's threads are new ones). */
+		threadPrefix?: string
 	} = {},
 ) {
 	const started: (StartThreadInput & { threadId: string })[] = []
@@ -43,12 +45,15 @@ function harness(
 		},
 		startThread: async (input) => {
 			await overrides.startThread?.(input)
-			const threadId = `thread-${++n}`
+			const threadId = `${overrides.threadPrefix ?? "thread"}-${++n}`
 			started.push({ ...input, threadId })
 			return threadId
 		},
 		createRunThread: overrides.createRunThread,
+		newThreadId: overrides.newThreadId,
+		threadExists: overrides.threadExists,
 		writeRunRow: overrides.writeRunRow,
+		prepareThreadReply: overrides.prepareThreadReply,
 		sendThreadMessage: overrides.sendThreadMessage,
 		readThreadQuestion: overrides.readThreadQuestion,
 		answerThreadQuestion: overrides.answerThreadQuestion,
@@ -63,8 +68,14 @@ function harness(
 		onChange: (runs) => {
 			latest = runs
 		},
-		save: async (runs) => {
-			saved = runs
+		save: (runs) => {
+			if (!overrides.save) {
+				saved = runs
+				return Promise.resolve()
+			}
+			return overrides.save(runs).then(() => {
+				saved = runs
+			})
 		},
 		load: overrides.load,
 		newId: overrides.newId ?? (() => "run-1"),
@@ -871,5 +882,281 @@ describe("automation threads", () => {
 		await restored.finish("thread-1", "Done")
 		const fresh = await restored.runner.runAgain(run.id, definition)
 		expect(fresh.threadId).toBe("root-run-41")
+	})
+})
+
+describe("review fixes", () => {
+	/** Ask you with fixed choices, then a Prompt thread that gets what the user said. */
+	function askThenBuild(choices: string[]) {
+		const definition = ticketToPr()
+		const [, , , checkpoint, build] = definition.steps
+		if (checkpoint.kind !== "checkpoint" || build.kind !== "thread") throw new Error("fixture changed")
+		checkpoint.choicesFrom = ""
+		checkpoint.choices = choices
+		build.prompt = "Go."
+		definition.steps = [checkpoint, build]
+		return definition
+	}
+	const followups = (rows: { row: AutomationThreadRow }[]) => rows.flatMap(({ row }) => (row.kind === "followup" ? [row] : []))
+
+	it("saves an Ask you answer before the thread shows it, and writes a missing answer row on load", async () => {
+		const definition = askThenBuild(["Ship", "Hold"])
+		const rows: AutomationThreadRow[] = []
+		let atRow: StoredAutomationRun[] = []
+		const h = threadedHarness(definition, {
+			writeRunRow: async (_threadId, _runId, row) => {
+				if (row.kind === "answer") {
+					// The window closes here: the row never lands.
+					atRow = structuredClone([...h.saved()])
+					throw new Error("closed")
+				}
+				rows.push(row)
+			},
+		})
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		const [asked] = followups(rows.map((row) => ({ row })))
+		await h.runner.submitToRun(run.id, { text: "" }, asked.decisionId, "Ship")
+		expect(atRow[0].userContext).toEqual([expect.objectContaining({ decisionId: asked.decisionId, selected: "Ship" })])
+		expect(atRow[0].steps[0].answers).toEqual([{ text: "Ship", choice: true, ts: expect.any(Number) }])
+
+		const repaired: AutomationThreadRow[] = []
+		const restored = threadedHarness(definition, {
+			load: async () => structuredClone(atRow),
+			writeRunRow: async (_threadId, _runId, row) => {
+				repaired.push(row)
+			},
+		})
+		await restored.runner.load()
+		expect(repaired).toContainEqual({
+			kind: "answer",
+			decisionId: asked.decisionId,
+			answer: { text: "Ship", images: undefined, files: undefined },
+			selected: "Ship",
+		})
+		expect(restored.run().status).toBe("stopped")
+	})
+
+	it("turns an answer away when the run can't be saved, so the question stays open", async () => {
+		const definition = askThenBuild(["Ship"])
+		let failing = false
+		const h = threadedHarness(definition, {
+			save: async () => {
+				if (failing) throw new Error("disk full")
+			},
+		})
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		const [asked] = followups(h.rows)
+		failing = true
+		await expect(h.runner.submitToRun(run.id, { text: "" }, asked.decisionId, "Ship")).rejects.toThrow("disk full")
+		expect(h.rows.some(({ row }) => row.kind === "answer")).toBe(false)
+		failing = false
+		await h.runner.submitToRun(run.id, { text: "" }, asked.decisionId, "Ship")
+		await flush()
+		expect(h.started).toHaveLength(1)
+	})
+
+	it("saves the automation thread's id before making it, and drops it on load when it was never made", async () => {
+		const definition = askThenBuild(["Ship"])
+		let atCreate: StoredAutomationRun[] = []
+		const h = threadedHarness(definition, {
+			newThreadId: () => "planned-root",
+			createRunThread: async (_run, _context, threadId) => {
+				atCreate = structuredClone([...h.saved()])
+				return threadId ?? "unplanned"
+			},
+		})
+		const run = await h.runner.start(definition, { ticket: "P-1" }, { taskGroupId: "g" })
+		expect(run.threadId).toBe("planned-root")
+		expect(atCreate[0]).toMatchObject({ id: run.id, threadId: "planned-root", threadPending: true })
+		await flush()
+		expect(h.saved()[0].threadPending).toBeUndefined()
+
+		const never = threadedHarness(definition, {
+			load: async () => structuredClone(atCreate),
+			threadExists: async () => false,
+		})
+		await never.runner.load()
+		expect(never.run()).toMatchObject({ status: "stopped", threadId: undefined })
+		const made = threadedHarness(definition, { load: async () => structuredClone(atCreate), threadExists: async () => true })
+		await made.runner.load()
+		expect(made.run()).toMatchObject({ status: "stopped", threadId: "planned-root" })
+	})
+
+	it("keeps the picked option, what was typed with it, and its attachments apart", async () => {
+		const definition = askThenBuild(["Ship", "Hold"])
+		const h = threadedHarness(definition)
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		const [asked] = followups(h.rows)
+		await h.runner.submitToRun(
+			run.id,
+			{ text: "only staging", images: ["shot"], files: ["/notes.md"] },
+			asked.decisionId,
+			"Ship",
+		)
+		await flush()
+		expect(h.rows.find(({ row }) => row.kind === "answer")?.row).toEqual({
+			kind: "answer",
+			decisionId: asked.decisionId,
+			answer: { text: "only staging", images: ["shot"], files: ["/notes.md"] },
+			selected: "Ship",
+		})
+		expect(h.run().steps[0].choice).toBe("Ship")
+		expect(h.started[0].prompt).toContain("## From you\n\nWhich plan should Build use?\n\nShip\n\nonly staging")
+		expect(h.started[0]).toMatchObject({ images: ["shot"], files: ["/notes.md"] })
+	})
+
+	it("ignores the old turn a reply's thread reports while it's reloaded, and asks again from the new reply", async () => {
+		const definition = ticketToPr()
+		const [, research, , checkpoint] = definition.steps
+		if (checkpoint.kind !== "checkpoint" || research.kind !== "thread") throw new Error("fixture changed")
+		checkpoint.choicesFrom = ""
+		checkpoint.choices = ["Approve"]
+		checkpoint.replyTo = research.id
+		checkpoint.question = "Approve {{steps.research}}?"
+		definition.steps = [research, checkpoint]
+		const oldTurn = () => h.runner.threadStatusChanged("thread-1", "done", () => [say("completion_result", "first")])
+		const h = threadedHarness(definition, {
+			// Reloading an unloaded thread reports its last turn as ended, before and while the reply goes out.
+			prepareThreadReply: async () => oldTurn(),
+			sendThreadMessage: async () => oldTurn(),
+		})
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		await h.finish("thread-1", "first")
+		expect(followups(h.rows).map((row) => row.question)).toEqual(["Approve first?"])
+		await h.runner.submitToRun(run.id, { text: "Tighten it." })
+		await flush()
+		expect(h.run().steps[0].status).toBe("running")
+		expect(followups(h.rows)).toHaveLength(1)
+		await h.finish("thread-1", "revised")
+		// The question is filled again from the new reply.
+		expect(followups(h.rows).map((row) => row.question)).toEqual(["Approve first?", "Approve revised?"])
+	})
+
+	it("turns away an answer meant for an earlier question", async () => {
+		const definition = ticketToPr()
+		definition.steps = [definition.steps[1]]
+		let question = { text: "Which?", options: ["A"], decisionId: "q-2" }
+		const answers: unknown[][] = []
+		const h = threadedHarness(definition, {
+			readThreadQuestion: () => question,
+			answerThreadQuestion: async (...args) => {
+				answers.push(args)
+			},
+		})
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		h.runner.threadStatusChanged("thread-1", "waiting", () => [])
+		await expect(h.runner.answerStepQuestion(run.id, "thread-1", "A", "q-1")).rejects.toThrow("no longer asking")
+		await h.runner.answerStepQuestion(run.id, "thread-1", "A", "q-2")
+		expect(answers).toEqual([["thread-1", "A", "q-2"]])
+		question = { ...question, decisionId: "q-3" }
+
+		const ask = askThenBuild(["Ship"])
+		const other = threadedHarness(ask)
+		const asking = await other.runner.start(ask, { ticket: "P-1" })
+		await flush()
+		const [asked] = followups(other.rows)
+		expect(other.run().steps[0].decisionId).toBe(asked.decisionId)
+		await expect(
+			other.runner.answerQuestion(asking.id, "pick", { text: "Ship", choice: true }, "an-earlier-round"),
+		).rejects.toThrow("isn't waiting")
+	})
+
+	it("resumes an item through its paused For each, never on its own", async () => {
+		const definition = ticketToPr()
+		const [, first, , , second] = definition.steps
+		if (first.kind !== "thread" || second.kind !== "thread") throw new Error("fixture changed")
+		second.worktree = false
+		definition.steps = [
+			{ kind: "each", id: "each", title: "Each", items: "T-1, T-2", ticket: "{{item}}", newTaskTitle: "", atOnce: 1 },
+			first,
+			second,
+		]
+		const h = threadedHarness(definition)
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		const item = h.runs().find((entry) => entry.parent)!
+		await h.runner.pause(run.id)
+		await h.finish("thread-1", "first done")
+		expect(h.runs().map((entry) => entry.status)).toEqual(["paused", "paused"])
+		await h.runner.resume(item.id, definition)
+		await flush()
+		expect(h.runs().map((entry) => entry.status)).toEqual(["running", "running"])
+		expect(h.started).toHaveLength(2)
+	})
+
+	it("while paused, Send adds context and an answer waits for Resume, before and after a reload", async () => {
+		const definition = askThenBuild(["Ship"])
+		const h = threadedHarness(definition)
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		const [asked] = followups(h.rows)
+		await h.runner.pause(run.id)
+		await expect(h.runner.submitToRun(run.id, { text: "" }, asked.decisionId, "Ship")).rejects.toThrow("paused")
+		await h.runner.submitToRun(run.id, { text: "Mind the cache." })
+		expect(h.run().steps[0].answers).toBeUndefined()
+
+		const restored = threadedHarness(definition, { load: async () => structuredClone([...h.saved()]) })
+		await restored.runner.load()
+		await restored.runner.submitToRun(run.id, { text: "And the logs." })
+		expect(restored.run().steps[0].answers).toBeUndefined()
+		expect(restored.saved()[0].userContext?.map((entry) => entry.text)).toEqual(["Mind the cache.", "And the logs."])
+	})
+
+	it("doesn't hand an earlier step answers given after it when the run goes back to it", async () => {
+		const definition = ticketToPr()
+		const [, early, , checkpoint, late] = definition.steps
+		if (checkpoint.kind !== "checkpoint" || early.kind !== "thread" || late.kind !== "thread")
+			throw new Error("fixture changed")
+		checkpoint.choicesFrom = ""
+		checkpoint.choices = []
+		late.worktree = false
+		late.prompt = "Late."
+		definition.steps = [early, checkpoint, late]
+		const h = threadedHarness(definition)
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		await h.finish("thread-1", "early reply")
+		await h.runner.submitToRun(run.id, { text: "future feedback" })
+		await flush()
+		expect(h.started[1].prompt).toContain("future feedback")
+		await h.finish("thread-2", "late reply")
+		expect(h.run().status).toBe("done")
+		await h.runner.resume(run.id, definition, early.id)
+		await flush()
+		expect(h.started[2].prompt).not.toContain("From you")
+	})
+
+	it("keeps a paused run's spend across a reload, so Resume doesn't grant a fresh cost allowance", async () => {
+		const definition = ticketToPr()
+		const [, first, , , second] = definition.steps
+		if (second.kind !== "thread") throw new Error("fixture changed")
+		second.worktree = false
+		definition.steps = [first, second]
+		definition.costLimit = 1
+		const costs: Record<string, number> = { "thread-1": 0.8 }
+		const h = threadedHarness(definition, { threadCost: (id) => costs[id] })
+		const run = await h.runner.start(definition, { ticket: "P-1" })
+		await flush()
+		h.runner.threadStatusChanged("thread-1", "running", () => [])
+		await h.runner.pause(run.id)
+		await h.finish("thread-1", "spent most of it")
+
+		// After the reload the first thread isn't loaded, so only its saved spend says what it cost.
+		const later: Record<string, number> = { "next-1": 0.3 }
+		const restored = threadedHarness(definition, {
+			load: async () => structuredClone([...h.saved()]),
+			threadCost: (id) => later[id],
+			threadPrefix: "next",
+		})
+		await restored.runner.resume(run.id, definition)
+		await flush()
+		restored.runner.threadStatusChanged("next-1", "running", () => [])
+		await flush()
+		expect(restored.run()).toMatchObject({ status: "stopped", error: expect.stringContaining("cost limit") })
 	})
 })

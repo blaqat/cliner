@@ -131,6 +131,11 @@ export interface MessageHandlers {
 	compactTask: () => Promise<boolean>
 	executeButtonAction: (invocation: ButtonActionInvocation) => Promise<boolean>
 	handleSendMessage: (text: string, images: string[], files: string[]) => Promise<void>
+	/**
+	 * An option picked on an automation thread's question: sent with what's in the composer (its text,
+	 * images and files), each kept apart from the option.
+	 */
+	handlePickOption?: (option: string, decisionId?: string) => Promise<void>
 	/** Starts the draft as a NEW chat that runs in the background (home composer). */
 	handleSendInBackground: (text: string, images: string[], files: string[]) => Promise<void>
 	/** Stops the focused task's current turn and sends the draft immediately. */

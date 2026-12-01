@@ -70,6 +70,12 @@ export type StoredAutomationRun = AutomationRun & {
 	contextText?: string
 	contextImages?: string[]
 	userContext?: AutomationUserContext[]
+	/** Last known spend of the run's threads, which a reload can no longer ask for. */
+	threadCosts?: Record<string, number>
+	/** Spend before the current allowance began: kept across a pause, reset by an explicit retry. */
+	costBase?: number
+	/** The automation thread's id is chosen, but the thread may not exist yet. */
+	threadPending?: boolean
 }
 
 /** What the user adds when starting a run: text, and attachments the composer allows. */
@@ -82,6 +88,12 @@ export interface AutomationStartContext {
 interface AutomationUserContext extends AutomationStartContext {
 	stepId?: string
 	question?: string
+	/** The Ask you round it answered. */
+	decisionId?: string
+	/** The option picked, when the answer was one; `text` then also has what was typed with it. */
+	selected?: string
+	/** Only steps after this one get it: they started after the user gave it. */
+	afterStep?: string
 }
 
 export interface AutomationSubmission extends AutomationStartContext {
@@ -92,6 +104,8 @@ export interface AutomationSubmission extends AutomationStartContext {
 interface CheckpointAnswer extends AutomationSubmission {
 	text: string
 	choice: boolean
+	/** What the user typed along with a picked choice. */
+	feedback?: string
 }
 
 export type AutomationThreadRow =
@@ -172,11 +186,18 @@ export interface AutomationRunnerDeps {
 	createTask: (title: string, ticket?: string) => Promise<string>
 	/** Starts a background thread in the task; resolves to its id. Throws with a reason the user can act on. */
 	startThread: (input: StartThreadInput) => Promise<string>
-	createRunThread?: (run: AutomationRun, context: AutomationStartContext) => Promise<string>
+	/** Makes the run's automation thread with the id `newThreadId` chose. */
+	createRunThread?: (run: AutomationRun, context: AutomationStartContext, threadId?: string) => Promise<string>
+	/** An id for a new automation thread, saved with the run before the thread is made. */
+	newThreadId?: () => string
+	/** Whether a thread still exists (an automation thread a crash may have kept from being made). */
+	threadExists?: (threadId: string) => Promise<boolean>
 	writeRunRow?: (threadId: string, runId: string, row: AutomationThreadRow) => Promise<void>
+	/** Loads a step's thread so it can take a message; throws when it can't. */
+	prepareThreadReply?: (threadId: string) => Promise<void>
 	sendThreadMessage?: (threadId: string, answer: AutomationSubmission) => Promise<void>
 	readThreadQuestion?: (threadId: string) => AutomationThreadQuestion | undefined
-	answerThreadQuestion?: (threadId: string, text: string) => Promise<void>
+	answerThreadQuestion?: (threadId: string, text: string, decisionId?: string) => Promise<void>
 	/** Current state after startup, which may have outlasted the thread's first turn. */
 	readThreadState?: (threadId: string) => AutomationThreadState | undefined
 	stopThread: (threadId: string) => Promise<void>
@@ -200,7 +221,18 @@ export interface AutomationRunnerDeps {
 	threadCost?: (threadId: string) => number | undefined
 	onChange: (runs: readonly AutomationRun[]) => void
 	load?: () => Promise<StoredAutomationRun[]>
+	/** Saves the runs; rejects when they couldn't be written. */
 	save?: (runs: readonly StoredAutomationRun[]) => Promise<void>
+	/**
+	 * Another VS Code window is running this run right now, so this window must not treat it as
+	 * interrupted or run it too.
+	 */
+	ownedElsewhere?: (runId: string) => Promise<boolean>
+	/**
+	 * Makes this window the run's owner before it recovers, resumes or stops it. Undefined when another
+	 * open window owns it; otherwise the run as saved, which may be newer than this window's copy.
+	 */
+	claim?: (runId: string) => Promise<{ run?: StoredAutomationRun } | undefined>
 	now?: () => number
 	newId?: () => string
 }
@@ -309,6 +341,69 @@ function restoreCostStopMessage(run: AutomationRun): AutomationRun {
 	}
 }
 
+/** Why this window can't act on a run another open window is running. */
+const RUNNING_ELSEWHERE = "This automation is running in another VS Code window. Use it there."
+
+/** A run that was going when its window closed: what finished stays, the rest is stopped or skipped. */
+function interruptedRun(run: AutomationRun, now: number): AutomationRun {
+	return {
+		...run,
+		status: "stopped",
+		endedAt: run.endedAt ?? now,
+		error: "VS Code closed while it ran. Finished steps are kept: resume to go on.",
+		steps: run.steps.map((step) =>
+			step.status === "running" || step.status === "waiting" || step.status === "pending"
+				? {
+						...step,
+						status: step.status === "pending" ? ("skipped" as const) : ("stopped" as const),
+						decisionId: undefined,
+						...(step.items
+							? {
+									items: step.items.map((item) =>
+										item.status === "pending"
+											? { ...item, status: "skipped" as const }
+											: item.status === "running" || item.status === "waiting"
+												? { ...item, status: "stopped" as const }
+												: item,
+									),
+								}
+							: {}),
+						threads: step.threads.map((thread) => {
+							if (thread.status === "pending") return { ...thread, status: "skipped" as const }
+							if (thread.status !== "waiting" && thread.status !== "running") return thread
+							return { ...thread, status: "stopped" as const, waitingOn: undefined, missingOutputs: undefined }
+						}),
+					}
+				: step,
+		),
+	}
+}
+
+/** What the user typed along with a picked option (older views sent "Option: text"). */
+function feedbackFor(option: string, text: string): string | undefined {
+	const typed = text.trim()
+	if (!typed || typed === option) return undefined
+	if (typed.startsWith(`${option}:`)) return typed.slice(option.length + 1).trim() || undefined
+	return typed
+}
+
+/** The step the newest work started at: context the user adds now reaches only the steps after it. */
+function lastStartedStep(run: AutomationRun): string | undefined {
+	return run.steps.filter((step) => step.status !== "pending" && step.status !== "skipped").at(-1)?.id
+}
+
+/** The transcript row for an answer: the picked option shows on the question, the row has what was typed. */
+function answerRow(entry: AutomationUserContext): AutomationThreadRow {
+	const text = entry.text ?? ""
+	const typed = entry.selected !== undefined && text !== entry.selected ? text.slice(entry.selected.length).trim() : text
+	return {
+		kind: "answer",
+		decisionId: entry.decisionId,
+		answer: { text: typed, images: entry.images, files: entry.files },
+		selected: entry.selected,
+	}
+}
+
 /**
  * Runs automations: one step after another, a together step's threads at the same time, a checkpoint
  * waits for the user's pick. Every thread is a normal background thread in the run's task, so the user
@@ -322,7 +417,14 @@ export class AutomationRunner {
 	private runs: AutomationRun[] = []
 	private readonly waiting = new Map<
 		string,
-		{ runId: string; resolve: (outcome: ThreadOutcome) => void; reply?: string; askingAgain?: boolean }
+		{
+			runId: string
+			resolve: (outcome: ThreadOutcome) => void
+			reply?: string
+			askingAgain?: boolean
+			/** False until the message this wait is for is sent. */
+			armed?: boolean
+		}
 	>()
 	/** Full replies of every run's steps, by run id (the wire copy is trimmed). */
 	private readonly outputs = new Map<string, Record<string, string>>()
@@ -331,6 +433,10 @@ export class AutomationRunner {
 	/** Last known spend per thread, for threads no longer loaded. */
 	private readonly userContexts = new Map<string, AutomationUserContext[]>()
 	private readonly costs = new Map<string, number>()
+	/** Spend before the current allowance, by run id, for runs not going in this window. */
+	private readonly costBases = new Map<string, number>()
+	/** Runs whose automation thread id is saved but the thread may not exist yet. */
+	private readonly pendingThreads = new Set<string>()
 	private costTimer: ReturnType<typeof setInterval> | undefined
 	private loaded: Promise<void> | undefined
 
@@ -344,70 +450,165 @@ export class AutomationRunner {
 		return this.deps.newId?.() ?? `run-${this.now().toString(36)}-${Math.random().toString(36).slice(2, 8)}`
 	}
 
-	/** Earlier runs from disk. A run that was going when VS Code closed shows as stopped; Resume picks it up. */
+	/** A stored run's extra fields go to their maps; returns the run as the views see it. */
+	private adopt({
+		outputs,
+		contextText,
+		contextImages,
+		userContext,
+		threadCosts,
+		costBase,
+		threadPending,
+		...run
+	}: StoredAutomationRun): AutomationRun {
+		if (userContext) this.userContexts.set(run.id, userContext)
+		else this.userContexts.delete(run.id)
+		if (outputs) this.outputs.set(run.id, outputs)
+		if (contextText !== undefined || contextImages?.length)
+			this.contexts.set(run.id, { text: contextText ?? run.context?.text ?? "", images: contextImages ?? [] })
+		for (const [threadId, cost] of Object.entries(threadCosts ?? {})) this.costs.set(threadId, cost)
+		if (costBase !== undefined) this.costBases.set(run.id, costBase)
+		if (threadPending) this.pendingThreads.add(run.id)
+		else this.pendingThreads.delete(run.id)
+		return restoreCostStopMessage(run)
+	}
+
+	/** A run as kept on disk: the wire run plus what a reload or another window needs to go on. */
+	private stored(run: AutomationRun): StoredAutomationRun {
+		const context = this.contexts.get(run.id)
+		const costBase = this.live.get(run.id)?.costBase ?? this.costBases.get(run.id)
+		const threadCosts = Object.fromEntries(
+			run.steps.flatMap((step) =>
+				step.threads.flatMap((thread) => {
+					const cost = thread.threadId ? this.costs.get(thread.threadId) : undefined
+					return cost === undefined ? [] : [[thread.threadId, cost] as const]
+				}),
+			),
+		)
+		return {
+			...run,
+			outputs: { ...this.outputs.get(run.id) },
+			userContext: this.userContexts.get(run.id),
+			...(context && context.text !== (run.context?.text ?? "") ? { contextText: context.text } : {}),
+			...(context?.images.length ? { contextImages: context.images } : {}),
+			...(Object.keys(threadCosts).length ? { threadCosts } : {}),
+			...(costBase ? { costBase } : {}),
+			...(this.pendingThreads.has(run.id) ? { threadPending: true } : {}),
+		}
+	}
+
+	/** Earlier runs from disk. A run that was going when its window closed shows as stopped; Resume picks it up. */
 	load(): Promise<void> {
 		this.loaded ??= (async () => {
 			const stored = (await this.deps.load?.().catch(() => [])) ?? []
 			const known = new Set(this.runs.map((run) => run.id))
-			const restored = stored
-				.filter((run) => !known.has(run.id))
-				.map(({ outputs, contextText, contextImages, userContext, ...run }): AutomationRun => {
-					if (userContext) this.userContexts.set(run.id, userContext)
-					if (outputs) this.outputs.set(run.id, outputs)
-					if (contextText !== undefined || contextImages?.length)
-						this.contexts.set(run.id, { text: contextText ?? run.context?.text ?? "", images: contextImages ?? [] })
-					return restoreCostStopMessage(run)
-				})
-				.map((run) =>
-					isLiveRun(run)
-						? {
-								...run,
-								status: "stopped" as const,
-								endedAt: run.endedAt ?? this.now(),
-								error: "VS Code closed while it ran. Finished steps are kept: resume to go on.",
-								steps: run.steps.map((step) =>
-									step.status === "running" || step.status === "waiting" || step.status === "pending"
-										? {
-												...step,
-												status: step.status === "pending" ? ("skipped" as const) : ("stopped" as const),
-												...(step.items
-													? {
-															items: step.items.map((item) =>
-																item.status === "pending"
-																	? { ...item, status: "skipped" as const }
-																	: item.status === "running" || item.status === "waiting"
-																		? { ...item, status: "stopped" as const }
-																		: item,
-															),
-														}
-													: {}),
-												threads: step.threads.map((thread) => {
-													if (thread.status === "pending")
-														return { ...thread, status: "skipped" as const }
-													if (thread.status !== "waiting" && thread.status !== "running") return thread
-													return {
-														...thread,
-														status: "stopped" as const,
-														waitingOn: undefined,
-														missingOutputs: undefined,
-													}
-												}),
-											}
-										: step,
-								),
-							}
-						: run,
-				)
+			const restored = stored.filter((run) => !known.has(run.id)).map((run) => this.adopt(run))
 			this.runs = [...this.runs, ...restored]
-			for (const run of restored) {
-				if (run.status === "stopped" && run.error?.startsWith("VS Code closed while it ran")) {
-					if (run.threadId && run.output === undefined) this.saveFinalOutput(run, this.outputs.get(run.id) ?? {})
-					await this.writeEndRow(run).catch(() => {})
-				}
-			}
-			if (restored.length) this.changed()
+			const recovered = await this.recoverInterrupted()
+			if (restored.length || recovered) void this.changed().catch(() => {})
 		})()
 		return this.loaded
+	}
+
+	/** Whether this window is running the run. */
+	isLocal(runId: string): boolean {
+		return this.live.has(runId)
+	}
+
+	/**
+	 * Runs that show as going but that no open window is running (it closed or crashed) end as stopped,
+	 * once this window owns them. A run another open window is running is left alone.
+	 */
+	private async recoverInterrupted(): Promise<boolean> {
+		let recovered = false
+		const candidates = this.runs.filter((run) => isLiveRun(run) && !this.live.has(run.id)).map((run) => run.id)
+		for (const id of candidates) {
+			if (this.resuming.has(id) || this.deleting.has(id)) continue
+			if (await this.deps.ownedElsewhere?.(id).catch(() => true)) continue
+			const claimed = this.deps.claim ? await this.deps.claim(id).catch(() => undefined) : {}
+			if (!claimed || this.live.has(id)) continue
+			let run = claimed.run ? this.adopt(claimed.run) : this.runs.find((entry) => entry.id === id)
+			if (!run) continue
+			if (isLiveRun(run)) {
+				// The thread's id was saved first: if the window closed before making it, the run has none.
+				if (this.pendingThreads.has(id) && run.threadId && this.deps.threadExists) {
+					const exists = await this.deps.threadExists(run.threadId).catch(() => true)
+					if (!exists) run = { ...run, threadId: undefined }
+				}
+				this.pendingThreads.delete(id)
+				run = interruptedRun(run, this.now())
+			}
+			const current = run
+			this.runs = this.runs.map((entry) => (entry.id === id ? current : entry))
+			recovered = true
+			if (current.status === "stopped" && current.error?.startsWith("VS Code closed while it ran")) {
+				await this.repairAnswerRow(current)
+				if (current.threadId && current.output === undefined) this.saveFinalOutput(current, this.outputs.get(id) ?? {})
+				await this.writeEndRow(current).catch(() => {})
+			}
+		}
+		return recovered
+	}
+
+	/**
+	 * The run saves an answer before its thread shows it. If the window closed in between, the thread
+	 * gets the answer row now (a row that's already there isn't written twice).
+	 */
+	private async repairAnswerRow(run: AutomationRun): Promise<void> {
+		const last = [...(this.userContexts.get(run.id) ?? [])].reverse().find((entry) => entry.decisionId)
+		if (last) await this.writeRow(run, answerRow(last)).catch(() => {})
+	}
+
+	/**
+	 * Runs another window changed or removed since this window last looked. A run this window is running
+	 * takes only the fields that window changed.
+	 */
+	async absorb(
+		changed: readonly { run: StoredAutomationRun; patch?: Partial<StoredAutomationRun> }[],
+		removed: readonly string[],
+	): Promise<void> {
+		await this.load()
+		let touched = false
+		for (const id of removed) {
+			if (this.live.has(id) || !this.runs.some((run) => run.id === id)) continue
+			this.runs = this.runs.filter((run) => run.id !== id)
+			this.outputs.delete(id)
+			this.contexts.delete(id)
+			this.userContexts.delete(id)
+			touched = true
+		}
+		for (const entry of changed) {
+			const id = entry.run.id
+			const live = this.live.get(id)
+			if (live) {
+				if (!entry.patch) continue
+				// Only what another window may change on a run it isn't running: the run here owns the rest.
+				const { seenAt, taskGroupId, userContext } = entry.patch
+				if ("seenAt" in entry.patch) live.run.seenAt = seenAt
+				if (taskGroupId !== undefined) live.run.taskGroupId = taskGroupId
+				if (userContext) this.userContexts.set(id, userContext)
+				touched = true
+				continue
+			}
+			if (this.resuming.has(id)) continue
+			const run = this.adopt(entry.run)
+			const index = this.runs.findIndex((candidate) => candidate.id === id)
+			this.runs = index < 0 ? [...this.runs, run] : this.runs.map((candidate, at) => (at === index ? run : candidate))
+			touched = true
+		}
+		const recovered = await this.recoverInterrupted()
+		if (touched || recovered) void this.changed().catch(() => {})
+	}
+
+	/** Ends runs whose window closed without them changing on disk (its lease ran out). */
+	async recover(): Promise<void> {
+		await this.load()
+		if (await this.recoverInterrupted()) void this.changed().catch(() => {})
+	}
+
+	/** Throws when another open window is running the run, so this window must leave it alone. */
+	private async assertNotElsewhere(runId: string): Promise<void> {
+		if (!this.live.has(runId) && (await this.deps.ownedElsewhere?.(runId))) throw new Error(RUNNING_ELSEWHERE)
 	}
 
 	list(): readonly AutomationRun[] {
@@ -416,7 +617,31 @@ export class AutomationRunner {
 
 	private async createRunThread(live: LiveRun): Promise<void> {
 		if (this.deps.createRunThread) {
-			live.run.threadId = await this.deps.createRunThread(live.run, live.context)
+			live.run.threadId = await this.deps.createRunThread(live.run, live.context, live.run.threadId)
+		}
+		this.pendingThreads.delete(live.run.id)
+	}
+
+	/**
+	 * Saves a new run, then makes its automation thread. The thread's id is chosen and saved first, so a
+	 * window that closes in between leaves a run that knows whether its thread was made.
+	 */
+	private async registerRun(live: LiveRun, withThread: boolean): Promise<void> {
+		const { run } = live
+		const planned = withThread && this.deps.createRunThread ? this.deps.newThreadId?.() : undefined
+		if (planned) {
+			run.threadId = planned
+			this.pendingThreads.add(run.id)
+		}
+		this.live.set(run.id, live)
+		this.runs = [...this.runs.filter((entry) => entry.id !== run.id), structuredClone(run)]
+		try {
+			await this.changed()
+			if (withThread) await this.createRunThread(live)
+		} catch (error) {
+			this.pendingThreads.delete(run.id)
+			if (planned) run.threadId = undefined
+			throw error
 		}
 	}
 
@@ -473,7 +698,11 @@ export class AutomationRunner {
 		return value
 	}
 
-	private changed(): void {
+	/**
+	 * Publishes the runs and saves them. The returned promise rejects when the save failed: callers that
+	 * must not go on unsaved await it; the rest let it run.
+	 */
+	private changed(): Promise<void> {
 		this.syncItems()
 		this.runs = this.runs.map((run) => {
 			const live = this.live.get(run.id)
@@ -483,20 +712,9 @@ export class AutomationRunner {
 		this.deps.onChange(this.runs)
 		const recent = new Set(this.runs.slice(-KEPT_RUNS).map(({ id }) => id))
 		const kept = this.runs.filter((run) => run.threadId || isActiveRun(run) || recent.has(run.id))
-		void this.deps
-			.save?.(
-				kept.map((run) => {
-					const context = this.contexts.get(run.id)
-					return {
-						...run,
-						outputs: { ...this.outputs.get(run.id) },
-						userContext: this.userContexts.get(run.id),
-						...(context && context.text !== (run.context?.text ?? "") ? { contextText: context.text } : {}),
-						...(context?.images.length ? { contextImages: context.images } : {}),
-					}
-				}),
-			)
-			.catch(() => {})
+		const saving = this.deps.save?.(kept.map((run) => this.stored(run))) ?? Promise.resolve()
+		saving.catch(() => {})
+		return saving
 	}
 
 	/** A run by id, live first. */
@@ -541,7 +759,9 @@ export class AutomationRunner {
 		}
 		for (const live of this.live.values()) if (sync(live.run)) this.syncStatus(live)
 		this.runs = this.runs.map((run) => {
-			if (this.live.has(run.id) || !run.steps.some((step) => step.items?.some((item) => item.runId))) return run
+			// A run going in another window is that window's to update.
+			if (this.live.has(run.id) || isLiveRun(run) || !run.steps.some((step) => step.items?.some((item) => item.runId)))
+				return run
 			const copy = structuredClone(run)
 			if (!sync(copy)) return run
 			const each = copy.steps.find((step) => step.kind === "each")
@@ -646,10 +866,17 @@ export class AutomationRunner {
 			keepNotes: definition.keepNotes,
 			context: { ...fullContext, files: context?.files ?? [], placed: placesContext(definition.steps) },
 		}
-		if (run.taskGroupId) await this.createRunThread(live)
 		if (context) this.contexts.set(run.id, fullContext)
-		this.live.set(run.id, live)
-		this.runs = [...this.runs, structuredClone(run)]
+		try {
+			await this.registerRun(live, !!run.taskGroupId)
+		} catch (error) {
+			// Nothing ran: the run goes, so no trace of a run that never started is left.
+			this.live.delete(run.id)
+			this.runs = this.runs.filter((entry) => entry.id !== run.id)
+			this.contexts.delete(run.id)
+			void this.changed().catch(() => {})
+			throw error
+		}
 		const parentRun = parent && this.runById(parent.runId)
 		const entry = parentRun?.steps
 			.find((step) => step.id === parent?.stepId)
@@ -670,15 +897,33 @@ export class AutomationRunner {
 	 * already replied. Checks the workspace first, so nothing changes when something still needs fixing.
 	 */
 	async resume(runId: string, definition: AutomationDefinition, fromStepId?: string): Promise<AutomationRun> {
-		// Reserve before even loading: two requests must not pass the precheck together.
+		await this.load()
+		const parentId = this.runById(runId)?.parent?.runId
+		if (parentId && this.runById(parentId)?.status === "paused") {
+			// An item never goes on alone while its For each is paused: resuming that resumes its items.
+			if (fromStepId) throw new Error("The For each run this item belongs to is paused. Resume it first.")
+			await this.resume(parentId, definition)
+			return structuredClone(this.runById(runId) ?? this.runs.find((run) => run.id === runId)!)
+		}
+		// Reserve before any further wait: two requests must not pass the precheck together.
 		if (this.deleting.has(runId)) throw new Error("That run is being deleted.")
 		if (this.resuming.has(runId)) throw new Error("That run is already running.")
 		this.resuming.add(runId)
 		try {
-			await this.load()
-			const prior = this.runs.find((run) => run.id === runId)
+			let prior = this.runs.find((run) => run.id === runId)
 			if (!prior) throw new Error("That run is gone. Start the automation again.")
 			const active = this.live.get(runId)
+			if (!active) {
+				// Go on from the run as saved, and only if no other open window is running it.
+				if (await this.deps.ownedElsewhere?.(runId)) throw new Error(RUNNING_ELSEWHERE)
+				const claimed = this.deps.claim ? await this.deps.claim(runId) : {}
+				if (!claimed) throw new Error(RUNNING_ELSEWHERE)
+				if (claimed.run) {
+					const run = this.adopt(claimed.run)
+					this.runs = this.runs.map((entry) => (entry.id === runId ? run : entry))
+					prior = run
+				}
+			}
 			if (active?.deleting) throw new Error("That run is being deleted.")
 			if (active?.run.status === "paused" && !fromStepId) {
 				this.resumePaused(active)
@@ -698,6 +943,7 @@ export class AutomationRunner {
 			const resumed = this.prepareResume(prior, definition, fromStepId)
 			await this.precheck(resumed.steps.slice(resumed.fromIndex), prior.taskGroupId)
 			if (this.deleting.has(runId) || !this.runById(prior.id)) throw new Error("That run changed. Try again.")
+			this.userContexts.set(prior.id, resumed.userContext)
 			this.live.set(prior.id, resumed.live)
 			this.changed()
 			resumed.live.execution = this.execute(resumed.live, definition, resumed.steps, resumed.args, resumed.fromIndex)
@@ -726,7 +972,13 @@ export class AutomationRunner {
 		prior: AutomationRun,
 		definition: AutomationDefinition,
 		fromStepId?: string,
-	): { live: LiveRun; steps: readonly AutomationStep[]; args: Record<string, string>; fromIndex: number } {
+	): {
+		live: LiveRun
+		steps: readonly AutomationStep[]
+		args: Record<string, string>
+		fromIndex: number
+		userContext: AutomationUserContext[]
+	} {
 		const steps = stepsForRun(definition.steps, prior)
 		if (prior.parent && !steps.length)
 			throw new Error("The automation no longer has this For each step. Start the automation again.")
@@ -814,11 +1066,18 @@ export class AutomationRunner {
 			stopped: false,
 			outputs,
 			answers: new Map(),
-			costBase: this.spent(run),
+			// Going on after a pause keeps the allowance the run had; a retry or a resume from a step allows the limit again.
+			costBase:
+				prior.status === "paused" && fromStepId === undefined ? (this.costBases.get(prior.id) ?? 0) : this.spent(run),
 			keepNotes: definition.keepNotes,
 			context: { ...context, files: prior.context?.files ?? [], placed: placesContext(definition.steps) },
 		}
-		return { live, steps, args: runArgs(args, context.text, prior.parent), fromIndex }
+		// Ask you steps that run again ask again: their earlier answers no longer reach the steps.
+		const redo = new Set(steps.slice(fromIndex).map((step) => step.id))
+		const userContext = (this.userContexts.get(prior.id) ?? []).filter(
+			(entry) => !((entry.decisionId || entry.question !== undefined) && entry.stepId && redo.has(entry.stepId)),
+		)
+		return { live, steps, args: runArgs(args, context.text, prior.parent), fromIndex, userContext }
 	}
 
 	/** A fresh run of a finished one: same values, same task. */
@@ -915,11 +1174,12 @@ export class AutomationRunner {
 							: step.choices.length
 								? step.choices
 								: ["Continue"]
-						runStep.question = fill(step.question)
 						runStep.choices = choices
 						while (!live.stopped) {
 							while (live.pauseGate) await live.pauseGate
 							if (live.stopped) break
+							// Filled each round: a revision in between changes what {{steps.x}} says.
+							runStep.question = fill(step.question)
 							const decisionId = `automation:${run.id}:${step.id}:${run.resumedAt ?? run.startedAt}:${runStep.answers?.length ?? 0}`
 							await this.writeRow(run, {
 								kind: "followup",
@@ -932,9 +1192,11 @@ export class AutomationRunner {
 								live.answers.set(step.id, { decisionId, resolve }),
 							)
 							runStep.status = "waiting"
+							runStep.decisionId = decisionId
 							this.syncStatus(live)
 							this.changed()
 							const answer = await response
+							runStep.decisionId = undefined
 							if (!answer || live.stopped) break
 							runStep.status = "running"
 							this.syncStatus(live)
@@ -954,13 +1216,16 @@ export class AutomationRunner {
 										"The thread this answer goes to is missing. Resume from that step and try again.",
 									)
 								const threadId = targetThread.threadId
+								// Loaded before anything waits on it: reloading a thread reports its old turn as ended.
+								await this.deps.prepareThreadReply?.(threadId)
+								if (live.stopped) break
 								targetStep.status = "running"
 								targetStep.endedAt = undefined
 								targetThread.status = "running"
 								this.changed()
-								const outcome = await this.awaitThread(live, target, targetThread, threadId, () =>
-									this.deps.sendThreadMessage!(threadId, answer),
-								)
+								const outcome = await this.awaitThread(live, target, targetThread, threadId, async () => {
+									if (!live.stopped) await this.deps.sendThreadMessage!(threadId, answer)
+								})
 								if (outcome.kind !== "done") {
 									runStep.status = "stopped"
 									return this.finishStep(live, targetStep, outcome)
@@ -1113,7 +1378,9 @@ export class AutomationRunner {
 			let item: { live: LiveRun; steps: readonly AutomationStep[]; args: Record<string, string>; fromIndex: number }
 			if (prior && !this.live.has(prior.id) && !isLiveRun(prior)) {
 				// Retry: the item's run goes on from its step that didn't finish.
-				item = this.prepareResume(prior, definition)
+				const resumed = this.prepareResume(prior, definition)
+				this.userContexts.set(prior.id, resumed.userContext)
+				item = resumed
 				item.live.run.costLimit = undefined
 				item.live.outputs = { ...live.outputs, ...item.live.outputs }
 			} else {
@@ -1167,8 +1434,19 @@ export class AutomationRunner {
 				if (context) this.contexts.set(itemRun.id, context)
 				while (live.pauseGate) await live.pauseGate
 				if (live.stopped) return
-				if (run.threadId) await this.createRunThread(item.live)
-				this.runs = [...this.runs, structuredClone(itemRun)]
+				entry.runId = itemRun.id
+				entry.taskGroupId = itemRun.taskGroupId
+				try {
+					await this.registerRun(item.live, !!run.threadId)
+				} catch (error) {
+					itemRun.status = "failed"
+					itemRun.error = error instanceof Error ? error.message : String(error)
+					itemRun.endedAt = this.now()
+					this.skipRest(itemRun)
+					void this.changed().catch(() => {})
+					this.live.delete(itemRun.id)
+					throw error
+				}
 			}
 			entry.runId = item.live.run.id
 			entry.taskGroupId = item.live.run.taskGroupId
@@ -1295,7 +1573,14 @@ export class AutomationRunner {
 			? placeholderRefs(template).some((ref) => ref.kind === "arg" && ref.name === CONTEXT_PLACEHOLDER)
 			: !!context.text || context.images.length > 0 || context.files.length > 0
 		const refs = new Set(placeholderRefs(template).flatMap((ref) => (ref.kind === "step" ? [ref.name.split(".")[0]] : [])))
-		const additions = this.contextForRun(live.run)
+		// Only what the user said before this step started: resuming from an earlier step doesn't hand it
+		// answers given later. Context from the For each a run belongs to reaches every step of the item.
+		const order = (id: string | undefined) => (id ? live.run.steps.findIndex((candidate) => candidate.id === id) : -1)
+		const at = order(step.id)
+		const additions = this.contextForRun(live.run).filter((entry) => {
+			const after = order(entry.afterStep)
+			return after < 0 || after < at
+		})
 		const fromYou = additions
 			.filter((entry) => !entry.stepId || !refs.has(entry.stepId))
 			.map(
@@ -1366,11 +1651,18 @@ export class AutomationRunner {
 		threadId: string,
 		send?: () => Promise<void>,
 	): Promise<ThreadOutcome> {
-		const ended = new Promise<ThreadOutcome>((resolve) => this.waiting.set(threadId, { runId: live.run.id, resolve }))
+		if (live.stopped) return { kind: "stopped" }
+		// A reply sent now is the turn that counts: what the thread reports before the send is its old turn.
+		const ended = new Promise<ThreadOutcome>((resolve) =>
+			this.waiting.set(threadId, { runId: live.run.id, resolve, ...(send ? { armed: false } : {}) }),
+		)
 		let outcome: ThreadOutcome
 		try {
-			if (send) await send()
-			else {
+			if (send) {
+				await send()
+				const waiter = this.waiting.get(threadId)
+				if (waiter) waiter.armed = true
+			} else {
 				// The first turn may finish before startup returns.
 				const state = this.deps.readThreadState?.(threadId)
 				if (state)
@@ -1499,7 +1791,7 @@ export class AutomationRunner {
 	): void {
 		const found = this.threadOf(threadId)
 		const waiter = this.waiting.get(threadId)
-		if (!found || !waiter) return
+		if (!found || !waiter || waiter.armed === false) return
 		const { live, thread } = found
 		const set = (next: AutomationRunThread["status"], waitingOn?: string, question?: AutomationThreadQuestion) => {
 			if (
@@ -1576,38 +1868,50 @@ export class AutomationRunner {
 	}
 
 	async answerQuestion(runId: string, stepId: string, answer: CheckpointAnswer, decisionId?: string): Promise<void> {
+		await this.assertNotElsewhere(runId)
 		const live = this.live.get(runId)
 		const step = live?.run.steps.find((candidate) => candidate.id === stepId)
 		const pending = live?.answers.get(stepId)
 		if (!live || live.stopped || !step || !pending || (decisionId && pending.decisionId !== decisionId))
 			throw new Error("That run isn't waiting for this answer anymore.")
+		// Answering while paused would mean something different after a restart: resume first, then answer.
+		if (live.run.status === "paused") throw new Error("This automation is paused. Resume it, then answer its question.")
 		if (answer.choice && !step.choices?.includes(answer.text)) throw new Error(`Pick one of: ${step.choices?.join(", ")}`)
 		if (!answer.text.trim() && !answer.images?.length && !answer.files?.length) throw new Error("Enter an answer first.")
 		// Reserve this round before persisting so two clicks cannot both answer it.
 		live.answers.delete(stepId)
+		const feedback = answer.choice ? answer.feedback?.trim() : undefined
+		const entry: AutomationUserContext = {
+			text: feedback ? `${answer.text}\n\n${feedback}` : answer.text,
+			images: answer.images,
+			files: answer.files,
+			stepId,
+			question: step.question,
+			decisionId: pending.decisionId,
+			afterStep: stepId,
+			...(answer.choice ? { selected: answer.text } : {}),
+		}
+		const answersBefore = step.answers
+		const contextBefore = this.userContexts.get(runId)
+		step.answers = [...(step.answers ?? []), { text: answer.text, choice: answer.choice, ts: this.now() }]
+		this.addUserContext(runId, entry)
+		// The run keeps the answer before the thread shows it: if the window closes in between, the next
+		// load writes the missing row instead of asking again while the thread shows it answered.
 		try {
-			await this.writeRow(live.run, {
-				kind: "answer",
-				decisionId: pending.decisionId,
-				answer,
-				selected: answer.choice ? answer.text : undefined,
-			})
+			await this.changed()
 		} catch (error) {
+			step.answers = answersBefore
+			if (contextBefore) this.userContexts.set(runId, contextBefore)
+			else this.userContexts.delete(runId)
 			if (live.stopped) pending.resolve(undefined)
 			else live.answers.set(stepId, pending)
+			void this.changed().catch(() => {})
 			throw error
 		}
+		await this.writeRow(live.run, answerRow(entry)).catch(() => this.writeRow(live.run, answerRow(entry)).catch(() => {}))
 		if (!live.stopped) {
-			step.answers = [...(step.answers ?? []), { text: answer.text, choice: answer.choice, ts: this.now() }]
 			step.status = "running"
 			this.syncStatus(live)
-			this.addUserContext(runId, {
-				text: answer.text,
-				images: answer.images,
-				files: answer.files,
-				stepId,
-				question: step.question,
-			})
 			this.changed()
 		}
 		pending.resolve(live.stopped ? undefined : answer)
@@ -1625,26 +1929,46 @@ export class AutomationRunner {
 			const command = run ? `/${run.automation}` : "the automation"
 			throw new Error(`This automation has ended. Run it again from ⋯ or start ${command} in a thread.`)
 		}
-		const text = selectedOption ?? submission.text
+		await this.assertNotElsewhere(runId)
 		const { images, files } = submission
-		if (!text.trim() && !images?.length && !files?.length) return
 		const step = run.steps.find((entry) => entry.kind === "checkpoint" && entry.status === "waiting")
-		if (step && this.live.has(runId))
-			return this.answerQuestion(runId, step.id, { ...submission, text, choice: selectedOption !== undefined }, decisionId)
+		if (run.status === "paused") {
+			// While paused, Send adds context, before and after a restart alike; the question waits for Resume.
+			if (decisionId || selectedOption !== undefined)
+				throw new Error("This automation is paused. Resume it, then answer its question.")
+		} else if (step && this.live.has(runId)) {
+			if (selectedOption !== undefined)
+				return this.answerQuestion(
+					runId,
+					step.id,
+					{ ...submission, text: selectedOption, choice: true, feedback: feedbackFor(selectedOption, submission.text) },
+					decisionId,
+				)
+			if (!submission.text.trim() && !images?.length && !files?.length) return
+			return this.answerQuestion(runId, step.id, { ...submission, choice: false }, decisionId)
+		}
 		if (decisionId || selectedOption !== undefined) throw new Error("That run isn't waiting for this answer anymore.")
-		const answer = { text, images, files }
-		await this.writeRow(run, { kind: "answer", answer })
-		if (!this.runById(runId)) return
-		this.addUserContext(runId, answer)
-		this.changed()
+		const { text } = submission
+		if (!text.trim() && !images?.length && !files?.length) return
+		const entry: AutomationUserContext = { text, images, files, afterStep: lastStartedStep(run) }
+		this.addUserContext(runId, entry)
+		await this.changed()
+		await this.writeRow(run, answerRow(entry))
 	}
 
-	async answerStepQuestion(runId: string, threadId: string, text: string): Promise<void> {
+	async answerStepQuestion(runId: string, threadId: string, text: string, decisionId?: string): Promise<void> {
 		const found = this.threadOf(threadId)
-		if (!found || found.live.run.id !== runId || !found.thread.question || !this.deps.answerThreadQuestion)
+		const asked = found?.thread.question
+		if (
+			!found ||
+			found.live.run.id !== runId ||
+			!asked ||
+			!this.deps.answerThreadQuestion ||
+			(decisionId && asked.decisionId && asked.decisionId !== decisionId)
+		)
 			throw new Error("That step is no longer asking a question. Open its thread to see what it needs.")
 		if (!text.trim()) throw new Error("Enter an answer first.")
-		await this.deps.answerThreadQuestion(threadId, text)
+		await this.deps.answerThreadQuestion(threadId, text, decisionId ?? asked.decisionId)
 	}
 
 	async markSeen(runId: string): Promise<void> {
@@ -1652,15 +1976,16 @@ export class AutomationRunner {
 		const run = this.runById(runId)
 		if (!run) return
 		run.seenAt = this.now()
-		this.changed()
+		await this.changed()
 	}
 
 	async pause(runId: string): Promise<void> {
 		await this.load()
+		await this.assertNotElsewhere(runId)
 		const live = this.live.get(runId)
 		if (!live || !isLiveRun(live.run)) return
 		this.pauseLive(live)
-		this.changed()
+		await this.changed()
 	}
 
 	private pauseLive(live: LiveRun): void {
@@ -1694,6 +2019,8 @@ export class AutomationRunner {
 	/** Holds the run while history stops work and deletes the thread tree. */
 	async stopForDeletion(runId: string): Promise<() => void> {
 		await this.load()
+		if (!this.live.has(runId) && (await this.deps.ownedElsewhere?.(runId)))
+			throw new Error("This automation is running in another VS Code window. Stop it there, then delete it.")
 		if (this.deleting.has(runId)) throw new Error("That run is already being deleted.")
 		this.deleting.add(runId)
 		const release = () => {
@@ -1739,13 +2066,23 @@ export class AutomationRunner {
 		const live = this.live.get(runId)
 		if (!live) {
 			await this.load()
+			await this.assertNotElsewhere(runId)
+			if (this.runById(runId)?.status !== "paused") return
+			// A run paused in another window is that window's to stop.
+			const claimed = this.deps.claim ? await this.deps.claim(runId) : {}
+			if (!claimed) throw new Error(RUNNING_ELSEWHERE)
+			if (claimed.run) {
+				const saved = this.adopt(claimed.run)
+				this.runs = this.runs.map((entry) => (entry.id === runId ? saved : entry))
+			}
 			const paused = this.runById(runId)
-			if (paused?.status !== "paused") return
+			if (paused?.status !== "paused" || this.live.has(runId)) return
 			paused.status = "stopped"
 			paused.endedAt = this.now()
 			paused.error = options.error
 			paused.pausedAt = undefined
 			for (const step of paused.steps) {
+				step.decisionId = undefined
 				if (step.status === "running" || step.status === "waiting") step.status = "stopped"
 				for (const thread of step.threads) {
 					if (thread.status === "running" || thread.status === "waiting") thread.status = "stopped"
@@ -1772,6 +2109,7 @@ export class AutomationRunner {
 			if (step.status === "running" || step.status === "waiting") {
 				step.status = "stopped"
 				step.endedAt = live.run.endedAt
+				step.decisionId = undefined
 			}
 			for (const thread of step.threads) {
 				if (thread.threadId && (thread.status === "running" || thread.status === "waiting")) running.push(thread.threadId)

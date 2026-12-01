@@ -605,11 +605,14 @@ export class Controller {
 		createTask: (title, ticket) =>
 			this.createTaskGroup({ title, tags: ticket ? [{ kind: "ticket", value: ticket, source: "user" }] : [] }),
 		startThread: (input) => this.startAutomationThread(input),
-		createRunThread: (run, context) => this.createAutomationRunThread(run, context),
+		createRunThread: (run, context, threadId) => this.createAutomationRunThread(run, context, threadId),
+		newThreadId: () => createSessionId(),
+		threadExists: async (id) => !!(await this.taskHistory.findHistoryItem(id)),
 		writeRunRow: (threadId, runId, row) => this.writeAutomationRow(threadId, runId, row),
+		prepareThreadReply: (id) => this.loadAutomationStepThread(id),
 		sendThreadMessage: (id, answer) => this.sendAutomationStepReply(id, answer),
 		readThreadQuestion: (id) => this.readAutomationStepQuestion(id),
-		answerThreadQuestion: (id, text) => this.answerAutomationStepQuestion(id, text),
+		answerThreadQuestion: (id, text, decisionId) => this.answerAutomationStepQuestion(id, text, decisionId),
 		askForOutputs: (threadId, names) => this.askForAutomationOutputs(threadId, names),
 		saveOutputNote: async (groupId, thread, output, value) => {
 			const slug = await this.notebookStore.saveAutomationOutput(groupId, thread.threadId, thread.title, {
@@ -2052,7 +2055,8 @@ export class Controller {
 		}
 		await this.setRemoteConfigCoreIntegration(undefined)
 		this.isDisposed = true
-		await this.automations?.flushed()
+		// Writes the runs and gives up this window's lease, so another window can take over its runs.
+		await this.automations?.dispose()
 		await this.taskHistory.flushMetadataWrites()
 		// Tear down the debounced state-post machinery before downstream resources
 		// are disposed below — see StatePostDebouncer.dispose().
@@ -5392,6 +5396,11 @@ export class Controller {
 		return this.diffEdits.approveInWorktree(toolCallId, toolName, input, cwd, threadId)
 	}
 
+	/**
+	 * Hands what the user sent in an automation thread to its run. `threadId` is the thread it was sent
+	 * from, not whichever is focused by now: switching threads mid-send must neither drop it nor send it
+	 * somewhere else. False when the thread isn't an automation thread.
+	 */
 	async submitAutomationResponse(
 		threadId: string,
 		submission: AutomationSubmission,
@@ -5400,7 +5409,6 @@ export class Controller {
 	): Promise<boolean> {
 		const automation = await this.automationForThread(threadId)
 		if (!automation) return false
-		if (this.task?.taskId !== threadId) return true
 		await this.automations.runner.submitToRun(automation.runId, submission, decisionId, selectedOption)
 		await this.automations.flushed()
 		return true
@@ -5419,9 +5427,14 @@ export class Controller {
 		return run ? { runId: run.id, name: run.automation } : (await this.taskHistory?.findHistoryItem?.(threadId))?.automation
 	}
 
-	private async createAutomationRunThread(run: AutomationRun, context: AutomationStartContext): Promise<string> {
+	private async createAutomationRunThread(
+		run: AutomationRun,
+		context: AutomationStartContext,
+		threadId?: string,
+	): Promise<string> {
 		const cwd = await this.getWorkspaceRoot()
-		const sessionId = createSessionId()
+		// The run saved this id before asking for the thread, so a crash in between can be told apart.
+		const sessionId = threadId ?? createSessionId()
 		const mode = "plan"
 		const config = await this.sessionConfigBuilder.build({ cwd, mode })
 		config.sessionId = sessionId
@@ -5493,8 +5506,10 @@ export class Controller {
 					text: row.answer.text,
 					images: row.answer.images,
 					files: row.answer.files,
+					// Keyed to its round, so a repair after a crash never writes the answer twice.
+					...(row.decisionId ? { decisionId: `${row.decisionId}#answer` } : {}),
 				}
-				options = { answerTo: row.decisionId, selected: row.selected }
+				options = { answerTo: row.decisionId, selected: row.selected, unique: !!row.decisionId }
 				break
 			case "output":
 				message = {
@@ -5520,7 +5535,9 @@ export class Controller {
 			if (this.automationThreadStatuses[run.threadId] !== status) this.sessions.setStatus(run.threadId, status)
 			const context = this.taskSessions.get(run.threadId)
 			if (!context) continue
-			const waiting = run.steps.some((step) => step.kind === "checkpoint" && step.status === "waiting")
+			// A paused run doesn't take answers (resume first), so its question's options aren't live.
+			const waiting =
+				run.status !== "paused" && run.steps.some((step) => step.kind === "checkpoint" && step.status === "waiting")
 			const anchor = waiting
 				? context.task.messageStateHandler
 						.getClineMessages()
@@ -5552,19 +5569,28 @@ export class Controller {
 		const decision = this.pendingAutomationStepQuestion(threadId)
 		if (!decision) return undefined
 		const data: ClineAskQuestion = JSON.parse(decision.message.text ?? "{}")
-		return typeof data.question === "string" ? { text: data.question, options: data.options ?? [] } : undefined
+		return typeof data.question === "string"
+			? { text: data.question, options: data.options ?? [], decisionId: decision.id }
+			: undefined
 	}
 
-	private async answerAutomationStepQuestion(threadId: string, text: string): Promise<void> {
+	/** Answers the step thread's pending question, and only the one the user saw when `decisionId` says which. */
+	private async answerAutomationStepQuestion(threadId: string, text: string, decisionId?: string): Promise<void> {
 		const context = this.taskSessions.get(threadId)
 		const decision = this.pendingAutomationStepQuestion(threadId)
-		if (!context || !decision || !context.interactions.resolvePendingAskQuestion(text, decision.id))
+		if (
+			!context ||
+			!decision ||
+			(decisionId && decision.id !== decisionId) ||
+			!context.interactions.resolvePendingAskQuestion(text, decision.id)
+		)
 			throw new Error("That step is no longer asking a question.")
 		await this.taskHistory.markUserMessage(threadId, text)
 		await this.postStateToWebview()
 	}
 
-	private async sendAutomationStepReply(threadId: string, answer: AutomationSubmission): Promise<void> {
+	/** Loads a step's thread (it may have been unloaded) so it can take a reply. */
+	private async loadAutomationStepThread(threadId: string): Promise<void> {
 		this.sessions.assertTaskAvailable(threadId)
 		const item = await this.taskHistory.findHistoryItem(threadId)
 		if (!item) throw new Error("The step's thread was deleted. Resume from that step.")
@@ -5600,6 +5626,10 @@ export class Controller {
 				this.sessions.setRunning(false, threadId)
 			})
 		}
+	}
+
+	private async sendAutomationStepReply(threadId: string, answer: AutomationSubmission): Promise<void> {
+		await this.loadAutomationStepThread(threadId)
 		if (this.sessions.getSession(threadId)?.isRunning) throw new Error("Wait for the step's thread to finish its turn.")
 		await this.sendToBackgroundThread(threadId, answer.text, answer.images, answer.files, answer.provenance)
 	}
@@ -5936,10 +5966,9 @@ export class Controller {
 		const workspace = await this.getWorkspaceRoot()
 		const worktrees = this.threadWorktrees
 		return {
+			// Every record, past any display page: an old thread in the task goes with it too.
 			listThreads: async () =>
-				(await this.taskHistory.listHistory({ hydrate: false, includeSubagents: true })).map(
-					sessionHistoryRecordToHistoryItem,
-				),
+				(await this.taskHistory.listModelSelectionDependencies()).map(sessionHistoryRecordToHistoryItem),
 			isLoaded: (threadId) => !!this.sessions.getSession(threadId),
 			isRunning: (threadId) => !!this.sessions.getSession(threadId)?.isRunning,
 			usesTaskWorktree: (threadId) => this.usesTaskWorktree(threadId),
@@ -6598,7 +6627,20 @@ export class Controller {
 		return true
 	}
 
-	async interjectPrompt(text: string, images?: string[], files?: string[], provenance?: ComposerProvenance): Promise<void> {
+	async interjectPrompt(
+		text: string,
+		images?: string[],
+		files?: string[],
+		provenance?: ComposerProvenance,
+		fromTaskId?: string,
+	): Promise<void> {
+		// Bound to the thread the draft came from: if focus moved, the draft goes back to the composer.
+		if (fromTaskId && this.task?.taskId !== fromTaskId)
+			throw new Error("You switched threads before Interject went out. Your message is back in the composer.")
+		if (this.automations && (await this.focusedAutomation()))
+			throw new Error("An automation thread never talks to a model. Send adds context for its next steps.")
+		if (fromTaskId && this.task?.taskId !== fromTaskId)
+			throw new Error("You switched threads before Interject went out. Your message is back in the composer.")
 		if (this.subagentThreads?.has(this.task?.taskId ?? "")) throw new Error("Subagent threads are read-only.")
 		this.sessions.assertTaskAvailable(this.task?.taskId)
 		if (!text.trim() && !images?.length && !files?.length) throw new Error("Interject requires content")

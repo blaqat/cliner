@@ -122,6 +122,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 				onLastRowContentChange={onLastRowContentChange}
 				onSetQuote={onSetQuote}
 				onToggleExpand={onToggleExpand}
+				pickOption={messageHandlers.handlePickOption}
 				reasoningContent={reasoningData.reasoning}
 				responseStarted={reasoningData.responseStarted}
 				retryFailedRequest={messageHandlers.retryFailedRequest}

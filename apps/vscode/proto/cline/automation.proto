@@ -63,6 +63,8 @@ message AnswerAutomationQuestionRequest {
   bool choice = 5;
   repeated string images = 6;
   repeated string files = 7;
+  // The round the user saw (the step's decisionId); an answer meant for an earlier round is refused.
+  optional string decision_id = 2002;
 }
 
 message AnswerStepQuestionRequest {
@@ -71,6 +73,8 @@ message AnswerStepQuestionRequest {
   // The step thread that asked.
   string thread_id = 3;
   string text = 4;
+  // The question the user saw (the thread question's decisionId); an answer meant for another one is refused.
+  optional string decision_id = 2003;
 }
 
 message AutomationInfo {

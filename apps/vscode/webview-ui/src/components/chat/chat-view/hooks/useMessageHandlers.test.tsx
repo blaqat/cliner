@@ -79,7 +79,9 @@ vi.mock("@shared/proto/cline/common", () => ({
 
 // useExtensionState supplies turnState (+ backgroundCommandRunning, mode) to the hook.
 let mockTurnState: TurnState | undefined
-let mockCurrentTaskItem: { id: string; parentTaskId?: string; isSubagent?: boolean } | undefined
+let mockCurrentTaskItem:
+	| { id: string; parentTaskId?: string; isSubagent?: boolean; automation?: { runId: string; name: string } }
+	| undefined
 let mockCheckpointRestoreInput: { sessionId: string } | undefined
 let mockMode: "plan" | "act" = "act"
 vi.mock("@/context/ExtensionStateContext", () => ({
@@ -2126,5 +2128,78 @@ describe("side composer commands", () => {
 			await result.current.handleSendMessage("/side hello", [], [])
 		})
 		expect(state.setInputValue).toHaveBeenLastCalledWith("/side hello")
+	})
+})
+
+describe("useMessageHandlers — automation threads", () => {
+	beforeEach(() => {
+		askResponse.mockReset()
+		askResponse.mockResolvedValue(undefined)
+		interjectPrompt.mockReset()
+		interjectPrompt.mockResolvedValue(undefined)
+		mockTurnState = undefined
+	})
+	afterEach(() => {
+		mockCurrentTaskItem = undefined
+	})
+
+	const draft = {
+		revision: 3,
+		text: "only staging",
+		quotes: [],
+		messageTags: [],
+		images: ["shot.png"],
+		files: ["/notes.md"],
+		authorizedThreadIds: [],
+	}
+
+	it("sends a picked option with the composer's text and attachments, each apart", async () => {
+		mockCurrentTaskItem = { id: "auto-root", automation: { runId: "run-1", name: "ship" } }
+		const state = makeChatState(completedConversation, { getDraftSnapshot: vi.fn(() => draft) })
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, state))
+		await act(async () => {
+			await result.current.handlePickOption?.("Ship", "round-1")
+		})
+		expect(askResponse).toHaveBeenCalledWith(
+			expect.objectContaining({
+				taskId: "auto-root",
+				decisionId: "round-1",
+				selectedOption: "Ship",
+				text: "only staging",
+				images: ["shot.png"],
+				files: ["/notes.md"],
+			}),
+		)
+		expect(state.setSelectedImages).toHaveBeenCalledWith([])
+	})
+
+	it("puts the draft back when the run turns the pick away", async () => {
+		mockCurrentTaskItem = { id: "auto-root", automation: { runId: "run-1", name: "ship" } }
+		askResponse.mockRejectedValue(new Error("This automation is paused. Resume it, then answer its question."))
+		const state = makeChatState(completedConversation, { getDraftSnapshot: vi.fn(() => draft) })
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, state))
+		await act(async () => {
+			await expect(result.current.handlePickOption?.("Ship", "round-1")).rejects.toThrow("paused")
+		})
+		expect(state.setInputValue).toHaveBeenLastCalledWith("only staging")
+		expect(state.setSelectedImages).toHaveBeenLastCalledWith(["shot.png"])
+		expect(state.setSelectedFiles).toHaveBeenLastCalledWith(["/notes.md"])
+	})
+
+	it("sends Interject in an automation thread to its run, and names the thread Interject came from elsewhere", async () => {
+		mockCurrentTaskItem = { id: "auto-root", automation: { runId: "run-1", name: "ship" } }
+		const automation = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))
+		await act(async () => {
+			await automation.result.current.handleInterject("More context", [], [])
+		})
+		expect(interjectPrompt).not.toHaveBeenCalled()
+		expect(askResponse).toHaveBeenCalledWith(expect.objectContaining({ taskId: "auto-root", text: "More context" }))
+
+		mockCurrentTaskItem = { id: "plain" }
+		const plain = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))
+		await act(async () => {
+			await plain.result.current.handleInterject("Now", [], [])
+		})
+		expect(interjectPrompt).toHaveBeenCalledWith(expect.objectContaining({ taskId: "plain", text: "Now" }))
 	})
 })

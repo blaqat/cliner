@@ -400,14 +400,23 @@ export async function deleteTaskGroupWithThreads(
 				removed += 1
 			}
 			if (blocked) return { deleted: false, blocked }
-			// The task goes first: a window showing one of its threads then lands home, not on a task that's about to go.
-			// If it can't go, its threads stay too.
+			// The threads go first, leaves before what they belong to, and the task last: if a thread can't go,
+			// the task stays with what's left, so the same delete can simply be tried again.
+			if (ids.size) {
+				try {
+					await deps.deleteThreads([...ids])
+				} catch (error) {
+					return { deleted: false, blocked: `Couldn’t delete every thread (${message(error)}). The task stays.` }
+				}
+			}
 			try {
 				await deps.deleteGroup(groupId)
 			} catch (error) {
-				return { deleted: false, blocked: `Couldn’t delete the task (${message(error)}).${alreadyRemoved(removed)}` }
+				return {
+					deleted: false,
+					blocked: `Couldn’t delete the task (${message(error)}).${ids.size ? " Its threads were deleted; try again to delete the task." : alreadyRemoved(removed)}`,
+				}
 			}
-			if (ids.size) await deps.deleteThreads([...ids])
 			return { deleted: true }
 		} finally {
 			for (const release of releases) release()

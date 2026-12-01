@@ -18,6 +18,7 @@ import type { McpHub } from "@/services/mcp/McpHub"
 import type { TelemetryService } from "@/services/telemetry/TelemetryService"
 import { Logger } from "@/shared/services/Logger"
 import { collapseBuiltinSlashCommands } from "./builtin-slash-commands"
+import { withFileLock } from "./file-lock"
 import { deleteLegacyTask, readApiConversationHistory, readTaskHistory, readUiMessages, taskDirPath } from "./legacy-state-reader"
 import {
 	appendLegacyResumeWarning,
@@ -64,6 +65,11 @@ export interface TaskUsage {
 export interface SdkTaskHistoryOptions {
 	/** Database directory to observe when the host uses custom storage. */
 	databaseDir?: string
+	/**
+	 * Where metadata writes take their cross-window locks (default: `locks` next to the database). Every
+	 * window must use the same place.
+	 */
+	metadataLockDir?: string
 	resolveNotebookChanges?: (taskId: string, messages: ClineMessage[]) => Promise<ClineMessage[]>
 	beforeDeleteSession?: (taskId: string) => Promise<void>
 	stopAutomationForDeletion?: (runId: string) => Promise<() => void>
@@ -98,6 +104,31 @@ export interface CloudHistorySource {
 
 type SdkTaskHistoryListOptions = ClineCoreListHistoryOptions & {
 	offset?: number
+}
+
+interface DeletionPlan {
+	/** Every thread to delete, leaves first. */
+	ids: string[]
+	/** Automation threads being deleted, with their run ids. */
+	automations: Map<string, string>
+	/** Who each descendant belongs to: its automation thread, or the thread that runs a subagent. */
+	owners: Map<string, string>
+	/** Protected step threads moved out from under their automation thread instead of deleted, with that thread. */
+	detach: Map<string, string>
+}
+
+/** Some threads couldn't be deleted; they and what they belong to are still there to try again. */
+export class ThreadsNotDeletedError extends Error {
+	constructor(
+		readonly ids: string[],
+		reason?: string,
+	) {
+		super(
+			`${ids.length === 1 ? "1 thread" : `${ids.length} threads`} couldn't be deleted${reason ? ` (${reason})` : ""}, so ${
+				ids.length === 1 ? "it stays" : "they stay"
+			} with what ${ids.length === 1 ? "it belongs" : "they belong"} to. Try deleting again.`,
+		)
+	}
 }
 
 function metadataNumber(metadata: SessionHistoryRecord["metadata"] | undefined, key: string): number | undefined {
@@ -1038,9 +1069,19 @@ export class SdkTaskHistory {
 		})
 	}
 
+	/**
+	 * Runs a read-modify-write of a thread's metadata after the earlier ones in this window, and while no
+	 * other window is writing that thread's metadata. The store replaces metadata whole, so without the
+	 * lock another window could read, wait, and then write back an older copy over a row or a rename
+	 * saved in between.
+	 */
 	private serializeMetadataWrite<T>(taskId: string, operation: () => Promise<T>): Promise<T> {
 		const previous = this.selectionWrites.get(taskId) ?? Promise.resolve()
-		const write = previous.catch(() => {}).then(operation)
+		const lockDir = path.join(
+			this.options.metadataLockDir ?? path.join(this.options.databaseDir ?? resolveDbDataDir(), "locks"),
+			`metadata-${encodeURIComponent(taskId)}`,
+		)
+		const write = previous.catch(() => {}).then(() => withFileLock(lockDir, operation))
 		this.selectionWrites.set(taskId, write)
 		void write
 			.finally(() => {
@@ -1258,48 +1299,102 @@ export class SdkTaskHistory {
 		return this.deleteTasksFromState([id])
 	}
 
-	/** Includes every step thread ever started by the run and its subagents. An item's run has its own root. */
-	private async expandAutomationDeletion(
+	/**
+	 * What deleting `ids` deletes. An automation thread brings every step thread of its run that still sits
+	 * under it, and their subagents; an item's run has its own root and stays. Threads `keep` protects (a
+	 * favorite) stay with their subagents, and are moved out from under the automation thread first.
+	 * Requested roots are read directly and descendants from every record, so an old automation past any
+	 * listing limit still stops its run and takes its threads.
+	 */
+	private async planDeletion(
 		ids: string[],
 		releases: Array<(() => void) | undefined>,
-	): Promise<{
-		ids: string[]
-		automations: Map<string, string>
-	}> {
-		const requested = new Set(ids)
+		keep: (item: HistoryItem) => boolean = () => false,
+	): Promise<DeletionPlan> {
+		const requested = [...new Set(ids)]
 		const automations = new Map<string, string>()
-		if (!this.options.stopAutomationForDeletion) return { ids: [...requested], automations }
-		const records = await this.listHistory({ hydrate: false, includeSubagents: true })
-		for (const record of records) {
-			const { id, automation } = sessionHistoryRecordToHistoryItem(record)
-			if (automation && requested.has(id)) automations.set(id, automation.runId)
+		const plan: DeletionPlan = { ids: requested, automations, owners: new Map(), detach: new Map() }
+		if (!this.options.stopAutomationForDeletion) return plan
+		for (const id of requested) {
+			if (this.isCloudTask(id)) continue
+			const record = await this.withHistoryHost((host) => host.get(id)).catch(() => undefined)
+			const automation = record ? sessionHistoryRecordToHistoryItem(record as SessionHistoryRecord).automation : undefined
+			if (automation) automations.set(id, automation.runId)
 		}
-		if (!automations.size) return { ids: [...requested], automations }
+		if (!automations.size) return plan
 		for (const runId of automations.values()) releases.push(await this.options.stopAutomationForDeletion(runId))
-		const history = (await this.listHistory({ hydrate: false, includeSubagents: true })).map(
+		const history = (await this.listHistory({ hydrate: false, includeSubagents: true, limit: Number.MAX_SAFE_INTEGER })).map(
 			sessionHistoryRecordToHistoryItem,
 		)
-		const runIds = new Set(automations.values())
-		const descendants = new Set<string>()
-		for (const item of history) if (item.automationStep && runIds.has(item.automationStep.runId)) descendants.add(item.id)
-		// SDK records carry the runtime owner even for subagents nested under a subagent.
+		const owners = plan.owners
+		// A step belongs to the automation thread it still sits under; one moved elsewhere is no longer its.
 		for (const item of history) {
-			if (item.isSubagent && descendants.has(item.runtimeOwnerTaskId ?? item.parentTaskId ?? "")) descendants.add(item.id)
+			const root = item.parentTaskId
+			if (item.isSubagent || !item.automationStep || !root || automations.get(root) !== item.automationStep.runId) continue
+			if (keep(item)) plan.detach.set(item.id, root)
+			else owners.set(item.id, root)
 		}
-		return { ids: [...new Set([...descendants, ...requested])], automations }
+		// Subagents (nested ones too) belong to the thread that runs them.
+		for (let grew = true; grew; ) {
+			grew = false
+			for (const item of history) {
+				const owner = item.runtimeOwnerTaskId ?? item.parentTaskId ?? ""
+				if (!item.isSubagent || owners.has(item.id) || !owners.has(owner)) continue
+				owners.set(item.id, owner)
+				grew = true
+			}
+		}
+		// Leaves first: a thread goes only after everything under it went.
+		const depth = (id: string): number => {
+			const owner = owners.get(id)
+			return owner ? 1 + depth(owner) : 0
+		}
+		plan.ids = [...new Set([...owners.keys(), ...requested])].sort((a, b) => depth(b) - depth(a))
+		return plan
+	}
+
+	/**
+	 * Deletes a plan's threads, leaves first. A thread whose child couldn't be deleted stays, and so does
+	 * its owner, so nothing is left without the thread or run it belongs to; the caller can try again.
+	 * Returns the ids still there.
+	 */
+	private async deletePlanned(plan: DeletionPlan): Promise<{ left: string[]; reason?: string }> {
+		const kept = new Set<string>()
+		let reason: string | undefined
+		// A protected step leaves its automation thread first; if it can't, the automation thread stays too.
+		for (const [id, root] of plan.detach) {
+			try {
+				await this.updateOwnedMetadata(id, "required", () => ({ parentTaskId: "", automationStep: null }))
+			} catch (error) {
+				Logger.error(`[SdkTaskHistory] Couldn't move a kept thread out of its automation: ${id}`, error)
+				reason ??= error instanceof Error ? error.message : String(error)
+				kept.add(root)
+			}
+		}
+		for (const id of plan.ids) {
+			if (kept.has(id)) continue
+			try {
+				await this.deleteSession(id, true)
+				const runId = plan.automations.get(id)
+				if (runId) this.options.automationDeleted?.(runId)
+			} catch (error) {
+				Logger.error(`[SdkTaskHistory] Failed to delete task history item: ${id}`, error)
+				reason ??= error instanceof Error ? error.message : String(error)
+				kept.add(id)
+				for (let owner = plan.owners.get(id); owner; owner = plan.owners.get(owner)) kept.add(owner)
+			}
+		}
+		return { left: plan.ids.filter((id) => kept.has(id)), reason }
 	}
 
 	async deleteTasksFromState(ids: string[]): Promise<HistoryItem[]> {
 		const releases = [...new Set(ids)].map((id) => this.options.sessions.beginTaskDeletion?.(id))
 		try {
-			const batch = await this.expandAutomationDeletion(ids, releases)
-			for (const id of batch.ids) if (!ids.includes(id)) releases.push(this.options.sessions.beginTaskDeletion?.(id))
-			await this.prepareSessionsDeletion(batch.ids)
-			for (const id of batch.ids) {
-				await this.deleteSession(id, true)
-				const runId = batch.automations.get(id)
-				if (runId) this.options.automationDeleted?.(runId)
-			}
+			const plan = await this.planDeletion(ids, releases)
+			for (const id of plan.ids) if (!ids.includes(id)) releases.push(this.options.sessions.beginTaskDeletion?.(id))
+			await this.prepareSessionsDeletion(plan.ids)
+			const { left, reason } = await this.deletePlanned(plan)
+			if (left.length) throw new ThreadsNotDeletedError(left, reason)
 			return (await this.listHistory()).map(sessionHistoryRecordToHistoryItem)
 		} finally {
 			for (const release of releases) release?.()
@@ -1311,38 +1406,28 @@ export class SdkTaskHistory {
 		const releases: Array<(() => void) | undefined> = []
 		try {
 			await this.options.sessions.waitForPendingStarts?.()
-			const history = (await this.listHistory({ hydrate: false })).filter((item) => !this.isCloudTask(item.sessionId))
-			const tasksToDelete = options.preserveFavorites
-				? history.filter(
-						(item) =>
-							!(
-								metadataBoolean(item.metadata, "isFavorited") ??
-								metadataBoolean(item.metadata, "is_favorited") ??
-								false
-							),
-					)
-				: history
+			// Every record, past any display page: "Delete all" means all.
+			const history = (await this.listHistory({ hydrate: false, limit: Number.MAX_SAFE_INTEGER })).filter(
+				(item) => !this.isCloudTask(item.sessionId),
+			)
+			const items = history.map(sessionHistoryRecordToHistoryItem)
+			const favorite = (item: HistoryItem) => !!options.preserveFavorites && !!item.isFavorited
+			// A kept automation thread keeps the step threads under it.
+			const keptRoots = new Set(items.filter((item) => item.automation && favorite(item)).map((item) => item.id))
+			const tasksToDelete = items
+				.filter((item) => !favorite(item) && !(item.automationStep && keptRoots.has(item.parentTaskId ?? "")))
+				.map((item) => ({ sessionId: item.id }))
 
 			// Stop every targeted task before deleting any records.
-			const batch = await this.expandAutomationDeletion(
+			const plan = await this.planDeletion(
 				tasksToDelete.map((item) => item.sessionId),
 				releases,
+				favorite,
 			)
-			for (const id of batch.ids) releases.push(this.options.sessions.beginTaskDeletion?.(id))
-			await this.prepareSessionsDeletion(batch.ids)
-			let deletedCount = 0
-			for (const id of batch.ids) {
-				try {
-					await this.deleteSession(id, true)
-					const runId = batch.automations.get(id)
-					if (runId) this.options.automationDeleted?.(runId)
-					deletedCount += 1
-				} catch (error) {
-					Logger.error(`[SdkTaskHistory] Failed to delete task history item: ${id}`, error)
-				}
-			}
-
-			return deletedCount
+			for (const id of plan.ids) releases.push(this.options.sessions.beginTaskDeletion?.(id))
+			await this.prepareSessionsDeletion(plan.ids)
+			const { left } = await this.deletePlanned(plan)
+			return plan.ids.length - left.length
 		} finally {
 			for (const release of releases) release?.()
 			releaseHistory?.()

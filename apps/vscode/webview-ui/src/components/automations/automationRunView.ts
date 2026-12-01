@@ -161,8 +161,10 @@ export function runStatusLine(run: AutomationRun): string {
 			return `Failed${step ? ` at ${step.title}` : ""}${failure ? `: ${firstLine(failure.message)}` : ""}`
 		}
 		case "stopped": {
+			// Say why when the host did (its cost limit, or VS Code closing), not just where.
 			const at = stepOn(run)
-			return at ? `Stopped at ${at.title}` : "Stopped"
+			const where = at ? `Stopped at ${at.title}` : "Stopped"
+			return run.error ? `${where}: ${firstLine(run.error)}` : where
 		}
 	}
 }
@@ -178,9 +180,9 @@ export function firstLine(text: string, max = 140): string {
 
 export type RunQuestion =
 	/** An Ask you step: answered with answerAutomationQuestion. */
-	| { kind: "ask"; stepId: string; text: string; options: string[]; replyTo?: string }
+	| { kind: "ask"; stepId: string; text: string; options: string[]; replyTo?: string; decisionId?: string }
 	/** A step thread's ask_followup_question: answered with answerStepQuestion. */
-	| { kind: "thread"; stepId: string; threadId: string; text: string; options: string[] }
+	| { kind: "thread"; stepId: string; threadId: string; text: string; options: string[]; decisionId?: string }
 	/** A tool approval or missing outputs: only "Go to it" (never answered from outside). */
 	| { kind: "approval"; stepId: string; threadId?: string; text: string }
 	/** A For each item's run needs you: it's answered in that item's automation thread. */
@@ -201,6 +203,7 @@ export function runQuestion(run: AutomationRun): RunQuestion | undefined {
 				stepId: step.id,
 				text: step.question?.trim() || "Pick how to go on",
 				options: askOptions(step),
+				decisionId: step.decisionId,
 			}
 		const item = step.items?.find((candidate) => candidate.status === "waiting")
 		if (item) return { kind: "item", stepId: step.id, runId: item.runId, text: `${item.label} needs you` }
@@ -213,6 +216,7 @@ export function runQuestion(run: AutomationRun): RunQuestion | undefined {
 					threadId: thread.threadId,
 					text: thread.question.text,
 					options: thread.question.options,
+					decisionId: thread.question.decisionId,
 				}
 			return {
 				kind: "approval",
@@ -318,6 +322,14 @@ export function automationComposerState(run: AutomationRun | undefined, name: st
 		return {
 			kind: "ended",
 			reason: `This automation has ended. Run it again from ⋯ or start /${name} in a thread.`,
+		}
+	// Paused, Send adds context, and does so the same way after a restart; the question waits for Resume.
+	if (run.status === "paused")
+		return {
+			kind: "context",
+			placeholder: run.steps.some((step) => step.kind === "checkpoint" && step.status === "waiting")
+				? "Paused: add context for the next steps, or resume to answer"
+				: "Paused: add context for the next steps",
 		}
 	const question = runQuestion(run)
 	if (question?.kind === "ask") return { kind: "answer", placeholder: "Answer, or pick an option above" }

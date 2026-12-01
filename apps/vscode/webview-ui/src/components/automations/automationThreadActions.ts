@@ -15,16 +15,22 @@ export function pauseRun(runId: string): Promise<unknown> {
 	return AutomationServiceClient.pauseAutomationRun(StringRequest.create({ value: runId }))
 }
 
-/** Answers a run's Ask you step from outside its thread: a choice, or typed text. */
-export function answerAsk(runId: string, stepId: string, text: string, choice: boolean): Promise<unknown> {
+/**
+ * Answers a run's Ask you step from outside its thread: a choice, or typed text. `decisionId` is the round
+ * the button showed, so a stale button can't answer a later round.
+ */
+export function answerAsk(runId: string, stepId: string, text: string, choice: boolean, decisionId?: string): Promise<unknown> {
 	return AutomationServiceClient.answerAutomationQuestion(
-		AnswerAutomationQuestionRequest.create({ runId, stepId, text, choice }),
+		AnswerAutomationQuestionRequest.create({ runId, stepId, text, choice, decisionId }),
 	)
 }
 
-/** Answers a step thread's pending question through the thread's own response path. */
-export function answerThreadQuestion(runId: string, threadId: string, text: string): Promise<unknown> {
-	return AutomationServiceClient.answerStepQuestion(AnswerStepQuestionRequest.create({ runId, threadId, text }))
+/**
+ * Answers a step thread's pending question through the thread's own response path. `decisionId` is the
+ * question the button showed, so a stale button can't answer the thread's next question.
+ */
+export function answerThreadQuestion(runId: string, threadId: string, text: string, decisionId?: string): Promise<unknown> {
+	return AutomationServiceClient.answerStepQuestion(AnswerStepQuestionRequest.create({ runId, threadId, text, decisionId }))
 }
 
 /** The user opened the automation thread: a failure it had is seen. Best effort. */

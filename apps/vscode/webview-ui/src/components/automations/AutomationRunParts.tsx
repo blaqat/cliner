@@ -163,8 +163,8 @@ export function RunQuestionLine({
 		setError("")
 		const sent =
 			question.kind === "ask"
-				? answerAsk(run.id, question.stepId, option, true)
-				: answerThreadQuestion(run.id, question.threadId, option)
+				? answerAsk(run.id, question.stepId, option, true, question.decisionId)
+				: answerThreadQuestion(run.id, question.threadId, option, question.decisionId)
 		sent.catch((err) => setError(errorText(err))).finally(() => setSending(undefined))
 	}
 	const options = question.kind === "ask" || question.kind === "thread" ? question.options : []

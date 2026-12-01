@@ -94,6 +94,8 @@ interface ChatRowProps {
 	onLastRowContentChange: () => void
 	inputValue?: string
 	sendMessageFromChatRow?: (text: string, images: string[], files: string[]) => void
+	/** Answers an automation thread's question with an option and the composer's draft. */
+	pickOption?: (option: string, decisionId?: string) => Promise<void>
 	onSetQuote: (text: string) => void
 	onCancelCommand?: () => void
 	mode?: Mode
@@ -185,6 +187,7 @@ export const ChatRowContent = memo(
 		isLast,
 		inputValue,
 		sendMessageFromChatRow,
+		pickOption,
 		onSetQuote,
 		onCancelCommand,
 		onLastRowContentChange,
@@ -1299,6 +1302,7 @@ export const ChatRowContent = memo(
 										decisionId={message.decisionId}
 										inputValue={inputValue}
 										isActive={isOptionsAskActive(message, turnState, isLast, lastModifiedMessage)}
+										onPick={currentTaskItem?.automation ? pickOption : undefined}
 										options={options}
 										selected={selected}
 										taskId={currentTaskItem?.id}

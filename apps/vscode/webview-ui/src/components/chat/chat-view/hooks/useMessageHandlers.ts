@@ -929,14 +929,66 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 		[sendDraftVia],
 	)
 
-	// Interject: stop the focused task's current turn and send the draft as the next turn.
+	// An option picked in an automation thread: the option and the composer's draft (text, images, files)
+	// go to the run together but apart, so the run sees what was picked and what was said with it. The draft
+	// is cleared while it's sent and comes back if the run turns it away.
+	const handlePickOption = useCallback(
+		async (option: string, decisionId?: string) => {
+			const draft = chatState.getDraftSnapshot()
+			const typed = draft.quotes.length ? formatMessageWithQuotes(draft.text.trim(), draft.quotes) : draft.text.trim()
+			setInputValue("")
+			setQuotes([])
+			setMessageTags([])
+			setSelectedImages([])
+			setSelectedFiles([])
+			try {
+				await TaskServiceClient.askResponse(
+					AskResponseRequest.create({
+						taskId: currentTaskItem?.id,
+						decisionId,
+						responseType: "messageResponse",
+						selectedOption: option,
+						text: typed,
+						images: draft.images,
+						files: draft.files,
+						provenance: typed ? composerGrants(draft.text, draft).provenance : undefined,
+					}),
+				)
+			} catch (error) {
+				setInputValue(draft.text)
+				setQuotes(draft.quotes)
+				setMessageTags(draft.messageTags)
+				setSelectedImages(draft.images)
+				setSelectedFiles(draft.files)
+				throw error
+			}
+		},
+		[
+			chatState,
+			currentTaskItem?.id,
+			composerGrants,
+			setInputValue,
+			setQuotes,
+			setMessageTags,
+			setSelectedImages,
+			setSelectedFiles,
+		],
+	)
+
+	// Interject: stop the focused task's current turn and send the draft as the next turn. The request names
+	// the thread it came from, so the host refuses it (and the draft comes back) if focus moved meanwhile.
 	const handleInterject = useCallback(
 		async (text: string, images: string[], files: string[]) => {
+			// An automation thread has no turn to interrupt: the draft goes to its run like Send.
+			if (currentTaskItem?.automation) return handleSendMessage(text, images, files)
+			const taskId = currentTaskItem?.id
 			await sendDraftVia(text, images, files, (message, provenance) =>
-				TaskServiceClient.interjectPrompt(InterjectPromptRequest.create({ text: message, provenance, images, files })),
+				TaskServiceClient.interjectPrompt(
+					InterjectPromptRequest.create({ text: message, provenance, images, files, taskId }),
+				),
 			).catch((error) => console.error("Failed to interject:", error))
 		},
-		[sendDraftVia],
+		[sendDraftVia, currentTaskItem?.id, currentTaskItem?.automation, handleSendMessage],
 	)
 
 	// Side thread (Alt+Enter): fork the focused task at `messageTs` (default: the latest message)
@@ -973,6 +1025,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 		handleSendMessage,
 		handleSendInBackground,
 		handleInterject,
+		handlePickOption,
 		handleAside,
 		executeButtonAction,
 		handleTaskCloseButtonClick,

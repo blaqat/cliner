@@ -31,6 +31,7 @@ export const OptionsButtons = ({
 	inputValue,
 	decisionId,
 	taskId,
+	onPick,
 }: {
 	options?: string[]
 	selected?: string
@@ -38,6 +39,11 @@ export const OptionsButtons = ({
 	inputValue?: string
 	decisionId?: string
 	taskId?: string
+	/**
+	 * Sends the pick itself, with the composer's whole draft (an automation thread's runner keeps the
+	 * option, the text and the attachments apart). Without it, the option and typed text go as one answer.
+	 */
+	onPick?: (option: string, decisionId?: string) => Promise<void>
 }) => {
 	const optionItems = options ?? []
 	const optionsKey = optionItems.join("\u0000")
@@ -80,6 +86,10 @@ export const OptionsButtons = ({
 						}
 						setOptimisticSelection({ key: optimisticSelectionKey, option })
 						try {
+							if (onPick) {
+								await onPick(option, decisionId)
+								return
+							}
 							await TaskServiceClient.askResponse(
 								AskResponseRequest.create({
 									decisionId,
