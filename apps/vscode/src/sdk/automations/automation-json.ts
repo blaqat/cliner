@@ -56,6 +56,7 @@ function step(raw: unknown): AutomationStep | undefined {
 				question: str(entry.question),
 				choicesFrom: str(entry.choicesFrom),
 				choices: list(entry.choices).map(str).filter(Boolean),
+				...(str(entry.replyTo) ? { replyTo: str(entry.replyTo) } : {}),
 			}
 		case "each":
 			return {
@@ -106,5 +107,6 @@ export function parseDefinitionJson(json: string): AutomationDefinition {
 			.filter((item): item is AutomationStep => !!item),
 		...(typeof entry.costLimit === "number" && Number.isFinite(entry.costLimit) ? { costLimit: entry.costLimit } : {}),
 		...(entry.keepNotes === true ? { keepNotes: true } : {}),
+		...(str(entry.output).trim() ? { output: str(entry.output) } : {}),
 	}
 }
