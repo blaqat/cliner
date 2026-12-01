@@ -110,6 +110,7 @@ export interface SdkTaskStartCoordinatorOptions {
 		provenance?: ComposerProvenance
 		background: boolean
 		reason: string
+		automationStep?: HistoryItem["automationStep"]
 	}) => void
 	postStateToWebview: () => Promise<void>
 }
@@ -139,6 +140,9 @@ export class SdkTaskStartCoordinator {
 			/** Caller-supplied title, saved with the first turn rather than renamed before persistence. */
 			title?: string
 			onSessionId?: (id: string) => void
+			parentTaskId?: string
+			automationStep?: HistoryItem["automationStep"]
+			waitToSend?: () => boolean | Promise<boolean>
 		},
 	): Promise<string | undefined> {
 		Logger.log(`[SdkController] initTask called: "${prompt?.substring(0, 50)}"`)
@@ -191,6 +195,7 @@ export class SdkTaskStartCoordinator {
 					)
 					// No task/session id exists yet, so this preflight auth UI path is
 					// intentionally not recorded as task-joinable provider error telemetry.
+					if (options?.automationStep) throw new Error("Sign in to Cline under Models to run this step.")
 					this.options.emitClineAuthError(prompt, options?.provenance)
 					return undefined
 				}
@@ -249,6 +254,9 @@ export class SdkTaskStartCoordinator {
 					apiSelection,
 					...(options?.taskGroupId ? { taskGroupId: options.taskGroupId } : {}),
 					...(options?.title?.trim() ? { threadTitle: options.title.trim() } : {}),
+					...(options?.automationStep
+						? { parentTaskId: options.parentTaskId, automationStep: options.automationStep }
+						: {}),
 					// The record is first saved during the first send, so a write after this start would find nothing to tag.
 					...(autoTags ? { tags: autoTags } : {}),
 				}
@@ -304,6 +312,9 @@ export class SdkTaskStartCoordinator {
 					lastLine: { author: "user" as const, text: (prompt ?? "").replace(/\s+/g, " ").trim().slice(0, 160) },
 					apiSelection,
 					taskGroupId: options?.taskGroupId,
+					...(options?.automationStep
+						? { parentTaskId: options.parentTaskId, automationStep: options.automationStep }
+						: {}),
 				}
 				await this.options.taskHistory.updateTaskHistoryItem(newHistoryItem).catch((error) => {
 					Logger.warn(`[SdkController] Could not save initial thread history for ${taskSessionId}:`, error)
@@ -321,6 +332,7 @@ export class SdkTaskStartCoordinator {
 					// Linked messages are only known once resolved: put them on the first message as chips.
 					const { references } = parseMessageReferences(resolvedTask)
 					if (references.length) messageTarget.emitHookMessage({ ...taskMessage, messageReferences: references })
+					if (options?.waitToSend && !(await options.waitToSend())) return taskSessionId
 					this.options.sessions.fireAndForgetSend(sdkHost, taskSessionId, resolvedTask, images, files)
 				}
 
@@ -368,6 +380,7 @@ export class SdkTaskStartCoordinator {
 				files,
 				provenance: options?.provenance,
 				background,
+				automationStep: options?.automationStep,
 				reason: error instanceof Error ? error.message : String(error),
 			})
 			await this.options.postStateToWebview().catch((postError) => {

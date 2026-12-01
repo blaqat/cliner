@@ -18,7 +18,8 @@ export async function deleteTasksWithIds(controller: Controller, request: String
 	const taskCount = request.value.length
 	const message =
 		taskCount === 1
-			? "Are you sure you want to delete this task? This action cannot be undone."
+			? ((await controller.describeAutomationDeletion?.(request.value[0])) ??
+				"Are you sure you want to delete this task? This action cannot be undone.")
 			: `Are you sure you want to delete these ${taskCount} tasks? This action cannot be undone.`
 
 	const userChoice = await HostProvider.window.showMessage({

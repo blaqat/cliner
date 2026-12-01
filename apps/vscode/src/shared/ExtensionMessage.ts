@@ -607,4 +607,7 @@ export interface AutomationStepRowPayload {
 /** `say: "automation_output"` text. The card reads the output from the run stream (and readAutomationOutput). */
 export interface AutomationOutputRowPayload {
 	runId: string
+	endedAt?: number
+	status?: "done" | "failed" | "stopped"
+	stepTitle?: string
 }

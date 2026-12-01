@@ -37,6 +37,7 @@ import { sendAutomationRunsEvent } from "@core/controller/automation/subscribeTo
 import type { ApiConfiguration } from "@shared/api"
 import { type TaskApiSelection, taskApiSelectionsEqual } from "@shared/api-profiles"
 import { resolveAutomationModel } from "@shared/automation-models"
+import { type AutomationRun, isActiveRun } from "@shared/automations"
 import type { ChatContent } from "@shared/ChatContent"
 import { CLINE_ACCOUNT_AUTH_ERROR_MESSAGE } from "@shared/ClineAccount"
 import { CLOUD_CREATION_UNCONFIRMED_ERROR_CODE, CLOUD_SESSION_MODE, isCloudSessionId } from "@shared/cloud/cloud-sessions"
@@ -50,6 +51,7 @@ import {
 import { mentionRegexGlobal } from "@shared/context-mentions"
 import type {
 	ClineApiReqInfo,
+	ClineAskQuestion,
 	ClineMessage,
 	ClineSay,
 	DeletedOpenThread,
@@ -147,7 +149,13 @@ import { describeDecision } from "./automations/automation-approvals"
 import { automationFromTask } from "./automations/automation-from-task"
 import { AutomationsHost } from "./automations/automation-host"
 import { plainWorktreeReason, precheckSteps, worktreeFix } from "./automations/automation-precheck"
-import { AutomationFixableError, type StartThreadInput } from "./automations/automation-runner"
+import {
+	AutomationFixableError,
+	type AutomationStartContext,
+	type AutomationSubmission,
+	type AutomationThreadRow,
+	type StartThreadInput,
+} from "./automations/automation-runner"
 import { BUILTIN_SLASH_COMMANDS } from "./builtin-slash-commands"
 import {
 	buildStartSessionInput,
@@ -197,11 +205,13 @@ import { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { SdkSessionRebuildScheduler } from "./sdk-session-rebuild-scheduler"
 import { SdkTaskControlCoordinator } from "./sdk-task-control-coordinator"
 import {
+	automationThreadMetadata,
 	SdkTaskHistory,
 	sessionHistoryRecordToHistoryItem,
 	sessionRecordActivityTs,
 	sessionRecordStartedTs,
 } from "./sdk-task-history"
+import { prepareTaskResumeStartInput } from "./sdk-task-resume"
 import { SdkTaskStartCoordinator } from "./sdk-task-start-coordinator"
 import { createVscodeSdkTelemetryHandle, type VscodeSdkTelemetryHandle } from "./sdk-telemetry"
 import { approvesWithoutAsking } from "./sdk-tool-policies"
@@ -225,6 +235,7 @@ import {
 	asideDescendantIds,
 	asideRootId,
 	effectiveTaskGroupId,
+	isAsideThread,
 	resolveEffectiveTaskGroupId,
 	taskGroupSourceId,
 	withEffectiveTaskGroups,
@@ -396,7 +407,9 @@ function threadIdentityMetadata(item: HistoryItem | undefined): Record<string, u
 	return {
 		...(item?.title ? { threadTitle: item.title } : {}),
 		...(item?.taskGroupId ? { taskGroupId: item.taskGroupId } : {}),
-		...(item?.parentTaskId ? { parentTaskId: item.parentTaskId, forkedAtTs: item.forkedAtTs, sideKind: item.sideKind } : {}),
+		...(item && isAsideThread(item)
+			? { parentTaskId: item.parentTaskId, forkedAtTs: item.forkedAtTs, sideKind: item.sideKind }
+			: {}),
 		...(item?.tags?.length ? { tags: item.tags } : {}),
 		...(item?.dismissedAutoTags?.length ? { dismissedAutoTags: item.dismissedAutoTags } : {}),
 	}
@@ -592,6 +605,11 @@ export class Controller {
 		createTask: (title, ticket) =>
 			this.createTaskGroup({ title, tags: ticket ? [{ kind: "ticket", value: ticket, source: "user" }] : [] }),
 		startThread: (input) => this.startAutomationThread(input),
+		createRunThread: (run, context) => this.createAutomationRunThread(run, context),
+		writeRunRow: (threadId, runId, row) => this.writeAutomationRow(threadId, runId, row),
+		sendThreadMessage: (id, answer) => this.sendAutomationStepReply(id, answer),
+		readThreadQuestion: (id) => this.readAutomationStepQuestion(id),
+		answerThreadQuestion: (id, text) => this.answerAutomationStepQuestion(id, text),
 		askForOutputs: (threadId, names) => this.askForAutomationOutputs(threadId, names),
 		saveOutputNote: async (groupId, thread, output, value) => {
 			const slug = await this.notebookStore.saveAutomationOutput(groupId, thread.threadId, thread.title, {
@@ -625,8 +643,12 @@ export class Controller {
 			const context = this.taskSessions.get(id)
 			return context ? getApiMetrics(context.task.messageStateHandler.getClineMessages()).totalCost : undefined
 		},
-		onRunsChanged: (runs) => void sendAutomationRunsEvent(runs),
+		onRunsChanged: (runs) => {
+			void sendAutomationRunsEvent(runs)
+			this.syncAutomationThreadStatuses(runs)
+		},
 	})
+	private automationThreadStatuses: ExtensionState["sessionStatuses"] = {}
 	private readonly automationNoteTurns = new Map<string, Promise<void>>()
 	private readonly notebookStore = new NotebookStore()
 	private readonly notebookEditors: { dispose(): void }[] = []
@@ -692,17 +714,18 @@ export class Controller {
 			taskGroupId:
 				typeof metadata?.taskGroupId === "string" ? metadata.taskGroupId : this.taskSessions?.get(id)?.taskGroupId,
 			parentTaskId: typeof metadata?.parentTaskId === "string" ? metadata.parentTaskId : undefined,
+			automationStep: automationThreadMetadata(metadata).automationStep,
 		}
-		// Asides and subagents of a private attempt stay with that attempt.
+		// Asides and subagents use the parent thread's workspace. An automation step has its own scope.
 		const seen = new Set([id])
-		for (let sourceId = taskGroupSourceId(item); sourceId && !seen.has(sourceId); ) {
+		for (let sourceId = item.automationStep ? undefined : taskGroupSourceId(item); sourceId && !seen.has(sourceId); ) {
 			seen.add(sourceId)
 			const inherited = await this.threadWorktrees.get(sourceId)
 			if (inherited) return { mapping: inherited }
 			const parentRoute = await this.threadWorktrees.workspaceRoute(sourceId)
 			if (parentRoute.useWorkspace) return { home: route.home ?? parentRoute.home }
 			const parent = await find(sourceId)
-			sourceId = parent && taskGroupSourceId(parent)
+			sourceId = parent && !parent.automationStep ? taskGroupSourceId(parent) : undefined
 		}
 		const removed = await this.threadWorktrees.removedWorkspace(id)
 		const storedCwd =
@@ -1148,7 +1171,10 @@ export class Controller {
 					),
 					() => this.messageTranslatorState.nextTs(),
 				),
+			stopAutomationForDeletion: (id) => this.automations.runner.stopForDeletion(id),
+			automationDeleted: (id) => this.automations.runner.remove(id),
 			beforeDeleteSession: async (id) => {
+				this.automations.runner.threadStatusChanged(id, "stopped", () => [])
 				await this.sessionRebuilds.runExclusive(async () => {
 					const context = this.taskSessions.get(id)
 					if (context) {
@@ -1382,8 +1408,10 @@ export class Controller {
 				const context = this.taskSessions.get(id)
 				if (!context || (!this.sessions.getSession(id) && !this.subagentThreads?.has(id))) return false
 				this.task = context.task
-				this.stateManager.setGlobalState("mode", context.mode)
-				if (historyItem) this.restoreTaskApiSelection(historyItem, context.mode)
+				if (!historyItem?.automation) {
+					this.stateManager.setGlobalState("mode", context.mode)
+					if (historyItem) this.restoreTaskApiSelection(historyItem, context.mode)
+				}
 				return true
 			},
 			getLiveTaskItem: (id) => this.subagentThreads?.get(id) ?? this.liveTaskHistoryItem(id),
@@ -1415,10 +1443,10 @@ export class Controller {
 			setTask: (task) => {
 				this.task = task
 			},
-			onStartFailed: ({ task, prompt, images, files, provenance, background, reason }) => {
+			onStartFailed: ({ task, prompt, images, files, provenance, background, reason, automationStep }) => {
 				this.failedStarts.set(task, { task, prompt: prompt ?? "", images, files, provenance, hasConversation: false })
 				// A background thread isn't on screen, so its row alone would go unseen.
-				if (background)
+				if (background && !automationStep)
 					void HostProvider.window
 						.showMessage(
 							ShowMessageRequest.create({
@@ -1765,6 +1793,7 @@ export class Controller {
 	}): Promise<void> {
 		if (!useModelSettings(this.stateManager)) throw new Error("Model settings rollout is disabled")
 		if ((this.task?.taskId ?? "") !== input.taskId) throw new Error("Focused chat changed during selection")
+		if (this.automations && (await this.focusedAutomation())) throw new Error("Choose models on the automation's steps.")
 		const { captureThreadModelSelection } = await import("./model-settings-resolver")
 		const settings = this.stateManager.getGlobalStateKey("modelSettings")!
 		const { assertConfiguredModelRequestAllowed, resolveEffectiveConfiguredPick } = await import(
@@ -2023,6 +2052,7 @@ export class Controller {
 		}
 		await this.setRemoteConfigCoreIntegration(undefined)
 		this.isDisposed = true
+		await this.automations?.flushed()
 		await this.taskHistory.flushMetadataWrites()
 		// Tear down the debounced state-post machinery before downstream resources
 		// are disposed below — see StatePostDebouncer.dispose().
@@ -2815,6 +2845,7 @@ export class Controller {
 		const item = {
 			id: sessionId,
 			parentTaskId: typeof metadata?.parentTaskId === "string" ? metadata.parentTaskId : saved?.parentTaskId,
+			automationStep: automationThreadMetadata(metadata).automationStep ?? saved?.automationStep,
 			isSubagent: metadata?.isSubagent === true || !!metadata?.parentAgentId || saved?.isSubagent,
 			runtimeOwnerTaskId:
 				typeof metadata?.runtimeOwnerTaskId === "string" ? metadata.runtimeOwnerTaskId : saved?.runtimeOwnerTaskId,
@@ -2877,7 +2908,7 @@ export class Controller {
 		const views: SideThreadView[] = []
 		for (const id of this.watchedSideThreads) {
 			const item = await this.taskHistory.findHistoryItem(id)
-			if (!item?.parentTaskId || item.isSubagent) continue
+			if (!item || !isAsideThread(item)) continue
 			const context = this.taskSessions.get(id)
 			const messages = context?.task.messageStateHandler.getClineMessages() ?? (await this.taskHistory.getClineMessages(id))
 			views.push({
@@ -2919,30 +2950,47 @@ export class Controller {
 		files?: string[],
 		provenance?: ComposerProvenance,
 	): Promise<void> {
-		if (this.task?.taskId === threadId) {
-			await this.titleSideThreadFromFirstMessage(threadId, prompt)
-			return this.askResponse(prompt, images, files, undefined, provenance)
-		}
 		const item = await this.taskHistory.findHistoryItem(threadId)
-		if (!item?.parentTaskId || item.isSubagent) throw new Error("Only side threads take messages beside Main")
+		if (!item || !isAsideThread(item)) throw new Error("Only side threads take messages beside Main")
+		await this.titleSideThreadFromFirstMessage(threadId, prompt)
+		if (this.task?.taskId === threadId) return this.askResponse(prompt, images, files, undefined, provenance)
+		await this.sendToBackgroundThread(threadId, prompt, images, files, provenance)
+	}
+
+	private async sendToBackgroundThread(
+		threadId: string,
+		prompt?: string,
+		images?: string[],
+		files?: string[],
+		provenance?: ComposerProvenance,
+	): Promise<void> {
 		this.sessions.assertTaskAvailable(threadId)
 		const session = this.sessions.getSession(threadId)
-		if (!session) throw new Error("This side thread isn't running. Open it to continue.")
+		if (!session) throw new Error("This thread isn't running. Open it to continue.")
 		if (!prompt?.trim() && !images?.length && !files?.length) return
-		await this.titleSideThreadFromFirstMessage(threadId, prompt)
 		await this.taskHistory.markTaskActive(threadId)
 		await this.taskHistory.markUserMessage(threadId, prompt)
 		const context = this.getTaskSessionContext(threadId)
-		const resolved = prompt?.trim() ? await this.resolveContextMentions(prompt, undefined, provenance) : ""
+		const resolved = prompt?.trim() ? await this.resolveContextMentions(prompt, threadId, provenance) : ""
 		const live = this.sessions.getSession(threadId)
-		if (!live) throw new Error("This side thread stopped. Open it to continue.")
+		if (!live) throw new Error("This thread stopped. Open it to continue.")
 		if (live.isRunning) {
 			this.sessions.fireAndForgetSend(live.sdkHost, threadId, resolved, images, files, "queue")
 		} else {
 			context.translator.clearTurnOutcome()
 			context.turn.set("streaming")
 			context.messages.appendAndEmit(
-				[{ ts: Date.now(), type: "say", say: "user_feedback", text: prompt ?? "", images, files, partial: false }],
+				[
+					{
+						ts: Date.now(),
+						type: "say",
+						say: "user_feedback",
+						text: prompt ?? "",
+						images,
+						files,
+						partial: false,
+					},
+				],
 				{ type: "status", payload: { sessionId: threadId, status: "running" } },
 			)
 			this.sessions.fireAndForgetSend(live.sdkHost, threadId, resolved, images, files)
@@ -2955,7 +3003,7 @@ export class Controller {
 		if (!prompt?.trim()) return
 		try {
 			const item = await this.taskHistory.findHistoryItem?.(threadId)
-			if (!item?.parentTaskId || item.isSubagent || item.title || item.lastUserMessageTs) return
+			if (!item || !isAsideThread(item) || item.title || item.lastUserMessageTs) return
 			const task = sideThreadTitle(prompt)
 			if (task !== item.task) await this.taskHistory.updateTaskHistoryItem({ ...item, task })
 		} catch (error) {
@@ -2977,7 +3025,7 @@ export class Controller {
 	/** Keep a side question as a side thread, or close one (a running one stops first). */
 	async updateSideThread(threadId: string, update: { kind?: SideThreadKind; closed?: boolean }): Promise<void> {
 		const item = await this.taskHistory.findHistoryItem(threadId)
-		if (!item?.parentTaskId || item.isSubagent) throw new Error("Side thread not found")
+		if (!item || !isAsideThread(item)) throw new Error("Side thread not found")
 		if (update.closed && this.sessions.getSession(threadId)?.isRunning) {
 			await this.sessions
 				.getSession(threadId)
@@ -3518,6 +3566,9 @@ export class Controller {
 			/** A title chosen by the caller (an automation step): no title is generated. */
 			title?: string
 			onSessionId?: (id: string) => void
+			parentTaskId?: string
+			automationStep?: HistoryItem["automationStep"]
+			waitToSend?: () => boolean | Promise<boolean>
 		},
 	): Promise<string | undefined> {
 		const navigationRevision = this.homeNavigationRevision ?? 0
@@ -3605,11 +3656,17 @@ export class Controller {
 	}
 
 	async reinitExistingTaskFromId(taskId: string): Promise<void> {
+		if ((await this.taskHistory?.findHistoryItem?.(taskId))?.automation) {
+			await this.showTaskWithId(taskId)
+			return
+		}
 		await this.waitForInitialRemoteConfig()
 		await this.taskStart.reinitExistingTaskFromId(taskId)
 	}
 
 	async cancelTask(): Promise<void> {
+		const automation = this.automations && (await this.focusedAutomation())
+		if (automation) return this.automations.runner.stop(automation.runId)
 		const child = this.subagentThreads?.get(this.task?.taskId ?? "")
 		if (child?.parentTaskId) {
 			await this.stopSubagent(child.runtimeOwnerTaskId ?? child.parentTaskId, child.id)
@@ -3678,6 +3735,7 @@ export class Controller {
 	 * reduced on the next turn and later resumes.
 	 */
 	async compactTask(): Promise<void> {
+		if (this.automations && (await this.focusedAutomation())) throw new Error("Automation threads don't use model context.")
 		if (this.subagentThreads?.has(this.task?.taskId ?? "")) throw new Error("Subagent threads are read-only.")
 		await this.compaction.compactTask()
 	}
@@ -3726,6 +3784,13 @@ export class Controller {
 	): Promise<void> {
 		this.followUpFailure = undefined
 		const decisionResponseType = this.task?.taskState?.askResponse
+		const taskId = this.task?.taskId
+		if (
+			taskId &&
+			(await this.submitAutomationResponse?.(taskId, { text: prompt ?? "", images, files, provenance }, decisionId))
+		)
+			return
+		if (this.task?.taskId !== taskId) return
 		const child = this.subagentThreads?.get(this.task?.taskId ?? "")
 		const ownerId = child ? (child.runtimeOwnerTaskId ?? child.parentTaskId) : this.task?.taskId
 		const ownerInteractions = ownerId ? this.taskSessions?.get(ownerId)?.interactions : undefined
@@ -3926,6 +3991,8 @@ export class Controller {
 		provenance?: ComposerProvenance
 	}): Promise<void> {
 		if (this.subagentThreads?.has(this.task?.taskId ?? "")) throw new Error("Subagent threads are read-only.")
+		if (this.automations && (await this.focusedAutomation()))
+			throw new Error("Automation messages can't be edited or regenerated.")
 		// Reads the mode setting and replaces the session outside the rebuild
 		// lock; tracking it makes a concurrent mode toggle wait for the result.
 		await this.sessions.trackSessionStart(() => this.performEditMessageAndRegenerate(input))
@@ -4089,9 +4156,13 @@ export class Controller {
 
 			const newHistoryItem = {
 				...createHistoryItemFromSession(startResult.sessionId, historyTitle, config.modelId, cwd),
-				parentTaskId: historyItem?.parentTaskId,
-				forkedAtTs: historyItem?.forkedAtTs,
-				sideKind: historyItem?.sideKind,
+				...(historyItem && isAsideThread(historyItem)
+					? {
+							parentTaskId: historyItem.parentTaskId,
+							forkedAtTs: historyItem.forkedAtTs,
+							sideKind: historyItem.sideKind,
+						}
+					: {}),
 				apiSelection: getSessionApiSnapshot(config)?.selection,
 			}
 			await this.taskHistory.updateTaskHistoryItem(newHistoryItem)
@@ -4121,6 +4192,7 @@ export class Controller {
 
 	async restoreCheckpoint(input: { checkpointRunCount: number; restoreType: ClineCheckpointRestore }): Promise<void> {
 		if (this.subagentThreads?.has(this.task?.taskId ?? "")) throw new Error("Subagent threads are read-only.")
+		if (this.automations && (await this.focusedAutomation())) throw new Error("Automation threads don't have checkpoints.")
 		// Reads the mode setting and swaps the session outside the rebuild lock;
 		// tracking it makes a concurrent mode toggle wait for the result.
 		await this.sessions.trackSessionStart(() => this.performRestoreCheckpoint(input))
@@ -4239,9 +4311,9 @@ export class Controller {
 
 		const newHistoryItem = {
 			...createHistoryItemFromSession(restored.sessionId, historyTitle, config?.modelId ?? "", cwd),
-			parentTaskId: historyItem?.parentTaskId,
-			forkedAtTs: historyItem?.forkedAtTs,
-			sideKind: historyItem?.sideKind,
+			...(historyItem && isAsideThread(historyItem)
+				? { parentTaskId: historyItem.parentTaskId, forkedAtTs: historyItem.forkedAtTs, sideKind: historyItem.sideKind }
+				: {}),
 			apiSelection: getSessionApiSnapshot(config)?.selection,
 		}
 		await this.taskHistory.updateTaskHistoryItem(newHistoryItem)
@@ -4513,6 +4585,7 @@ export class Controller {
 		}
 		// A thread opened from history is saved: note it, so a delete in another window can be told apart.
 		void this.leaveThreadDeletedElsewhere().catch(() => {})
+		if (historyItem.automation) await this.automations.runner.markSeen(historyItem.automation.runId)
 		const context = this.taskSessions.get(taskId)
 		if (context && this.task?.taskId === taskId) {
 			const pending = await Promise.all(
@@ -4537,6 +4610,7 @@ export class Controller {
 		options?: { continueAnswer?: boolean },
 	): Promise<boolean> {
 		if (this.subagentThreads?.has(this.task?.taskId ?? "")) throw new Error("Subagent threads are read-only.")
+		if (this.automations && (await this.focusedAutomation())) throw new Error("Set Ask or Act on the automation's steps.")
 		const taskId = this.task?.taskId
 		const hadLiveSession = taskId ? !!this.sessions.getSession(taskId) : false
 		const result = await this.mode.togglePlanActMode(modeToSwitchTo, chatContent, options)
@@ -4733,7 +4807,7 @@ export class Controller {
 		if (paginateAfterFilter) filteredTasks = filteredTasks.slice(offset)
 		const hasMore = paginateAfterFilter ? filteredTasks.length > limit : sessionHistory.length > limit
 		const pageItems = filteredTasks.slice(0, limit)
-		// An aside lists under its parent's task; the parent may be on another page.
+		// A nested thread lists under its parent's task, even when the parent is on another page.
 		const effectiveGroups = new Map<string, string | undefined>()
 		for (const record of pageItems) {
 			const item = sessionHistoryRecordToHistoryItem(record)
@@ -4847,6 +4921,18 @@ export class Controller {
 		await open(taskDirPath)
 	}
 
+	async describeAutomationDeletion(threadId: string): Promise<string | undefined> {
+		const runId = (await this.taskHistory.findHistoryItem(threadId))?.automation?.runId
+		if (!runId) return undefined
+		const records = await this.taskHistory.listHistory({ hydrate: false })
+		const count = records.filter((record) => automationThreadMetadata(record.metadata).automationStep?.runId === runId).length
+		await this.automations.runner.load()
+		const run = this.automations.runner.list().find((entry) => entry.id === runId)
+		const items = run?.steps.some((step) => step.items?.some((item) => item.runId))
+		const suffix = items ? " For each item threads stay in their own tasks." : ""
+		return `Deletes the automation and its ${count} step ${count === 1 ? "thread" : "threads"}.${suffix}`
+	}
+
 	async deleteTaskFromState(id: string): Promise<HistoryItem[]> {
 		return this.deleteTasksFromState([id])
 	}
@@ -4908,9 +4994,14 @@ export class Controller {
 		if (!openId) return undefined
 		const child = this.subagentThreads?.get(openId)
 		const ownerId = child?.runtimeOwnerTaskId ?? child?.parentTaskId
-		if (!ids.includes(openId) && !(ownerId && ids.includes(ownerId))) return undefined
+		const direct = ids.includes(openId) || (ownerId && ids.includes(ownerId))
+		if (!direct && !ids.some((id) => this.automationThreadStatuses?.[id])) return undefined
 		const find = (id: string) => this.taskHistory.findHistoryItem(id).catch(() => undefined)
 		const item = (await find(openId)) ?? child
+		if (!direct) {
+			const step = ownerId ? await find(ownerId) : item
+			if (!step?.automationStep || !step.parentTaskId || !ids.includes(step.parentTaskId)) return undefined
+		}
 		const taskGroupId =
 			(item ? await resolveEffectiveTaskGroupId(item, find) : undefined) ?? this.taskSessions?.get(openId)?.taskGroupId
 		return { id: openId, taskGroupId }
@@ -4988,6 +5079,7 @@ export class Controller {
 			this.sessions.assertTaskAvailable(taskId)
 			const parent = await this.taskHistory.findHistoryItem(taskId)
 			if (!parent) throw new Error("Parent task not found")
+			if (parent.automation) throw new Error("Open an automation's step thread to start a side thread.")
 			// The parent's effective task: a parent that is itself an aside may be stored unfiled.
 			const taskGroupId = await resolveEffectiveTaskGroupId(parent, (id) => this.taskHistory.findHistoryItem(id))
 			const visible =
@@ -5188,8 +5280,6 @@ export class Controller {
 	async draftAutomationFromTask(taskGroupId: string) {
 		const details = await this.getTaskGroup(taskGroupId)
 		if (!details) throw new Error("That task is gone.")
-		const roots = details.threads.filter((thread) => !thread.isSubagent && !thread.parentTaskId)
-		if (!roots.length) throw new Error("This task has no threads yet. Start one, then save the task as an automation.")
 		await this.automations.runner.load()
 		const history = new Map(
 			(await this.taskHistory.listHistory({ hydrate: false })).map((record) => {
@@ -5197,6 +5287,11 @@ export class Controller {
 				return [item.id, item] as const
 			}),
 		)
+		const roots = details.threads.filter((row) => {
+			const item = history.get(row.threadId)
+			return !row.isSubagent && !item?.automation && (!row.parentTaskId || !!item?.automationStep)
+		})
+		if (!roots.length) throw new Error("This task has no threads yet. Start one, then save the task as an automation.")
 		const modelSettings = useModelSettings(this.stateManager) ? await readModelSettingsState(this.stateManager) : undefined
 		const threads = await Promise.all(
 			roots.map(async (row) => {
@@ -5289,12 +5384,224 @@ export class Controller {
 			!thread ||
 			(!thread.worktree && !this.sessionWorktrees?.has(threadId)) ||
 			thread.mode !== "act" ||
-			(run.status !== "running" && run.status !== "waiting")
+			!isActiveRun(run)
 		)
 			return false
 		const cwd = this.sessions.getSession(threadId)?.startConfig?.cwd
 		if (!cwd || !this.lastKnownWorkspaceRoot || arePathsEqual(cwd, this.lastKnownWorkspaceRoot)) return false
 		return this.diffEdits.approveInWorktree(toolCallId, toolName, input, cwd, threadId)
+	}
+
+	async submitAutomationResponse(
+		threadId: string,
+		submission: AutomationSubmission,
+		decisionId?: string,
+		selectedOption?: string,
+	): Promise<boolean> {
+		const automation = await this.automationForThread(threadId)
+		if (!automation) return false
+		if (this.task?.taskId !== threadId) return true
+		await this.automations.runner.submitToRun(automation.runId, submission, decisionId, selectedOption)
+		await this.automations.flushed()
+		return true
+	}
+
+	private async focusedAutomation(): Promise<HistoryItem["automation"]> {
+		const id = this.task?.taskId
+		return id ? this.automationForThread(id) : undefined
+	}
+
+	private async automationForThread(threadId: string): Promise<HistoryItem["automation"]> {
+		// Retain the routing decision if the SDK record was just deleted in another window.
+		const run = this.automationThreadStatuses?.[threadId]
+			? this.automations.runner.list().find((entry) => entry.threadId === threadId)
+			: undefined
+		return run ? { runId: run.id, name: run.automation } : (await this.taskHistory?.findHistoryItem?.(threadId))?.automation
+	}
+
+	private async createAutomationRunThread(run: AutomationRun, context: AutomationStartContext): Promise<string> {
+		const cwd = await this.getWorkspaceRoot()
+		const sessionId = createSessionId()
+		const mode = "plan"
+		const config = await this.sessionConfigBuilder.build({ cwd, mode })
+		config.sessionId = sessionId
+		const input = buildStartSessionInput(config, { cwd, mode })
+		const values = Object.entries(run.values).map(([name, value]) => `${name}:${JSON.stringify(value)}`)
+		const invocation = [[`/${run.automation}`, ...values].join(" "), context.text].filter(Boolean).join("\n\n")
+		const thread = this.getTaskSessionContext(sessionId)
+		const row: ClineMessage = {
+			ts: thread.translator.nextTs(),
+			type: "say",
+			say: "task",
+			text: invocation,
+			images: context.images,
+			files: context.files,
+			partial: false,
+		}
+		const { startResult } = await this.sessions.startNewSession(
+			{
+				...input,
+				initialMessages: [{ role: "user", content: [{ type: "text", text: invocation }] }],
+				sessionMetadata: {
+					...input.sessionMetadata,
+					title: run.title,
+					threadTitle: run.title,
+					taskGroupId: run.taskGroupId,
+					automation: { runId: run.id, name: run.automation },
+					automationMessages: [row],
+					lastActivityTs: Date.now(),
+					lastUserMessageTs: Date.now(),
+					isSettled: false,
+				},
+			},
+			{ focus: false },
+		)
+		const id = startResult.sessionId
+		const task = this.getTaskSessionContext(id)
+		task.mode = mode
+		task.taskGroupId = run.taskGroupId
+		task.messages.replaceMessages([row])
+		this.sessions.setRunning(false, id)
+		return id
+	}
+
+	private async writeAutomationRow(threadId: string, runId: string, row: AutomationThreadRow): Promise<void> {
+		const context = this.getTaskSessionContext(threadId)
+		const base = { ts: context.translator.nextTs(), partial: false }
+		let message: ClineMessage
+		let options: Parameters<SdkTaskHistory["appendAutomationMessage"]>[2]
+		switch (row.kind) {
+			case "step":
+				message = { ...base, type: "say", say: "automation_step", text: JSON.stringify({ runId, stepId: row.stepId }) }
+				options = { unique: true }
+				break
+			case "followup":
+				message = {
+					...base,
+					type: "ask",
+					ask: "followup",
+					decisionId: row.decisionId,
+					text: JSON.stringify({ question: row.question, options: row.options } satisfies ClineAskQuestion),
+				}
+				options = { unique: true }
+				break
+			case "answer":
+				message = {
+					...base,
+					type: "say",
+					say: "user_feedback",
+					text: row.answer.text,
+					images: row.answer.images,
+					files: row.answer.files,
+				}
+				options = { answerTo: row.decisionId, selected: row.selected }
+				break
+			case "output":
+				message = {
+					...base,
+					type: "say",
+					say: "automation_output",
+					text: JSON.stringify({ runId, endedAt: row.endedAt, status: row.status, stepTitle: row.stepTitle }),
+				}
+				options = { unique: true }
+				break
+		}
+		const messages = await this.taskHistory.appendAutomationMessage(threadId, message, options)
+		context.messages.replaceMessages(messages)
+		void this.postStateToWebview().catch((error) => Logger.warn("Failed to publish automation rows", error))
+	}
+
+	private syncAutomationThreadStatuses(runs: readonly AutomationRun[]): void {
+		const statuses: ExtensionState["sessionStatuses"] = {}
+		for (const run of runs) {
+			if (!run.threadId) continue
+			const status = run.status === "failed" ? "error" : run.status === "paused" ? "stopped" : run.status
+			statuses[run.threadId] = status
+			if (this.automationThreadStatuses[run.threadId] !== status) this.sessions.setStatus(run.threadId, status)
+			const context = this.taskSessions.get(run.threadId)
+			if (!context) continue
+			const waiting = run.steps.some((step) => step.kind === "checkpoint" && step.status === "waiting")
+			const anchor = waiting
+				? context.task.messageStateHandler
+						.getClineMessages()
+						.filter((row) => row.ask === "followup")
+						.at(-1)?.ts
+				: undefined
+			const phase = anchor ? "awaiting_followup" : isActiveRun(run) ? "idle" : "completed"
+			if (context.turn.currentPhase !== phase || (anchor !== undefined && context.turn.get().anchorTs !== anchor))
+				context.turn.set(phase, anchor)
+		}
+		const changed = JSON.stringify(statuses) !== JSON.stringify(this.automationThreadStatuses)
+		this.automationThreadStatuses = statuses
+		if (changed) void this.postStateToWebview().catch((error) => Logger.warn("Failed to publish automation statuses", error))
+	}
+
+	private pendingAutomationStepQuestion(threadId: string) {
+		const decision = this.taskSessions.get(threadId)?.interactions.getPendingDecision()
+		if (
+			decision?.kind !== "question" ||
+			[...this.subagentThreads.values()].some(
+				(child) => (child.runtimeOwnerTaskId ?? child.parentTaskId) === threadId && child.agentId === decision.agentId,
+			)
+		)
+			return undefined
+		return decision
+	}
+
+	private readAutomationStepQuestion(threadId: string) {
+		const decision = this.pendingAutomationStepQuestion(threadId)
+		if (!decision) return undefined
+		const data: ClineAskQuestion = JSON.parse(decision.message.text ?? "{}")
+		return typeof data.question === "string" ? { text: data.question, options: data.options ?? [] } : undefined
+	}
+
+	private async answerAutomationStepQuestion(threadId: string, text: string): Promise<void> {
+		const context = this.taskSessions.get(threadId)
+		const decision = this.pendingAutomationStepQuestion(threadId)
+		if (!context || !decision || !context.interactions.resolvePendingAskQuestion(text, decision.id))
+			throw new Error("That step is no longer asking a question.")
+		await this.taskHistory.markUserMessage(threadId, text)
+		await this.postStateToWebview()
+	}
+
+	private async sendAutomationStepReply(threadId: string, answer: AutomationSubmission): Promise<void> {
+		this.sessions.assertTaskAvailable(threadId)
+		const item = await this.taskHistory.findHistoryItem(threadId)
+		if (!item) throw new Error("The step's thread was deleted. Resume from that step.")
+		if (!this.sessions.getSession(threadId)) {
+			await this.sessionRebuilds.runExclusive(async () => {
+				if (this.sessions.getSession(threadId)) return
+				const context = this.getTaskSessionContext(threadId)
+				const mode = (await this.taskHistory.getTaskMode(threadId)) ?? context.mode
+				const input = await prepareTaskResumeStartInput(
+					{
+						stateManager: this.stateManager,
+						taskHistory: this.taskHistory,
+						sessionConfigBuilder: this.sessionConfigBuilder,
+						getWorkspaceRoot: () => this.getWorkspaceRoot(),
+						createTempSessionHost: () => this.createRemoteConfigAwareSessionHost(),
+						loadInitialMessages: (host, id) => this.sessionHistory.loadInitialMessages(host, id),
+						getMode: () => mode,
+					},
+					threadId,
+					true,
+				)
+				context.mode = mode
+				context.messages.replaceMessages(await this.taskHistory.getClineMessages(threadId))
+				await this.sessions.startNewSession(
+					{
+						...input,
+						mode,
+						interactive: true,
+						sessionMetadata: { ...input.sessionMetadata, taskMode: mode, taskResumed: true },
+					},
+					{ focus: false },
+				)
+				this.sessions.setRunning(false, threadId)
+			})
+		}
+		if (this.sessions.getSession(threadId)?.isRunning) throw new Error("Wait for the step's thread to finish its turn.")
+		await this.sendToBackgroundThread(threadId, answer.text, answer.images, answer.files, answer.provenance)
 	}
 
 	/** One automation thread: a background thread in the run's task, on the step's model, level and mode. */
@@ -5320,6 +5627,9 @@ export class Controller {
 				apiSelection,
 				title: input.title,
 				onSessionId: input.onSessionId,
+				parentTaskId: input.parentTaskId,
+				automationStep: input.automationStep,
+				waitToSend: input.waitToSend,
 				rethrowStartFailure: true,
 			})
 		} catch (error) {
@@ -5582,6 +5892,10 @@ export class Controller {
 			if (item.taskGroupId === id) {
 				await this.taskHistory.setTaskGroup(item.id, undefined)
 				this.sessionConfigChanges.handleTaskGroupChanged(item.id)
+				if (item.automation) {
+					await this.automations.runner.load()
+					this.automations.runner.moveThread(item.id, "")
+				}
 			}
 		}
 		await this.taskGroupStore.deleteGroup(id)
@@ -5689,6 +6003,10 @@ export class Controller {
 				}
 			}
 			await Promise.all(ids.map((id) => this.taskHistory.setTaskGroup(id, taskGroupId)))
+			if (byId.get(rootId)?.automation) {
+				await this.automations.runner.load()
+				this.automations.runner.moveThread(rootId, taskGroupId ?? "")
+			}
 			for (const id of ids) this.sessionConfigChanges.handleTaskGroupChanged(id)
 		})
 	}
@@ -6428,6 +6746,7 @@ export class Controller {
 				groupsPromise,
 				branchPromise,
 				promptsPromise,
+				this.automations?.runner.load(),
 			])
 			let processedTaskHistory: HistoryItem[]
 			let historyStatuses: ExtensionState["sessionStatuses"]
@@ -6695,6 +7014,7 @@ export class Controller {
 					...historyStatuses,
 					...this.sessions.sessionStatuses,
 					...childDecisionStatuses,
+					...this.automationThreadStatuses,
 				},
 				// Live sessions report total + running; persisted history totals fill
 				// in settled tasks whose sessions are gone.

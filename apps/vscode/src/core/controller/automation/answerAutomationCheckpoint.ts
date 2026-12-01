@@ -7,6 +7,6 @@ export async function answerAutomationCheckpoint(
 	controller: Controller,
 	request: AnswerAutomationCheckpointRequest,
 ): Promise<Empty> {
-	controller.automations.runner.answer(request.runId, request.stepId, request.choice)
+	await controller.automations.runner.answer(request.runId, request.stepId, request.choice)
 	return Empty.create({})
 }

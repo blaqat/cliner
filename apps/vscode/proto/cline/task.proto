@@ -223,6 +223,8 @@ message AskResponseRequest {
   string decision_id = 6;
   string task_id = 7;
   ComposerProvenance provenance = 8;
+  // The button the user picked, when answering a followup through an option.
+  optional string selected_option = 2000;
 }
 
 // Request for editing a past user message and regenerating the conversation after it

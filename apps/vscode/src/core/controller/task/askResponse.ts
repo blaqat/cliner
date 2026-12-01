@@ -36,6 +36,18 @@ export async function askResponse(controller: Controller, request: AskResponseRe
 				return Empty.create()
 		}
 
+		const provenance = normalizeProvenance(request.provenance)
+		if (
+			request.selectedOption !== undefined &&
+			(await controller.submitAutomationResponse?.(
+				controller.task.taskId,
+				{ text: request.text, images: request.images, files: request.files, provenance },
+				request.decisionId || undefined,
+				request.selectedOption,
+			))
+		)
+			return Empty.create()
+
 		// Call the task's handler for webview responses
 		await controller.task.handleWebviewAskResponse(
 			responseType,
@@ -43,7 +55,7 @@ export async function askResponse(controller: Controller, request: AskResponseRe
 			request.images,
 			request.files,
 			request.decisionId,
-			normalizeProvenance(request.provenance),
+			provenance,
 		)
 		// The error row is already showing. Rejecting is what returns the draft to the composer.
 		const failure = controller.takeFollowUpFailure?.()

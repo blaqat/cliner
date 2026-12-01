@@ -26,17 +26,17 @@ export function withSideThreadNotes(hooks: AgentRuntimeHooks | undefined, contex
 
 /** A nested aside still talks to the original main thread. Broken ancestry grants no access. */
 export async function resolveMainThread(
-	item: Pick<HistoryItem, "id" | "parentTaskId" | "isSubagent" | "runtimeOwnerTaskId">,
+	item: Pick<HistoryItem, "id" | "parentTaskId" | "isSubagent" | "runtimeOwnerTaskId" | "automationStep">,
 	find: (id: string) => Promise<HistoryItem | undefined>,
 ): Promise<string | undefined> {
-	if (!item.parentTaskId || item.isSubagent || item.runtimeOwnerTaskId) return undefined
+	if (!item.parentTaskId || item.isSubagent || item.runtimeOwnerTaskId || item.automationStep) return undefined
 	const seen = new Set([item.id])
 	let parentId: string | undefined = item.parentTaskId
 	while (parentId && !seen.has(parentId)) {
 		seen.add(parentId)
 		const parent = await find(parentId)
 		if (!parent || parent.isSubagent || parent.runtimeOwnerTaskId) return undefined
-		if (!parent.parentTaskId) return parent.id
+		if (!parent.parentTaskId || parent.automationStep) return parent.id
 		parentId = parent.parentTaskId
 	}
 	return undefined

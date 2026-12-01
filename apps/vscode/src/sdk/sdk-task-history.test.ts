@@ -12,6 +12,7 @@ import {
 	type CloudHistorySource,
 	historyItemToSessionMetadata,
 	SdkTaskHistory,
+	type SdkTaskHistoryOptions,
 	sanitizeSdkUserMessagesForDisplay,
 	sessionHistoryRecordToHistoryItem,
 } from "./sdk-task-history"
@@ -98,6 +99,69 @@ describe("SdkTaskHistory", () => {
 
 	afterEach(() => {
 		vi.restoreAllMocks()
+	})
+
+	it("reopens the persisted automation transcript with its selected option and intact attachments", async () => {
+		const { history, getSession } = makeHistory([
+			makeSessionRecord("root", { metadata: { automation: { runId: "run", name: "recipe" }, isSettled: true } }),
+		])
+		await history.appendAutomationMessage("root", { ts: 10, type: "say", say: "task", text: "/recipe", images: ["image"] })
+		const ask = {
+			ts: 11,
+			type: "ask",
+			ask: "followup",
+			decisionId: "round",
+			text: JSON.stringify({ question: "Pick?", options: ["A"] }),
+		} as const
+		await history.appendAutomationMessage("root", ask, { unique: true })
+		await history.appendAutomationMessage("root", ask, { unique: true })
+		await history.appendAutomationMessage(
+			"root",
+			{ ts: 1, type: "say", say: "user_feedback", text: "A", files: ["/answer.txt"] },
+			{ answerTo: "round", selected: "A" },
+		)
+		const reloaded = makeHistory([(await getSession("root"))!]).history
+		expect(await reloaded.getClineMessages("root")).toEqual([
+			expect.objectContaining({ say: "task", images: ["image"] }),
+			expect.objectContaining({
+				ask: "followup",
+				text: JSON.stringify({ question: "Pick?", options: ["A"], selected: "A" }),
+			}),
+			expect.objectContaining({ ts: 12, say: "user_feedback", files: ["/answer.txt"] }),
+		])
+		expect(await reloaded.findHistoryItem("root")).toMatchObject({
+			isSettled: true,
+			automation: { runId: "run", name: "recipe" },
+		})
+	})
+
+	it("deletes every automation attempt and its subagents while keeping For each item roots", async () => {
+		const releases = vi.fn()
+		const stopAutomationForDeletion = vi.fn(async () => releases)
+		const automationDeleted = vi.fn()
+		const { history, deleteSession } = makeHistory(
+			[
+				makeSessionRecord("root", { metadata: { automation: { runId: "run", name: "recipe" } } }),
+				makeSessionRecord("step", {
+					metadata: { parentTaskId: "root", automationStep: { runId: "run", stepId: "step", specId: "step" } },
+				}),
+				makeSessionRecord("old-attempt", {
+					metadata: { parentTaskId: "root", automationStep: { runId: "run", stepId: "step", specId: "step" } },
+				}),
+				makeSessionRecord("agent", { isSubagent: true, parentSessionId: "step" }),
+				makeSessionRecord("item", { metadata: { automation: { runId: "item-run", name: "recipe" } } }),
+			],
+			undefined,
+			undefined,
+			undefined,
+			{ stopAutomationForDeletion, automationDeleted },
+		)
+		const remaining = await history.deleteTasksFromState(["root"])
+		expect(stopAutomationForDeletion).toHaveBeenCalledExactlyOnceWith("run")
+		expect(automationDeleted).toHaveBeenCalledExactlyOnceWith("run")
+		expect(releases).toHaveBeenCalledOnce()
+		expect(deleteSession.mock.calls.flat()).toEqual(["step", "old-attempt", "agent", "root"])
+		expect(remaining.map(({ id }) => id)).toEqual(["item"])
 	})
 
 	it("reads model dependencies beyond every display page without hydration", async () => {
@@ -1565,6 +1629,7 @@ function makeHistory(
 	telemetry?: TelemetryService,
 	legacyExtensionStorageDir?: string,
 	cloud?: CloudHistorySource,
+	automation?: Pick<SdkTaskHistoryOptions, "stopAutomationForDeletion" | "automationDeleted">,
 ) {
 	let currentRecords = records
 	const updateSession = vi.fn(
@@ -1622,6 +1687,7 @@ function makeHistory(
 		telemetry,
 		legacyExtensionStorageDir,
 		cloud,
+		...automation,
 	})
 
 	return {

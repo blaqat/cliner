@@ -13,8 +13,8 @@ export function taskGroupSourceId(item: TaskGroupFields): string | undefined {
 }
 
 /** True for a thread forked from another (a subagent is not an aside). */
-export function isAsideThread(item: Pick<HistoryItem, "isSubagent" | "parentTaskId">): boolean {
-	return !item.isSubagent && !!item.parentTaskId
+export function isAsideThread(item: Pick<HistoryItem, "isSubagent" | "parentTaskId" | "automationStep">): boolean {
+	return !item.isSubagent && !item.automationStep && !!item.parentTaskId
 }
 
 /**
@@ -63,7 +63,7 @@ export function effectiveTaskGroupId(item: TaskGroupFields, byId: ReadonlyMap<st
 export function withEffectiveTaskGroups<T extends HistoryItem>(items: readonly T[]): T[] {
 	const byId = new Map(items.map((item) => [item.id, item]))
 	return items.map((item) => {
-		if (!isAsideThread(item)) return item
+		if (!item.parentTaskId || item.isSubagent) return item
 		const effective = effectiveTaskGroupId(item, byId)
 		return (item.taskGroupId || undefined) === effective ? item : { ...item, taskGroupId: effective }
 	})

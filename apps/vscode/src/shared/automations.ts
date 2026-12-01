@@ -675,6 +675,7 @@ export interface AutomationRunItem {
 	label: string
 	/** The item's run, once it started. */
 	runId?: string
+	threadId?: string
 	taskGroupId?: string
 	status: AutomationRunStepStatus
 	/** The step it's on, or where it stopped. */
@@ -688,6 +689,8 @@ export interface AutomationRunStep {
 	kind: AutomationStepKind
 	title: string
 	status: AutomationRunStepStatus
+	startedAt?: number
+	endedAt?: number
 	threads: AutomationRunThread[]
 	/** For each: every item with its run. */
 	items?: AutomationRunItem[]
@@ -716,6 +719,7 @@ export interface AutomationRun {
 	/** When it was last resumed; time before that is in `priorMs`. */
 	resumedAt?: number
 	priorMs?: number
+	pausedAt?: number
 	/** Stops itself once its threads have spent this many dollars in all. */
 	costLimit?: number
 	/** What the user added when starting it. */
@@ -760,8 +764,9 @@ export function isActiveRun(run: Pick<AutomationRun, "status">): boolean {
 }
 
 /** Failed (or stopped by its cost limit) after the user last opened its automation thread. */
-export function hasUnseenFailure(run: Pick<AutomationRun, "status" | "endedAt" | "seenAt">): boolean {
-	return run.status === "failed" && (run.seenAt ?? 0) < (run.endedAt ?? Number.POSITIVE_INFINITY)
+export function hasUnseenFailure(run: Pick<AutomationRun, "status" | "endedAt" | "seenAt" | "error">): boolean {
+	const failed = run.status === "failed" || (run.status === "stopped" && run.error?.startsWith("Stopped at its "))
+	return !!failed && (run.seenAt ?? 0) < (run.endedAt ?? Number.POSITIVE_INFINITY)
 }
 
 const subCentCost = new Intl.NumberFormat("en-US", { maximumSignificantDigits: 4, useGrouping: false })
@@ -776,8 +781,11 @@ export function runThreadIds(run: AutomationRun): string[] {
 }
 
 /** Time the run has spent going, not counting the gap before a resume. */
-export function runActiveMs(run: Pick<AutomationRun, "startedAt" | "endedAt" | "resumedAt" | "priorMs">, now: number): number {
-	return (run.priorMs ?? 0) + Math.max(0, (run.endedAt ?? now) - (run.resumedAt ?? run.startedAt))
+export function runActiveMs(
+	run: Pick<AutomationRun, "startedAt" | "endedAt" | "resumedAt" | "priorMs" | "pausedAt">,
+	now: number,
+): number {
+	return (run.priorMs ?? 0) + Math.max(0, (run.endedAt ?? run.pausedAt ?? now) - (run.resumedAt ?? run.startedAt))
 }
 
 /** An already declared but unrecorded output was waived with Continue without. New outputs need a turn. */

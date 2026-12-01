@@ -3038,3 +3038,21 @@ describe("edit editor visibility", () => {
 		expect(controller.isEditSessionVisible(undefined, "child-agent")).toBe(false)
 	})
 })
+
+it("keeps a focused automation thread out of the model path when its history record disappears", async () => {
+	const submitToRun = vi.fn().mockResolvedValue(undefined)
+	const controller = Object.assign(Object.create(SdkController.prototype), {
+		focusedTask: { taskId: "automation-thread" },
+		taskHistory: { findHistoryItem: vi.fn().mockResolvedValue(undefined) },
+		automationThreadStatuses: { "automation-thread": "waiting" },
+		automations: {
+			runner: {
+				list: () => [{ id: "run", automation: "review", threadId: "automation-thread" }],
+				submitToRun,
+			},
+			flushed: vi.fn().mockResolvedValue(undefined),
+		},
+	})
+	await controller.askResponse("Include the logs.")
+	expect(submitToRun).toHaveBeenCalledExactlyOnceWith("run", { text: "Include the logs." }, undefined, undefined)
+})

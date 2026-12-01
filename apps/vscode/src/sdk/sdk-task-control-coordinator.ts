@@ -272,7 +272,7 @@ export class SdkTaskControlCoordinator {
 				const messages = this.options.messages.finalizeMessagesForSave(rawMessages)
 				const cleanedMessages = isLegacyTask
 					? this.appendLegacyTaskWarningAndResumeMessage(messages)
-					: historyItem.isSubagent
+					: historyItem.isSubagent || historyItem.automation
 						? messages
 						: messages.length > 0
 							? this.appendFreshResumeMessage(messages, sessionStatus)
@@ -287,8 +287,10 @@ export class SdkTaskControlCoordinator {
 				if (cleanedMessages.length > 0) {
 					task.messageStateHandler.addMessages(cleanedMessages)
 				}
-				if (taskMode) this.options.setTaskMode?.(taskMode)
-				this.options.applyTaskApiSelection?.(historyItem, taskMode)
+				if (!historyItem.automation) {
+					if (taskMode) this.options.setTaskMode?.(taskMode)
+					this.options.applyTaskApiSelection?.(historyItem, taskMode)
+				}
 				this.options.setTask(task)
 
 				// Derive the turn phase from the appended resume ask. The webview

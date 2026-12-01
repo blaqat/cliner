@@ -30,6 +30,7 @@ export interface TaskResumeStartInput {
 }
 
 export interface PrepareTaskResumeStartDeps {
+	getMode?: () => Mode
 	getTaskApiSelection?: (taskId: string) => TaskApiSelection | undefined
 	stateManager: StateManager
 	taskHistory: SdkTaskHistory
@@ -52,7 +53,7 @@ export async function prepareTaskResumeStartInput(
 	const historyItem = await deps.taskHistory.findHistoryItem(taskId)
 	const cwd = historyItem?.cwdOnTaskInitialization ?? (await deps.getWorkspaceRoot())
 
-	const modeValue = deps.stateManager.getGlobalSettingsKey("mode")
+	const modeValue = deps.getMode?.() ?? deps.stateManager.getGlobalSettingsKey("mode")
 	const mode: Mode = modeValue === "plan" || modeValue === "act" ? modeValue : "act"
 	const apiSelection =
 		deps.getTaskApiSelection?.(taskId) ??

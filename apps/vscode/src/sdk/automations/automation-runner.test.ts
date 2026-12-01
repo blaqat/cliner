@@ -7,6 +7,7 @@ import {
 	AutomationFixableError,
 	AutomationRunner,
 	type AutomationRunnerDeps,
+	type AutomationThreadRow,
 	classifyTurnEnd,
 	type StartThreadInput,
 	type StoredAutomationRun,
@@ -46,6 +47,11 @@ function harness(
 			started.push({ ...input, threadId })
 			return threadId
 		},
+		createRunThread: overrides.createRunThread,
+		writeRunRow: overrides.writeRunRow,
+		sendThreadMessage: overrides.sendThreadMessage,
+		readThreadQuestion: overrides.readThreadQuestion,
+		answerThreadQuestion: overrides.answerThreadQuestion,
 		stopThread: async (id) => {
 			stopped.push(id)
 		},
@@ -61,8 +67,8 @@ function harness(
 			saved = runs
 		},
 		load: overrides.load,
-		newId: () => "run-1",
-		now: () => 1000,
+		newId: overrides.newId ?? (() => "run-1"),
+		now: overrides.now ?? (() => 1000),
 	})
 	/** The thread's turn ended with this reply. */
 	const finish = async (threadId: string, reply: string) => {
@@ -76,6 +82,7 @@ function harness(
 		stopped,
 		tasks,
 		finish,
+		runs: () => latest,
 		run: () => latest[latest.length - 1],
 		saved: () => saved,
 	}
@@ -189,8 +196,8 @@ describe("AutomationRunner", () => {
 		// The checkpoint offers the group's threads and waits.
 		expect(h.run().status).toBe("waiting")
 		expect(h.run().steps[3]).toMatchObject({ status: "waiting", choices: ["Plan A", "Plan B"] })
-		expect(() => h.runner.answer("run-1", "pick", "Plan C")).toThrow("Pick one of")
-		h.runner.answer("run-1", "pick", "Plan A")
+		await expect(h.runner.answer("run-1", "pick", "Plan C")).rejects.toThrow("Pick one of")
+		await h.runner.answer("run-1", "pick", "Plan A")
 		await flush()
 
 		// Build gets the picked thread's reply and the base default.
@@ -324,7 +331,7 @@ describe("AutomationRunner", () => {
 		await h.finish("thread-1", "Research notes")
 		await h.finish("thread-2", "Plan A text")
 		await h.finish("thread-3", "Plan B text")
-		h.runner.answer("run-1", "pick", "Plan B")
+		await h.runner.answer("run-1", "pick", "Plan B")
 		await flush()
 		expect(h.run().status).toBe("failed")
 		expect(h.run().steps[4].status).toBe("failed")
@@ -635,5 +642,234 @@ describe("AutomationRunner", () => {
 		await runner.load()
 		expect(runner.list()[0]).toMatchObject({ status: "stopped", endedAt: 5 })
 		expect(runner.list()[0].steps.map((step) => step.status)).toEqual(["stopped", "skipped"])
+	})
+})
+
+function threadedHarness(definition: ReturnType<typeof ticketToPr>, overrides: Parameters<typeof harness>[1] = {}) {
+	const roots: { run: AutomationRun; id: string }[] = []
+	const rows: { threadId: string; row: AutomationThreadRow }[] = []
+	let next = 0
+	let now = 1000
+	const h = harness(definition, {
+		createRunThread: async (run) => {
+			const id = `root-${run.id}`
+			roots.push({ run: structuredClone(run), id })
+			return id
+		},
+		writeRunRow: async (threadId, _runId, row) => {
+			rows.push({ threadId, row })
+		},
+		newId: () => `run-${++next}`,
+		now: () => ++now,
+		...overrides,
+	})
+	return { ...h, roots, rows }
+}
+
+describe("automation threads", () => {
+	it("creates a root and step rows, saves free text with attachments, and exposes the full final output", async () => {
+		const definition = ticketToPr()
+		const [task, , , checkpoint, build] = definition.steps
+		if (checkpoint.kind !== "checkpoint" || build.kind !== "thread") throw new Error("fixture changed")
+		checkpoint.choicesFrom = ""
+		checkpoint.choices = []
+		build.prompt = "Build from the feedback."
+		definition.steps = [task, checkpoint, build]
+		definition.output = "Result: {{steps.build}}"
+		const h = threadedHarness(definition)
+		const run = await h.runner.start(
+			definition,
+			{ ticket: "PROJ-123" },
+			{
+				taskGroupId: "composer-task",
+				context: { text: "Original context", images: ["start-image"] },
+			},
+		)
+		await flush()
+		expect(h.roots).toHaveLength(1)
+		expect(h.roots[0].run.taskGroupId).toBe("composer-task")
+		expect(h.tasks).toEqual([])
+		expect(run.threadId).toBe("root-run-1")
+		expect(h.rows.map(({ row }) => row.kind)).toEqual(["step", "step", "followup"])
+		expect(h.rows[2].row).toMatchObject({ kind: "followup", options: ["Continue"] })
+
+		// Typing the same text as a button still counts as free text.
+		await h.runner.submitToRun(run.id, { text: "Continue", images: ["answer-image"], files: ["/answer.txt"] })
+		await flush()
+		expect(h.run().steps[1].answers).toEqual([{ text: "Continue", choice: false, ts: expect.any(Number) }])
+		expect(h.started[0]).toMatchObject({
+			taskGroupId: "composer-task",
+			parentTaskId: run.threadId,
+			automationStep: { runId: run.id, stepId: build.id, specId: build.id },
+			images: ["start-image", "answer-image"],
+			files: ["/answer.txt"],
+		})
+		expect(h.started[0].prompt).toContain("## From you")
+		expect(h.started[0].prompt).toContain("Continue")
+		expect(h.started[0].prompt).toContain("Original context")
+		const reply = "long reply ".repeat(90).trim()
+		await h.finish(h.started[0].threadId, reply)
+		expect(h.run().status).toBe("done")
+		expect(h.run().output).toMatch(/…$/)
+		expect(h.runner.outputValue(run.id, "@output", "")).toBe(`Result: ${reply}`)
+		expect(h.rows.map(({ row }) => row.kind)).toEqual(["step", "step", "followup", "answer", "step", "output"])
+	})
+
+	it("sends replyTo rounds to the existing prompt thread and reuses its new reply", async () => {
+		const definition = ticketToPr()
+		const [, research, , checkpoint, build] = definition.steps
+		if (checkpoint.kind !== "checkpoint" || research.kind !== "thread" || build.kind !== "thread")
+			throw new Error("fixture changed")
+		checkpoint.choicesFrom = ""
+		checkpoint.choices = ["Use this"]
+		checkpoint.replyTo = research.id
+		build.prompt = "Use {{steps.research}} and {{steps.pick}}."
+		definition.steps = [research, checkpoint, build]
+		const replies: { id: string; text: string }[] = []
+		const h = threadedHarness(definition, {
+			sendThreadMessage: async (id, { text }) => {
+				replies.push({ id, text })
+			},
+		})
+		const run = await h.runner.start(definition, { ticket: "PROJ-123" })
+		await flush()
+		await h.finish("thread-1", "First research")
+		await h.runner.submitToRun(run.id, { text: "Please include latency." })
+		await flush()
+		expect(replies).toEqual([{ id: "thread-1", text: "Please include latency." }])
+		expect(h.run().steps[0].status).toBe("running")
+		await h.runner.submitToRun(run.id, { text: "Remember the deadline." })
+		await h.finish("thread-1", "Research with latency")
+		expect(h.run().status).toBe("waiting")
+		const asks = h.rows.flatMap(({ row }) => (row.kind === "followup" ? [row.decisionId] : []))
+		expect(new Set(asks).size).toBe(2)
+		await h.runner.submitToRun(run.id, { text: "Use this" }, asks[1], "Use this")
+		await flush()
+		expect(h.started[1].prompt).toBe("Use Research with latency and Use this.\n\n## From you\n\nRemember the deadline.")
+		expect(h.run().steps[1].answers?.map(({ text, choice }) => [text, choice])).toEqual([
+			["Please include latency.", false],
+			["Use this", true],
+		])
+	})
+
+	it("resolves step questions by thread id and keeps approvals out of the question action", async () => {
+		const definition = ticketToPr()
+		definition.steps = [definition.steps[1]]
+		let question: { text: string; options: string[] } | undefined = { text: "Which?", options: ["A", "B"] }
+		const answers: string[][] = []
+		const h = threadedHarness(definition, {
+			readThreadQuestion: () => question,
+			answerThreadQuestion: async (id, text) => {
+				answers.push([id, text])
+			},
+		})
+		const run = await h.runner.start(definition, { ticket: "PROJ-123" })
+		await flush()
+		h.runner.threadStatusChanged("thread-1", "waiting", () => [])
+		expect(h.run().steps[0].threads[0].question).toEqual(question)
+		await expect(h.runner.answerStepQuestion("wrong-run", "thread-1", "A")).rejects.toThrow()
+		await h.runner.answerStepQuestion(run.id, "thread-1", "A")
+		expect(answers).toEqual([["thread-1", "A"]])
+		question = undefined
+		h.runner.threadStatusChanged("thread-1", "waiting", () => [])
+		await expect(h.runner.answerStepQuestion(run.id, "thread-1", "A")).rejects.toThrow()
+	})
+
+	it("keeps a finished turn on pause and resumes after reload in the same root", async () => {
+		const definition = ticketToPr()
+		const [, first, , , second] = definition.steps
+		definition.steps = [first, second]
+		const h = threadedHarness(definition)
+		const run = await h.runner.start(definition, { ticket: "PROJ-123" })
+		await flush()
+		await h.runner.pause(run.id)
+		await h.finish("thread-1", "Kept result")
+		expect(h.started).toHaveLength(1)
+		expect(h.run()).toMatchObject({ status: "paused", steps: [{ status: "done" }, { status: "pending" }] })
+
+		const restored = threadedHarness(definition, { load: async () => [...h.saved()] })
+		await restored.runner.resume(run.id, definition)
+		await flush()
+		expect(restored.roots).toEqual([])
+		expect(restored.started[0]).toMatchObject({ parentTaskId: run.threadId, automationStep: { stepId: second.id } })
+		expect(restored.run().steps[0].threads[0].reply).toBe("Kept result")
+
+		await h.runner.resume(run.id, definition)
+		await flush()
+		expect(h.started).toHaveLength(2)
+		expect(h.roots).toHaveLength(1)
+	})
+
+	it("pauses For each items and aggregates the final output from their own threads", async () => {
+		const definition = ticketToPr()
+		const [, body] = definition.steps
+		if (body.kind !== "thread") throw new Error("fixture changed")
+		body.prompt = "Work on {{item}}"
+		definition.steps = [
+			{
+				kind: "each",
+				id: "each",
+				title: "Each ticket",
+				items: "T-10, T-20",
+				ticket: "{{item}}",
+				newTaskTitle: "",
+				atOnce: 1,
+			},
+			body,
+		]
+		const h = threadedHarness(definition)
+		const run = await h.runner.start(definition, { ticket: "PROJ-123" })
+		await flush()
+		const item = h.runs().find((entry) => entry.parent)!
+		expect(item.title).toBe(`${run.title} · T-10`)
+		expect(h.started[0].parentTaskId).toBe(item.threadId)
+		await h.runner.pause(run.id)
+		await h.finish("thread-1", "Ticket one")
+		expect(h.started).toHaveLength(1)
+		expect(h.runs().map((entry) => entry.status)).toEqual(["paused", "paused"])
+		await h.runner.resume(run.id, definition)
+		await flush()
+		expect(h.roots).toHaveLength(3)
+		expect(h.runs()[0].steps[0].items?.map(({ threadId }) => threadId)).toEqual(["root-run-2", "root-run-3"])
+		await h.finish("thread-2", "Ticket two")
+		expect(h.runner.outputValue(run.id, "@output", "")).toBe("### T-10\n\nTicket one\n\n### T-20\n\nTicket two")
+	})
+
+	it("persists seen and deletes a stopped run without creating an ending row during deletion", async () => {
+		const definition = ticketToPr()
+		definition.steps = [definition.steps[1]]
+		const h = threadedHarness(definition)
+		const run = await h.runner.start(definition, { ticket: "PROJ-123" })
+		await flush()
+		await h.runner.markSeen(run.id)
+		expect(h.saved()[0].seenAt).toBeGreaterThan(0)
+		const release = await h.runner.stopForDeletion(run.id)
+		expect(h.stopped).toEqual(["thread-1"])
+		expect(h.rows.every(({ row }) => row.kind !== "output")).toBe(true)
+		h.runner.remove(run.id)
+		release()
+		expect(h.saved()).toEqual([])
+	})
+
+	it("leaves an old run threadless on retry and makes a new root on Run again", async () => {
+		const definition = ticketToPr()
+		definition.steps = [definition.steps[1]]
+		const old = harness(definition)
+		const run = await old.runner.start(definition, { ticket: "PROJ-123" })
+		await flush()
+		await old.runner.stop(run.id)
+		await flush()
+		let next = 40
+		const restored = threadedHarness(definition, {
+			load: async () => [...old.saved()],
+			newId: () => `run-${++next}`,
+		})
+		await restored.runner.resume(run.id, definition)
+		await flush()
+		expect(restored.roots).toEqual([])
+		expect(restored.run().threadId).toBeUndefined()
+		await restored.finish("thread-1", "Done")
+		const fresh = await restored.runner.runAgain(run.id, definition)
+		expect(fresh.threadId).toBe("root-run-41")
 	})
 })

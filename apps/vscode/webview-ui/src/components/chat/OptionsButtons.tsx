@@ -85,6 +85,7 @@ export const OptionsButtons = ({
 									decisionId,
 									taskId,
 									responseType: "messageResponse",
+									selectedOption: option,
 									text: option + (inputValue ? `: ${inputValue?.trim()}` : ""),
 									images: [],
 								}),

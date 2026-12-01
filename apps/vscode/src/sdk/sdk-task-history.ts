@@ -5,7 +5,7 @@ import type { MessageWithMetadata as SdkMessage } from "@cline/llms"
 import { formatDisplayUserInput, parseUserInputMode } from "@cline/shared"
 import { resolveDbDataDir, resolveSessionDataDir } from "@cline/shared/storage"
 import { readTaskApiSelection, type TaskApiSelection } from "@shared/api-profiles"
-import type { ClineMessage, ClineSaySubagentStatus, ExtensionState } from "@shared/ExtensionMessage"
+import type { ClineAskQuestion, ClineMessage, ClineSaySubagentStatus, ExtensionState } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { type MessageReferenceInfo, parseMessageReferences } from "@shared/message-references"
 import { resolveDataDirFromEnv } from "@shared/storage/storage-context"
@@ -30,6 +30,7 @@ import { lastTurnCompleted } from "./sdk-restored-status"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { readCurrentMessages } from "./session-host"
 import { mergeSideThreadNotes, sideThreadNotes } from "./side-thread-notes"
+import { isAsideThread } from "./task-groups/effective-task-group"
 import { mergeNotebookChangesMessages } from "./task-groups/notebook-changes"
 import { clineMessagesToTranscript, sdkMessagesToTranscript, type TranscriptEntry } from "./task-groups/thread-transcript"
 import type { VscodeSessionHost } from "./vscode-session-host"
@@ -65,6 +66,8 @@ export interface SdkTaskHistoryOptions {
 	databaseDir?: string
 	resolveNotebookChanges?: (taskId: string, messages: ClineMessage[]) => Promise<ClineMessage[]>
 	beforeDeleteSession?: (taskId: string) => Promise<void>
+	stopAutomationForDeletion?: (runId: string) => Promise<() => void>
+	automationDeleted?: (runId: string) => void
 	mcpHub: McpHub
 	sessions: SdkSessionLifecycle
 	/**
@@ -180,6 +183,8 @@ export function historyItemToSessionMetadata(item: HistoryItem, fallbackModelId?
 		sideKind: item.sideKind ?? "",
 		sideClosedAt: item.sideClosedAt ?? 0,
 		sideForkIndex: item.sideForkIndex ?? 0,
+		...(item.automation ? { automation: item.automation } : {}),
+		...(item.automationStep ? { automationStep: item.automationStep } : {}),
 		subagentCount: item.subagentCount ?? 0,
 		size: item.size ?? 0,
 		totalCost: item.totalCost ?? 0,
@@ -315,6 +320,26 @@ function readSideKind(value: string | undefined): HistoryItem["sideKind"] {
 	return value === "side" || value === "btw" ? value : undefined
 }
 
+export function automationThreadMetadata(
+	metadata: Record<string, unknown> | undefined,
+): Pick<HistoryItem, "automation" | "automationStep"> {
+	const automation = metadata?.automation as Partial<NonNullable<HistoryItem["automation"]>> | undefined
+	const step = metadata?.automationStep as Partial<NonNullable<HistoryItem["automationStep"]>> | undefined
+	return {
+		...(typeof automation?.runId === "string" && typeof automation.name === "string"
+			? { automation: { runId: automation.runId, name: automation.name } }
+			: {}),
+		...(typeof step?.runId === "string" && typeof step.stepId === "string" && typeof step.specId === "string"
+			? { automationStep: { runId: step.runId, stepId: step.stepId, specId: step.specId } }
+			: {}),
+	}
+}
+
+function automationMessages(metadata: Record<string, unknown> | undefined): ClineMessage[] {
+	const value = metadata?.automationMessages
+	return Array.isArray(value) ? (value as ClineMessage[]) : []
+}
+
 export function sessionHistoryRecordToHistoryItem(item: SessionHistoryRecord): HistoryItem {
 	const metadata = item.metadata
 	const lastActivityTs = sessionRecordActivityTs(item)
@@ -352,6 +377,7 @@ export function sessionHistoryRecordToHistoryItem(item: SessionHistoryRecord): H
 		subagentAccess: metadataString(metadata, "subagentAccess") === "write" ? "write" : "read",
 		forkedAtTs: metadataNumber(metadata, "forkedAtTs") || undefined,
 		sideKind: readSideKind(metadataString(metadata, "sideKind")),
+		...automationThreadMetadata(metadata),
 		sideClosedAt: metadataNumber(metadata, "sideClosedAt") || undefined,
 		sideForkIndex: metadataNumber(metadata, "sideForkIndex") || undefined,
 		lastUserMessageTs: metadataNumber(metadata, "lastUserMessageTs") || undefined,
@@ -759,6 +785,7 @@ export class SdkTaskHistory {
 			return []
 		}
 		const sdkRecord = await this.getSdkRecord(taskId)
+		if (automationThreadMetadata(sdkRecord?.metadata).automation) return automationMessages(sdkRecord?.metadata)
 		const legacyTask = this.findLegacyTask(taskId)
 		if (!sdkRecord && legacyTask) {
 			return readUiMessages(taskId, legacyTask.dataDir)
@@ -818,6 +845,46 @@ export class SdkTaskHistory {
 			() => this.options.getMinter?.().nextId() ?? ++nextId,
 		)
 		return this.options.resolveNotebookChanges?.(taskId, messages) ?? messages
+	}
+
+	/** Update an idle automation's transcript without writing to the SDK conversation. */
+	async appendAutomationMessage(
+		taskId: string,
+		message: ClineMessage,
+		options: { unique?: boolean; answerTo?: string; selected?: string } = {},
+	): Promise<ClineMessage[]> {
+		let rows: ClineMessage[] = []
+		await this.updateOwnedMetadata(taskId, "required", (metadata) => {
+			rows = automationMessages(metadata)
+			if (
+				options.unique &&
+				rows.some((row) =>
+					message.decisionId
+						? row.decisionId === message.decisionId
+						: row.say === message.say && row.text === message.text,
+				)
+			)
+				return undefined
+			if (options.answerTo && options.selected !== undefined) {
+				rows = rows.map((row) => {
+					if (row.decisionId !== options.answerTo) return row
+					const ask: ClineAskQuestion = JSON.parse(row.text ?? "{}")
+					return { ...row, text: JSON.stringify({ ...ask, selected: options.selected }) }
+				})
+			}
+			rows = [...rows, { ...message, ts: Math.max(message.ts, (rows.at(-1)?.ts ?? 0) + 1) }]
+			return {
+				automationMessages: rows,
+				lastActivityTs: Date.now(),
+				...(message.say === "user_feedback"
+					? {
+							lastUserMessageTs: Date.now(),
+							...(message.text?.trim() ? { lastLine: makeLastLine("user", message.text) } : {}),
+						}
+					: {}),
+			}
+		})
+		return rows
 	}
 
 	/** Save the visible row and pending context together, serialized with other metadata writes. */
@@ -1143,7 +1210,7 @@ export class SdkTaskHistory {
 		// Asides survive parent deletion as independent tasks, including favorites.
 		for (const record of await this.listHistory({ hydrate: false })) {
 			const item = sessionHistoryRecordToHistoryItem(record)
-			if (item.parentTaskId === sessionId && !item.isSubagent) {
+			if (item.parentTaskId === sessionId && isAsideThread(item)) {
 				await this.updateTaskHistoryItem({ ...item, parentTaskId: undefined, forkedAtTs: undefined })
 			}
 		}
@@ -1191,11 +1258,48 @@ export class SdkTaskHistory {
 		return this.deleteTasksFromState([id])
 	}
 
+	/** Includes every step thread ever started by the run and its subagents. An item's run has its own root. */
+	private async expandAutomationDeletion(
+		ids: string[],
+		releases: Array<(() => void) | undefined>,
+	): Promise<{
+		ids: string[]
+		automations: Map<string, string>
+	}> {
+		const requested = new Set(ids)
+		const automations = new Map<string, string>()
+		if (!this.options.stopAutomationForDeletion) return { ids: [...requested], automations }
+		const records = await this.listHistory({ hydrate: false, includeSubagents: true })
+		for (const record of records) {
+			const { id, automation } = sessionHistoryRecordToHistoryItem(record)
+			if (automation && requested.has(id)) automations.set(id, automation.runId)
+		}
+		if (!automations.size) return { ids: [...requested], automations }
+		for (const runId of automations.values()) releases.push(await this.options.stopAutomationForDeletion(runId))
+		const history = (await this.listHistory({ hydrate: false, includeSubagents: true })).map(
+			sessionHistoryRecordToHistoryItem,
+		)
+		const runIds = new Set(automations.values())
+		const descendants = new Set<string>()
+		for (const item of history) if (item.automationStep && runIds.has(item.automationStep.runId)) descendants.add(item.id)
+		// SDK records carry the runtime owner even for subagents nested under a subagent.
+		for (const item of history) {
+			if (item.isSubagent && descendants.has(item.runtimeOwnerTaskId ?? item.parentTaskId ?? "")) descendants.add(item.id)
+		}
+		return { ids: [...new Set([...descendants, ...requested])], automations }
+	}
+
 	async deleteTasksFromState(ids: string[]): Promise<HistoryItem[]> {
 		const releases = [...new Set(ids)].map((id) => this.options.sessions.beginTaskDeletion?.(id))
 		try {
-			await this.prepareSessionsDeletion(ids)
-			for (const id of ids) await this.deleteSession(id, true)
+			const batch = await this.expandAutomationDeletion(ids, releases)
+			for (const id of batch.ids) if (!ids.includes(id)) releases.push(this.options.sessions.beginTaskDeletion?.(id))
+			await this.prepareSessionsDeletion(batch.ids)
+			for (const id of batch.ids) {
+				await this.deleteSession(id, true)
+				const runId = batch.automations.get(id)
+				if (runId) this.options.automationDeleted?.(runId)
+			}
 			return (await this.listHistory()).map(sessionHistoryRecordToHistoryItem)
 		} finally {
 			for (const release of releases) release?.()
@@ -1220,15 +1324,21 @@ export class SdkTaskHistory {
 				: history
 
 			// Stop every targeted task before deleting any records.
-			for (const item of tasksToDelete) releases.push(this.options.sessions.beginTaskDeletion?.(item.sessionId))
-			await this.prepareSessionsDeletion(tasksToDelete.map((item) => item.sessionId))
+			const batch = await this.expandAutomationDeletion(
+				tasksToDelete.map((item) => item.sessionId),
+				releases,
+			)
+			for (const id of batch.ids) releases.push(this.options.sessions.beginTaskDeletion?.(id))
+			await this.prepareSessionsDeletion(batch.ids)
 			let deletedCount = 0
-			for (const item of tasksToDelete) {
+			for (const id of batch.ids) {
 				try {
-					await this.deleteSession(item.sessionId, true)
+					await this.deleteSession(id, true)
+					const runId = batch.automations.get(id)
+					if (runId) this.options.automationDeleted?.(runId)
 					deletedCount += 1
 				} catch (error) {
-					Logger.error(`[SdkTaskHistory] Failed to delete task history item: ${item.sessionId}`, error)
+					Logger.error(`[SdkTaskHistory] Failed to delete task history item: ${id}`, error)
 				}
 			}
 
