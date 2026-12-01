@@ -77,6 +77,28 @@ describe("effective task group", () => {
 		expect(asideRootId("root", index(...items))).toBe("root")
 	})
 
+	it("an automation step owns its task: ancestry stops there, and the automation carries its steps", () => {
+		const step = { runId: "run", stepId: "build", specId: "build" }
+		const items = [
+			thread("auto", { taskGroupId: "A", automation: { runId: "run", name: "ship" } }),
+			thread("build", { parentTaskId: "auto", taskGroupId: "B", automationStep: step }),
+			thread("buildAside", { parentTaskId: "build" }),
+			thread("buildAgent", { isSubagent: true, parentTaskId: "build", runtimeOwnerTaskId: "build" }),
+			thread("review", { parentTaskId: "auto", taskGroupId: "A", automationStep: { ...step, stepId: "review" } }),
+		]
+		const byId = index(...items)
+		// Moving a step (or its side thread) moves only that step and its side threads.
+		expect(asideRootId("build", byId)).toBe("build")
+		expect(asideRootId("buildAside", byId)).toBe("build")
+		expect(asideDescendantIds("build", items)).toEqual(["buildAside"])
+		// A moved step stays where it was put; its side threads and subagents follow it.
+		expect(effectiveTaskGroupId(byId.get("build")!, byId)).toBe("B")
+		expect(effectiveTaskGroupId(byId.get("buildAside")!, byId)).toBe("B")
+		expect(effectiveTaskGroupId(byId.get("buildAgent")!, byId)).toBe("B")
+		// Moving the automation thread takes its steps and their side threads along.
+		expect(asideDescendantIds("auto", items).sort()).toEqual(["build", "buildAside", "review"])
+	})
+
 	it("notebook owner: an aside, a nested aside and a subagent all resolve to the parent's task", async () => {
 		const byId = index(
 			thread("root", { taskGroupId: "A" }),

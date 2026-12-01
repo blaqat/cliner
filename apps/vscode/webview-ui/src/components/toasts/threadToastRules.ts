@@ -50,6 +50,9 @@ export interface ToastEventContext {
  * - anything → waiting toasts "needs input".
  * - Subagents never toast on finishing (their parent reports back). Their
  *   decisions surface in the parent thread, so an input toast opens the parent.
+ * - Automations never toast: not the automation thread, its step threads, nor
+ *   the steps' subagents. Their state shows on the list row and the composer's
+ *   automations chip instead.
  */
 export function threadToastEvents(
 	previous: ThreadStatusMap | undefined,
@@ -65,6 +68,7 @@ export function threadToastEvents(
 		const item = byId.get(id)
 		const target = item?.isSubagent && item.parentTaskId ? item.parentTaskId : id
 		if (viewing(viewingThreadId, id) || viewing(viewingThreadId, target)) continue
+		if (isAutomationOwned(item) || isAutomationOwned(byId.get(target))) continue
 		if (status === "waiting") {
 			events.push({ threadId: target, sourceId: id, kind: "input" })
 		} else if (
@@ -77,6 +81,11 @@ export function threadToastEvents(
 		}
 	}
 	return events
+}
+
+/** An automation thread or one of its step threads: their changes show in place, never as toasts. */
+function isAutomationOwned(item: HistoryItem | undefined): boolean {
+	return !!item?.automation || !!item?.automationStep
 }
 
 /** Adds new toasts newest first, one per thread, at most MAX_THREAD_TOASTS. */

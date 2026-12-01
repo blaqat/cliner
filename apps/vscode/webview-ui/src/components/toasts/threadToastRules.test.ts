@@ -60,6 +60,25 @@ describe("threadToastEvents", () => {
 		expect(threadToastEvents({ child: "running" }, { child: "waiting" }, { history, viewingThreadId: "a" })).toEqual([])
 	})
 
+	it("never toasts an automation: its thread, its step threads or their subagents", () => {
+		const automationStep = { runId: "run", stepId: "build", specId: "build" }
+		const runHistory = [
+			item("auto", { automation: { runId: "run", name: "ship" } }),
+			item("build", { parentTaskId: "auto", automationStep }),
+			item("agent", { isSubagent: true, parentTaskId: "build" }),
+			item("aside", { parentTaskId: "build" }),
+		]
+		const previous = { auto: "running", build: "running", agent: "running", aside: "running" } as const
+		expect(
+			threadToastEvents(
+				previous,
+				{ auto: "waiting", build: "waiting", agent: "waiting", aside: "done" },
+				{ history: runHistory },
+			),
+		).toEqual([{ threadId: "aside", sourceId: "aside", kind: "done" }])
+		expect(threadToastEvents(previous, { auto: "done", build: "done" }, { history: runHistory })).toEqual([])
+	})
+
 	it("doesn't call a thread waiting on subagents finished; toasts once they are done", () => {
 		expect(threadToastEvents({ a: "running" }, { a: "subagents" }, { history })).toEqual([])
 		expect(threadToastEvents({ a: "subagents" }, { a: "done" }, { history })).toEqual([

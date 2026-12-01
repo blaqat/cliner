@@ -1,14 +1,20 @@
 import type { HistoryItem } from "@shared/HistoryItem"
 
-type TaskGroupFields = Pick<HistoryItem, "id" | "isSubagent" | "parentTaskId" | "runtimeOwnerTaskId" | "taskGroupId">
+type TaskGroupFields = Pick<
+	HistoryItem,
+	"id" | "isSubagent" | "parentTaskId" | "runtimeOwnerTaskId" | "taskGroupId" | "automationStep"
+>
 
 /**
  * The thread an item takes its task from: a subagent follows the thread that
  * owns its runtime, an aside follows the thread it was forked from. Standalone
- * threads own their `taskGroupId` and follow nothing.
+ * threads own their `taskGroupId` and follow nothing, and so does an automation
+ * step: it starts in its run's task but isn't a side thread of the automation
+ * thread, so moving it moves only it (and its own side threads).
  */
 export function taskGroupSourceId(item: TaskGroupFields): string | undefined {
 	if (item.isSubagent) return item.runtimeOwnerTaskId ?? item.parentTaskId ?? undefined
+	if (item.automationStep) return undefined
 	return item.parentTaskId || undefined
 }
 
@@ -71,12 +77,14 @@ export function withEffectiveTaskGroups<T extends HistoryItem>(items: readonly T
 
 /**
  * Every non-subagent thread that descends from `rootId` through asides (nested
- * asides, and asides of its subagents), excluding the root itself.
+ * asides, and asides of its subagents), and an automation thread's steps,
+ * excluding the root itself.
  */
 export function asideDescendantIds(rootId: string, items: readonly TaskGroupFields[]): string[] {
 	const childrenOf = new Map<string, TaskGroupFields[]>()
 	for (const item of items) {
-		const source = taskGroupSourceId(item)
+		// An automation's steps go where the automation goes, though each owns its task.
+		const source = item.automationStep && !item.isSubagent ? item.parentTaskId : taskGroupSourceId(item)
 		if (!source) continue
 		const siblings = childrenOf.get(source) ?? []
 		siblings.push(item)
@@ -96,11 +104,18 @@ export function asideDescendantIds(rootId: string, items: readonly TaskGroupFiel
 	return found
 }
 
-/** The thread an aside chain was forked from (the thread itself when it is not an aside). */
+/**
+ * The thread an aside chain was forked from (the thread itself when it is not an aside). The walk stops
+ * at an automation step: a side thread of a step belongs to the step, not to the automation thread.
+ */
 export function asideRootId(id: string, byId: ReadonlyMap<string, TaskGroupFields>): string {
 	let rootId = id
 	const seen = new Set<string>([id])
-	for (let item = byId.get(rootId); item && !item.isSubagent && item.parentTaskId; item = byId.get(rootId)) {
+	for (
+		let item = byId.get(rootId);
+		item && !item.isSubagent && !item.automationStep && item.parentTaskId;
+		item = byId.get(rootId)
+	) {
 		if (seen.has(item.parentTaskId) || !byId.has(item.parentTaskId)) break
 		seen.add(item.parentTaskId)
 		rootId = item.parentTaskId

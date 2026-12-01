@@ -56,6 +56,38 @@ describe("buildInbox", () => {
 		expect(mixed.stashedTotal).toBe(0)
 		expect(mixed.activeEntries).toHaveLength(1)
 	})
+
+	it("a stashed automation stashes its task even though its steps, nested under it, aren't", () => {
+		const taskGroups: TaskGroupSummary[] = [{ id: "g", title: "Group", tags: [], createdAt: NOW, updatedAt: NOW }]
+		const automationStep = { runId: "run", stepId: "build", specId: "build" }
+		const history = [
+			item("auto", NOW, { taskGroupId: "g", isStashed: true, automation: { runId: "run", name: "ship" } }),
+			item("build", NOW, { taskGroupId: "g", parentTaskId: "auto", automationStep }),
+		]
+		const result = buildInbox(history, {}, undefined, { taskGroups })
+		expect(result.stashed.map(settledId)).toEqual(["group:g"])
+		expect(result.groups).toHaveLength(0)
+	})
+
+	it("a settled automation thread goes to Settled while its run goes on", () => {
+		const automation = { runId: "run", name: "ship" }
+		const history = [item("auto", NOW, { isSettled: true, automation }), item("plain", NOW - MIN, { isSettled: true })]
+		const result = buildInbox(history, { auto: "running", plain: "running" })
+		expect(result.active.map((row) => row.item.id)).toEqual(["plain"])
+		expect(result.settled.map(settledId)).toEqual(["auto"])
+
+		// In a task, it no longer keeps the task in Active.
+		const taskGroups: TaskGroupSummary[] = [{ id: "g", title: "Group", tags: [], createdAt: NOW, updatedAt: NOW }]
+		const filed = buildInbox(
+			[item("auto", NOW, { isSettled: true, automation, taskGroupId: "g" })],
+			{ auto: "running" },
+			undefined,
+			{
+				taskGroups,
+			},
+		)
+		expect(filed.settled.map(settledId)).toEqual(["group:g"])
+	})
 	it("puts unsettled chats on top by recency and settled chats below by last activity (not settle time)", () => {
 		const history = [
 			item("old", NOW - 50 * MIN),

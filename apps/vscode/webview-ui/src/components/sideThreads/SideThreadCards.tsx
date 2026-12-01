@@ -21,11 +21,24 @@ const SECONDARY_BUTTON_CLASS =
 const ICON_BUTTON_CLASS =
 	"flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-xs border-0 bg-transparent p-0 text-description hover:bg-toolbar-hover hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder)"
 
-/** Walks up through side threads to the thread that isn't one. */
+/**
+ * A side thread: forked from another thread. Subagents aren't, and neither are an automation's step
+ * threads, though they nest under the automation thread.
+ */
+export function isSideThreadItem<T extends Pick<HistoryItem, "parentTaskId" | "isSubagent" | "automationStep">>(
+	item: T | undefined,
+): item is T {
+	return !!item?.parentTaskId && !item.isSubagent && !item.automationStep
+}
+
+/**
+ * Walks up through side threads to the thread that isn't one. The walk stops at an automation step: a
+ * side thread of a step is the step's, and Wrap up sends to the step.
+ */
 export function mainThreadOf(item: HistoryItem | undefined, history: readonly HistoryItem[]): HistoryItem | undefined {
 	let node = item
 	const seen = new Set<string>()
-	while (node?.parentTaskId && !node.isSubagent && !seen.has(node.id)) {
+	while (node && isSideThreadItem(node) && !seen.has(node.id)) {
 		seen.add(node.id)
 		const parent = history.find((entry) => entry.id === node?.parentTaskId)
 		if (!parent || parent.isSubagent) return undefined
@@ -165,7 +178,7 @@ export const WrapUpButton = ({
 export const SideThreadBanner = () => {
 	const { currentTaskItem, taskHistory, sessionStatuses, clineMessages, turnState } = useExtensionState()
 	const history = taskHistory ?? []
-	if (!currentTaskItem?.parentTaskId || currentTaskItem.isSubagent) return null
+	if (!isSideThreadItem(currentTaskItem)) return null
 	const main = mainThreadOf(currentTaskItem, history)
 	const mainStatus = main ? sessionStatuses?.[main.id] : undefined
 	return (
@@ -196,7 +209,7 @@ export const SideThreadBanner = () => {
 /** Own view: the wrap-up draft above the composer; sending returns to Main. */
 export const OwnViewWrapUpCard = () => {
 	const { currentTaskItem, taskHistory, clineMessages, turnState } = useExtensionState()
-	if (!currentTaskItem?.parentTaskId || currentTaskItem.isSubagent) return null
+	if (!isSideThreadItem(currentTaskItem)) return null
 	const main = mainThreadOf(currentTaskItem, taskHistory ?? [])
 	return (
 		<div className="mx-4 mb-1.5">

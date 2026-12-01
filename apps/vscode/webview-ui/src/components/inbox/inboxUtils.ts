@@ -188,7 +188,10 @@ export function buildInbox(
 				agentActivityTs,
 				status,
 				// A live thread (including one waiting on subagents) is never shown as settled, even if the history flag lags.
-				settled: (!!item.isSettled || isOrphan(item)) && !isLiveThreadStatus(status),
+				// An automation thread is settled when the user settles it: its run goes on, and the row goes where they put it.
+				settled:
+					(!!item.isSettled && !!item.automation) ||
+					((!!item.isSettled || isOrphan(item)) && !isLiveThreadStatus(status)),
 				subthreadCount: children.length,
 				liveSubthreadCount,
 				subagentCount: Math.max(counts?.total ?? item.subagentCount ?? 0, agents.length),
@@ -197,6 +200,8 @@ export function buildInbox(
 			}
 		})
 
+	// A working row keeps its task active, unless it's an automation thread the user settled.
+	const keepsActive = (row: InboxRow) => isRowWorking(row) && !row.item.automation
 	const membersByGroup = new Map<string, InboxRow[]>(taskGroups.map((group) => [group.id, []]))
 	const unfiled: InboxRow[] = []
 	for (const row of rows) {
@@ -207,7 +212,7 @@ export function buildInbox(
 	const allGroups = taskGroups
 		.map((group) => {
 			const byActivity = (membersByGroup.get(group.id) ?? []).sort((a, b) => b.activityTs - a.activityTs)
-			const isActive = (member: InboxRow) => !member.settled || isRowWorking(member)
+			const isActive = (member: InboxRow) => !member.settled || keepsActive(member)
 			return {
 				group,
 				members: [...byActivity.filter(isActive), ...byActivity.filter((member) => !isActive(member))],
@@ -219,11 +224,11 @@ export function buildInbox(
 		.sort((a, b) => b.activityTs - a.activityTs)
 
 	const isGroupSettled = (row: InboxTaskGroupRow) =>
-		row.members.length > 0 && row.members.every((member) => member.settled && !isRowWorking(member))
-	const isGroupStashed = (row: InboxTaskGroupRow) => {
-		const members = valid.filter((item) => !item.isSubagent && item.taskGroupId === row.group.id)
-		return members.length > 0 && members.every((item) => item.isStashed)
-	}
+		row.members.length > 0 && row.members.every((member) => member.settled && !keepsActive(member))
+	// From the rows the task shows: a thread nested under another (an automation's steps, side threads)
+	// goes where its row goes, so it never keeps a stashed task out of Stashed.
+	const isGroupStashed = (row: InboxTaskGroupRow) =>
+		row.members.length > 0 && row.members.every((member) => member.item.isStashed)
 	const groups = allGroups.filter((row) => !isGroupStashed(row) && !isGroupSettled(row))
 	const stashed: InboxEntry[] = [
 		...unfiled.filter((row) => row.item.isStashed).map((row) => ({ kind: "thread" as const, row })),
