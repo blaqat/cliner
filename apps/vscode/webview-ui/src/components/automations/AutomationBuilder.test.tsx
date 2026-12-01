@@ -1,7 +1,7 @@
 import type { AutomationDefinition } from "@shared/automations"
 import { AutomationList } from "@shared/proto/cline/automation"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeAll, beforeEach, describe, expect, it, vi } from "vitest"
 import { resetAutomationsForTest } from "@/hooks/useAutomations"
 import { AutomationBuilder } from "./AutomationBuilder"
 
@@ -26,6 +26,26 @@ vi.mock("@/services/grpc-client", () => ({
 	},
 	FileServiceClient: { openFile: vi.fn(async () => ({})) },
 }))
+
+// The canvas's add-step menu is a Radix popover, which measures itself.
+beforeAll(() => {
+	vi.stubGlobal(
+		"ResizeObserver",
+		class ResizeObserver {
+			observe() {}
+			unobserve() {}
+			disconnect() {}
+		},
+	)
+})
+
+/** Adds a step from the "+" on the canvas edge at `index` (the last edge when omitted). */
+async function addStep(kind: string, index?: number) {
+	const handles = screen.getAllByTestId(/^builder-insert-\d+$/)
+	const handle = index === undefined ? handles[handles.length - 1] : screen.getByTestId(`builder-insert-${index}`)
+	fireEvent.click(handle)
+	await act(async () => fireEvent.click(await screen.findByTestId(`builder-add-${kind}`)))
+}
 
 const saved: AutomationDefinition = {
 	name: "review",
@@ -100,8 +120,9 @@ describe("AutomationBuilder", () => {
 		fireEvent.change(screen.getByTestId("builder-name"), { target: { value: "Fix It" } })
 		expect(screen.getByTestId("builder-name")).toHaveValue("fix-it")
 		fireEvent.change(screen.getByTestId("builder-description"), { target: { value: "Fixes a ticket" } })
-		fireEvent.click(screen.getByTestId("builder-add-thread"))
+		await addStep("thread")
 		expect(screen.getByTestId("builder-issues-thread")).toHaveTextContent("Write the prompt")
+		expect(screen.getByTestId("builder-problem-thread")).toHaveTextContent("New thread: Write the prompt")
 		fireEvent.change(screen.getByTestId("builder-prompt-thread"), { target: { value: "Fix {{nope}}" } })
 		expect(screen.getByTestId("builder-issues-thread")).toHaveTextContent("{{nope}} isn't an argument")
 		fireEvent.change(screen.getByTestId("builder-prompt-thread"), { target: { value: "Fix the bug" } })
@@ -123,16 +144,27 @@ describe("AutomationBuilder", () => {
 		render(<AutomationBuilder target={{ path: savedEntry.path }} />)
 		expect(screen.getByTestId("builder-title")).toHaveTextContent("Review")
 		expect(screen.queryByTestId("builder-describe")).not.toBeInTheDocument()
-		const step = screen.getByTestId("builder-step-research")
-		fireEvent.click(within(step).getByRole("button", { name: "{{ticket}}" }))
+		// The canvas: Inputs with the argument, the step, and Output (empty: the last step's reply).
+		expect(screen.getByTestId("builder-node-inputs")).toHaveTextContent("ticket*")
+		expect(screen.getByTestId("builder-step-research")).toHaveTextContent("uses")
+		expect(screen.getByTestId("builder-node-output")).toHaveTextContent("Last step's reply")
+		fireEvent.click(screen.getByTestId("builder-step-research"))
+		const inspector = screen.getByTestId("builder-inspector")
+		fireEvent.click(within(inspector).getByRole("button", { name: "{{ticket}}" }))
 		expect(screen.getByTestId("builder-prompt-research")).toHaveValue("{{ticket}}Read {{ticket}}")
 		fireEvent.click(screen.getByTestId("builder-save"))
 		await waitFor(() => expect(mocks.save).toHaveBeenCalled())
 		expect(mocks.save.mock.calls[0][0].previousPath).toBe(savedEntry.path)
 
-		fireEvent.click(screen.getByTestId("builder-add-together"))
-		const together = screen.getByTestId("builder-step-together")
-		expect(within(together).getAllByRole("button", { name: "{{steps.research}}" })).toHaveLength(3)
+		await addStep("together")
+		// The together's inspector: the shared prompt can use the step before it, and each thread opens on its own.
+		const group = screen.getByTestId("builder-inspector")
+		expect(within(group).getAllByRole("button", { name: "{{steps.research}}" })).toHaveLength(1)
+		fireEvent.click(within(group).getAllByRole("button", { name: "Edit" })[0])
+		expect(screen.getByTestId("builder-inspector")).toHaveAccessibleName("Edit Thread A")
+		expect(
+			within(screen.getByTestId("builder-inspector")).getAllByRole("button", { name: "{{steps.research}}" }),
+		).toHaveLength(1)
 
 		fireEvent.click(screen.getByRole("button", { name: "View the file it saves" }))
 		await waitFor(() => expect(screen.getByTestId("builder-file")).toHaveTextContent("name: fix-it"))
@@ -143,20 +175,46 @@ describe("AutomationBuilder", () => {
 		expect(screen.getByTestId("builder-status")).toHaveTextContent("Fix 2 problems first")
 	})
 
-	it("adds a For each step: the steps after it sit in its bracket and get {{item}}", async () => {
+	it("edits the arguments on Inputs and the final output on Output", async () => {
 		render(<AutomationBuilder target={{ path: savedEntry.path }} />)
-		fireEvent.click(screen.getByTestId("builder-add-each"))
+		fireEvent.click(screen.getByTestId("builder-node-output"))
+		fireEvent.change(screen.getByTestId("builder-output"), { target: { value: "{{steps.nope}}" } })
+		expect(screen.getByTestId("builder-node-output")).toHaveTextContent("{{steps.nope}} isn't a step")
+		fireEvent.click(within(screen.getByTestId("builder-inspector")).getByRole("button", { name: "{{steps.research}}" }))
+		fireEvent.change(screen.getByTestId("builder-output"), { target: { value: "{{steps.research}}" } })
+		expect(screen.getByTestId("builder-node-output")).toHaveTextContent("{{steps.research}}")
+
+		fireEvent.click(screen.getByTestId("builder-node-inputs"))
+		fireEvent.click(screen.getByTestId("builder-add-arg"))
+		fireEvent.change(within(screen.getByTestId("builder-arg-new")).getByRole("textbox", { name: "Argument name" }), {
+			target: { value: "base" },
+		})
+		expect(screen.getByTestId("builder-node-inputs")).toHaveTextContent("base")
+
+		fireEvent.click(screen.getByTestId("builder-save"))
+		await waitFor(() => expect(mocks.save).toHaveBeenCalled())
+		expect(JSON.parse(mocks.save.mock.calls[0][0].definitionJson)).toMatchObject({
+			output: "{{steps.research}}",
+			arguments: [{ name: "ticket" }, { name: "base", kind: "text" }],
+		})
+	})
+
+	it("adds a For each step: the steps after it sit in its frame and get {{item}}", async () => {
+		render(<AutomationBuilder target={{ path: savedEntry.path }} />)
+		await addStep("each")
 		expect(screen.getByTestId("builder-issues-each")).toHaveTextContent("Add the steps to run for each item after it")
 		fireEvent.change(screen.getByTestId("builder-items-each"), { target: { value: "{{ticket}}" } })
 		// Only one For each per automation.
+		fireEvent.click(screen.getByTestId("builder-insert-2"))
+		expect(await screen.findByTestId("builder-add-thread")).toBeInTheDocument()
 		expect(screen.queryByTestId("builder-add-each")).not.toBeInTheDocument()
-		fireEvent.click(screen.getByTestId("builder-add-thread"))
-		const after = screen.getByTestId("builder-step-thread").closest("li") as HTMLElement
-		expect(after).toHaveAttribute("data-per-item", "true")
-		expect(after).toHaveTextContent("then, in each item's task")
-		expect(within(after).getByRole("button", { name: "{{item}}" })).toBeInTheDocument()
-		expect(within(after).getByRole("button", { name: "{{context}}" })).toBeInTheDocument()
-		expect(screen.getByTestId("builder-step-research").closest("li")).not.toHaveAttribute("data-per-item")
+		await act(async () => fireEvent.click(screen.getByTestId("builder-add-thread")))
+		expect(screen.getByTestId("builder-step-thread")).toHaveAttribute("aria-level", "2")
+		expect(screen.getByTestId("builder-step-research")).toHaveAttribute("aria-level", "1")
+		expect(screen.getByTestId("builder-insert-2")).toHaveAccessibleName(/runs for each item/)
+		const inspector = screen.getByTestId("builder-inspector")
+		expect(within(inspector).getByRole("button", { name: "{{item}}" })).toBeInTheDocument()
+		expect(within(inspector).getByRole("button", { name: "{{context}}" })).toBeInTheDocument()
 		expect(screen.queryByTestId("builder-issues-each")).not.toBeInTheDocument()
 	})
 

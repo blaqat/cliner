@@ -1,9 +1,11 @@
 import { automationModelName, findAutomationModel } from "@shared/automation-models"
 import {
+	type AutomationCheckpointStep,
 	type AutomationDefinition,
 	type AutomationOutput,
 	type AutomationStep,
 	type AutomationThreadSpec,
+	type AutomationThreadStep,
 	automationThreads,
 	automationWorkspace,
 	blankThread,
@@ -33,12 +35,20 @@ const CHIP_CLASS =
  */
 export function placeholdersBefore(definition: AutomationDefinition, stepId: string): string[] {
 	const index = definition.steps.findIndex((step) => step.id === stepId)
-	const earlier = definition.steps.slice(0, Math.max(0, index))
 	const each = eachStepIndex(definition.steps)
+	return placeholdersFrom(definition, definition.steps.slice(0, Math.max(0, index)), each >= 0 && index > each)
+}
+
+/** Placeholders the final output may use: every argument, the context and every step (no item: it's per item). */
+export function placeholdersForOutput(definition: AutomationDefinition): string[] {
+	return placeholdersFrom(definition, definition.steps, false)
+}
+
+function placeholdersFrom(definition: AutomationDefinition, earlier: readonly AutomationStep[], perItem: boolean): string[] {
 	return [
 		...definition.arguments.map((arg) => `{{${arg.name}}}`),
 		`{{${CONTEXT_PLACEHOLDER}}}`,
-		...(each >= 0 && index > each ? [`{{${ITEM_PLACEHOLDER}}}`] : []),
+		...(perItem ? [`{{${ITEM_PLACEHOLDER}}}`] : []),
 		...earlier.flatMap((step) =>
 			step.kind === "task"
 				? []
@@ -325,15 +335,70 @@ function ChoicesInput({ value, onChange }: { value: string[]; onChange: (choices
 	)
 }
 
-/** The open step's editor, by kind. */
-export function BuilderStepEditor({
+/**
+ * Where an Ask you's typed answer goes: on to the next steps (as this step's output), or back to an
+ * earlier Prompt thread, which goes on with it until the user picks a choice.
+ */
+function ReplyToField({
 	definition,
 	step,
 	onChange,
 }: {
 	definition: AutomationDefinition
+	step: AutomationCheckpointStep
+	onChange: (replyTo: string | undefined) => void
+}) {
+	const index = definition.steps.findIndex((candidate) => candidate.id === step.id)
+	const each = eachStepIndex(definition.steps)
+	const targets = definition.steps.filter(
+		(candidate, i): candidate is AutomationThreadStep =>
+			candidate.kind === "thread" && i < index && !(each >= 0 && index > each && i < each),
+	)
+	const current = step.replyTo ? definition.steps.find((candidate) => candidate.id === step.replyTo) : undefined
+	const listed = !step.replyTo || targets.some((target) => target.id === step.replyTo)
+	return (
+		<label className="block">
+			<span className={LABEL_CLASS}>Typing an answer goes to</span>
+			<select
+				className={FIELD_CLASS}
+				data-testid={`builder-reply-to-${step.id}`}
+				onChange={(event) => onChange(event.target.value || undefined)}
+				value={step.replyTo ?? ""}>
+				<option value="">The next steps</option>
+				{targets.map((target) => (
+					<option key={target.id} value={target.id}>
+						{target.title || target.id}
+					</option>
+				))}
+				{!listed && <option value={step.replyTo}>{current?.title || step.replyTo} (not an earlier Prompt thread)</option>}
+			</select>
+			<span className="mt-0.5 block text-[11px] text-description">
+				{step.replyTo
+					? `Typed text goes to “${current?.title || step.replyTo}” as a message. Its new reply replaces {{steps.${step.replyTo}}}, and you're asked again until you pick a choice.`
+					: targets.length
+						? `Typed text becomes this step's output, {{steps.${step.id}}}, and reaches the steps after it.`
+						: "Add a Prompt thread step before this one to send typed answers back to it."}
+			</span>
+		</label>
+	)
+}
+
+/**
+ * The selected node's editor, by kind. For Threads together, `member` edits one of its threads; without
+ * it, the step's title, the shared prompt and the list of threads.
+ */
+export function BuilderStepEditor({
+	definition,
+	step,
+	onChange,
+	member,
+	onOpenMember,
+}: {
+	definition: AutomationDefinition
 	step: AutomationStep
 	onChange: (next: AutomationStep) => void
+	member?: number
+	onOpenMember?: (id: string) => void
 }) {
 	const placeholders = placeholdersBefore(definition, step.id)
 	const titleField = (
@@ -382,7 +447,41 @@ export function BuilderStepEditor({
 					/>
 				</div>
 			)
-		case "together":
+		case "together": {
+			const thread = member !== undefined ? step.threads[member] : undefined
+			if (thread) {
+				return (
+					<div>
+						<label className="block">
+							<span className={LABEL_CLASS}>Title</span>
+							<input
+								className={FIELD_CLASS}
+								data-testid={`builder-title-${thread.id}`}
+								onChange={(event) =>
+									onChange({
+										...step,
+										threads: step.threads.map((t, i) =>
+											i === member ? { ...t, title: event.target.value } : t,
+										),
+									})
+								}
+								value={thread.title}
+							/>
+						</label>
+						<ThreadFields
+							onChange={(patch) =>
+								onChange({
+									...step,
+									threads: step.threads.map((t, i) => (i === member ? { ...t, ...patch } : t)),
+								})
+							}
+							placeholders={placeholders}
+							promptLabel={`Its own prompt (empty uses the one on “${step.title || step.id}”)`}
+							thread={thread}
+						/>
+					</div>
+				)
+			}
 			return (
 				<div>
 					{titleField}
@@ -394,47 +493,46 @@ export function BuilderStepEditor({
 						testId={`builder-prompt-${step.id}`}
 						value={step.prompt}
 					/>
-					{step.threads.map((thread, index) => (
-						<div className="mt-2 rounded-xs border border-editor-group-border px-2 pb-1.5" key={thread.id}>
-							<div className="flex items-center gap-1.5">
+					<div className={LABEL_CLASS}>Threads, all at once · select one to set its model and prompt</div>
+					<ul className="m-0 flex list-none flex-col gap-1 p-0">
+						{step.threads.map((t, index) => (
+							<li className="flex items-center gap-1.5" key={t.id}>
 								<input
 									aria-label={`Thread ${index + 1} title`}
-									className={cn(FIELD_CLASS, "mt-1.5")}
+									className={FIELD_CLASS}
 									onChange={(event) =>
 										onChange({
 											...step,
-											threads: step.threads.map((t, i) =>
-												i === index ? { ...t, title: event.target.value } : t,
+											threads: step.threads.map((candidate, i) =>
+												i === index ? { ...candidate, title: event.target.value } : candidate,
 											),
 										})
 									}
-									value={thread.title}
+									value={t.title}
 								/>
+								{onOpenMember && (
+									<button
+										className="shrink-0 cursor-pointer border-0 bg-transparent p-0 text-[11px] text-link hover:underline"
+										onClick={() => onOpenMember(t.id)}
+										type="button">
+										Edit
+									</button>
+								)}
 								<button
-									aria-label={`Remove ${thread.title || "thread"}`}
-									className="mt-1.5 flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-xs border-0 bg-transparent p-0 text-description hover:bg-list-hover hover:text-foreground disabled:cursor-default disabled:opacity-40"
+									aria-label={`Remove ${t.title || "thread"}`}
+									className="flex size-5 shrink-0 cursor-pointer items-center justify-center rounded-xs border-0 bg-transparent p-0 text-description hover:bg-list-hover hover:text-foreground disabled:cursor-default disabled:opacity-40"
 									disabled={step.threads.length <= 2}
 									onClick={() => onChange({ ...step, threads: step.threads.filter((_, i) => i !== index) })}
 									title={step.threads.length <= 2 ? "Together needs at least 2 threads" : "Remove"}
 									type="button">
 									<span aria-hidden className="codicon codicon-close text-[12px]" />
 								</button>
-							</div>
-							<ThreadFields
-								onChange={(patch) =>
-									onChange({
-										...step,
-										threads: step.threads.map((t, i) => (i === index ? { ...t, ...patch } : t)),
-									})
-								}
-								placeholders={placeholders}
-								promptLabel="Its own prompt (empty uses the one above)"
-								thread={thread}
-							/>
-						</div>
-					))}
+							</li>
+						))}
+					</ul>
 					<button
 						className="mt-1.5 cursor-pointer border-0 bg-transparent p-0 text-[11px] text-link hover:underline"
+						data-testid={`builder-add-member-${step.id}`}
 						onClick={() => {
 							const id = uniqueStepId(
 								`${step.id}-${String.fromCharCode(97 + step.threads.length)}`,
@@ -450,6 +548,7 @@ export function BuilderStepEditor({
 					</button>
 				</div>
 			)
+		}
 		case "checkpoint": {
 			const groups = definition.steps
 				.slice(
@@ -492,6 +591,7 @@ export function BuilderStepEditor({
 							<ChoicesInput onChange={(choices) => onChange({ ...step, choices })} value={step.choices} />
 						</label>
 					)}
+					<ReplyToField definition={definition} onChange={(replyTo) => onChange({ ...step, replyTo })} step={step} />
 					<div className="mt-1 text-[11px] text-description">
 						Later steps get the pick with {`{{steps.${step.id}}}`}: the picked thread's reply, or the choice's name.
 					</div>

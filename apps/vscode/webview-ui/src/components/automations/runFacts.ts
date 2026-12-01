@@ -49,6 +49,8 @@ export function runStatusText(run: AutomationRun): string {
 			return "Running"
 		case "waiting":
 			return "Waiting for you"
+		case "paused":
+			return "Paused"
 		case "done":
 			return "Done"
 		case "failed":
