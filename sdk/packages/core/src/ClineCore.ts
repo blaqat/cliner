@@ -33,7 +33,10 @@ import type {
 import { CronService } from "./cron/service/cron-service";
 import type { RuntimeCapabilities } from "./runtime/capabilities";
 import { normalizeRuntimeCapabilities } from "./runtime/capabilities";
-import { listSessionHistory } from "./runtime/host/history";
+import {
+	listAllSessionHistory,
+	listSessionHistory,
+} from "./runtime/host/history";
 import { createRuntimeHost } from "./runtime/host/host";
 import type {
 	McpAppsRuntimeService,
@@ -451,6 +454,12 @@ export class ClineCore {
 		options: ClineCoreListHistoryOptions = {},
 	): Promise<SessionHistoryRecord[]> =>
 		await listSessionHistory(this.host, options);
+	/**
+	 * Every session record, subagents included, with no listing limit and no hydration. For work that
+	 * must see every row, such as deleting all a thread owns.
+	 */
+	listAllHistory = async (): Promise<SessionHistoryRecord[]> =>
+		await listAllSessionHistory(this.host);
 	/**
 	 * Lists recent sessions with inferred history display metadata.
 	 *

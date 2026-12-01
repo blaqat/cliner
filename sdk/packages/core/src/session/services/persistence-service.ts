@@ -561,12 +561,12 @@ export class UnifiedSessionPersistenceService {
 	 */
 	async listSessionMetadata(
 		limit = Number.MAX_SAFE_INTEGER,
-	): Promise<Array<{ sessionId: string; metadata?: Record<string, unknown> }>> {
+	): Promise<SessionRow[]> {
 		const rows = await this.adapter.listSessions({
 			limit: Math.max(1, Math.floor(limit)),
 		});
 		return rows.map((row) => ({
-			sessionId: row.sessionId,
+			...row,
 			metadata: sanitizeMetadata(row.metadata ?? undefined),
 		}));
 	}

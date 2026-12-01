@@ -479,6 +479,25 @@ export async function listSessionHistory(
 	return await hydrateSessionHistory(host, projectedRows);
 }
 
+/**
+ * Every session record, subagents included, past the limits of {@link listSessionHistory}: for work
+ * that must see every row, such as deleting all a thread owns. Not hydrated.
+ */
+export async function listAllSessionHistory(
+	host: Pick<
+		RuntimeHost,
+		"listSessions" | "readSessionMessages" | "listAllSessions"
+	>,
+): Promise<SessionHistoryRecord[]> {
+	if (!host.listAllSessions)
+		return await listSessionHistory(host, {
+			hydrate: false,
+			includeSubagents: true,
+			limit: Number.MAX_SAFE_INTEGER,
+		});
+	return (await host.listAllSessions()).map((row) => normalizeHistoryRow(row));
+}
+
 async function readManifestMessagesPath(
 	sessionId: string,
 ): Promise<string | undefined> {

@@ -6,6 +6,7 @@ import type { SessionRow } from "../../session/models/session-row";
 import type { SessionRecord } from "../../types/sessions";
 import {
 	hydrateSessionHistory,
+	listAllSessionHistory,
 	listSessionHistory,
 	listSessionHistoryFromBackend,
 } from "./history";
@@ -262,6 +263,38 @@ describe("session history", () => {
 		expect(list).toHaveBeenCalledWith(0);
 		expect(rows).toEqual([]);
 		expect(readSessionMessages).not.toHaveBeenCalled();
+	});
+
+	it("lists every session, subagents included, past the scan limit when the host can", async () => {
+		const rows = Array.from({ length: 2500 }, (_, index) =>
+			createRow({ sessionId: `sess_${index}`, isSubagent: index % 2 === 1 }),
+		);
+		const listSessions = vi.fn().mockResolvedValue(rows.slice(0, 2000));
+		const listAllSessions = vi.fn().mockResolvedValue(rows);
+		const readSessionMessages = vi.fn();
+
+		const all = await listAllSessionHistory({
+			listSessions,
+			listAllSessions,
+			readSessionMessages,
+		});
+
+		expect(all).toHaveLength(2500);
+		expect(all.filter((row) => row.isSubagent)).toHaveLength(1250);
+		expect(listSessions).not.toHaveBeenCalled();
+		expect(readSessionMessages).not.toHaveBeenCalled();
+	});
+
+	it("falls back to the widest listing on hosts without a full one", async () => {
+		const listSessions = vi
+			.fn()
+			.mockResolvedValue([createRow({ sessionId: "sess_only" })]);
+		const all = await listAllSessionHistory({
+			listSessions,
+			readSessionMessages: vi.fn(),
+		});
+		expect(all.map((row) => row.sessionId)).toEqual(["sess_only"]);
+		expect(listSessions).toHaveBeenCalledWith(Number.MAX_SAFE_INTEGER);
 	});
 
 	it("can list lightweight valid history without hydrating display metadata", async () => {

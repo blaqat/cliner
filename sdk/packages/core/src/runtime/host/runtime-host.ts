@@ -424,6 +424,8 @@ export interface RuntimeHost {
 		limit?: number,
 		options?: ListSessionsOptions,
 	): Promise<SessionRecord[]>;
+	/** Every session, with no scan limit. Hosts without it are listed through `listSessions`. */
+	listAllSessions?(): Promise<SessionRecord[]>;
 	deleteSession(sessionId: string): Promise<boolean>;
 	updateSession(
 		sessionId: string,

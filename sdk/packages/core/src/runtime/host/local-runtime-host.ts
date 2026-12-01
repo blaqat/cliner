@@ -1769,6 +1769,23 @@ export class LocalRuntimeHost implements RuntimeHost {
 		return persisted.slice(0, limit);
 	}
 
+	/**
+	 * Every session, past the scan limit `listSessions` keeps (subagents included). For work that must
+	 * see all rows, such as deleting everything a thread owns. No manifest reads or reconciliation.
+	 */
+	async listAllSessions(): Promise<SessionRecord[]> {
+		const rows =
+			(await this.invokeOptionalValue<SessionRow[]>("listSessionMetadata")) ??
+			(await this.listRows(MAX_SCAN_LIMIT));
+		const persisted = rows.map(toSessionRecord);
+		const seen = new Set(persisted.map((row) => row.sessionId));
+		for (const active of this.sessions.values()) {
+			if (!seen.has(active.sessionId))
+				persisted.unshift(toActiveSessionRecord(active));
+		}
+		return persisted;
+	}
+
 	async deleteSession(sessionId: string): Promise<boolean> {
 		this.disposeSubagents(sessionId);
 		if (this.sessions.has(sessionId)) {
