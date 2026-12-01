@@ -1,6 +1,6 @@
 import { randomUUID } from "node:crypto"
 import path from "node:path"
-import { type AutomationProblem, type AutomationRun, stepsForRun } from "@shared/automations"
+import { type AutomationProblem, type AutomationRun, isActiveRun, stepsForRun } from "@shared/automations"
 import { AutomationRunFiles } from "./automation-run-files"
 import {
 	AutomationRunner,
@@ -38,13 +38,19 @@ export class AutomationsHost {
 			getWorkspaceRoot: deps.getWorkspaceRoot,
 			getTrustFile: () => path.join(deps.getStorageDir(), "automation-trust.json"),
 		})
+		this.onRunsChanged = deps.onRunsChanged
 		this.runner = new AutomationRunner({
 			...deps,
-			onChange: deps.onRunsChanged,
+			onChange: (runs) => {
+				deps.onRunsChanged(this.marked(runs))
+				this.checkOwnership()
+			},
 			load: async () => {
 				const runs = await files.readAll()
 				// From now on, follow what other windows write.
 				files.watch(() => void this.refresh())
+				// Once the runner holds these runs, find the ones another window owns.
+				setTimeout(() => this.checkOwnership(), 0)
 				return runs
 			},
 			save: (runs) => {
@@ -72,6 +78,51 @@ export class AutomationsHost {
 	}
 
 	private readonly files: AutomationRunFiles
+	private readonly onRunsChanged: (runs: readonly AutomationRun[]) => void
+	/** Active runs another open window owns, as last checked. */
+	private elsewhere = new Set<string>()
+	private ownershipCheck: Promise<void> | undefined
+	private ownershipAgain = false
+
+	/** The runs as the webview sees them: ones another open window owns are marked, so their controls are off. */
+	runsForWebview(): readonly AutomationRun[] {
+		return this.marked(this.runner.list())
+	}
+
+	private marked(runs: readonly AutomationRun[]): readonly AutomationRun[] {
+		if (!this.elsewhere.size) return runs
+		return runs.map((run) =>
+			this.elsewhere.has(run.id) && isActiveRun(run) && !this.runner.isLocal(run.id) ? { ...run, elsewhere: true } : run,
+		)
+	}
+
+	/** Re-checks which active runs another window owns (file reads), and republishes when that changed. */
+	private checkOwnership(): void {
+		if (this.ownershipCheck) {
+			this.ownershipAgain = true
+			return
+		}
+		this.ownershipCheck = (async () => {
+			do {
+				this.ownershipAgain = false
+				const next = new Set<string>()
+				for (const run of this.runner.list()) {
+					if (!isActiveRun(run) || this.runner.isLocal(run.id)) continue
+					if (await this.files.ownedElsewhere(run.id, { includePaused: true }).catch(() => false)) next.add(run.id)
+				}
+				const changed = next.size !== this.elsewhere.size || [...next].some((id) => !this.elsewhere.has(id))
+				this.elsewhere = next
+				if (changed) this.onRunsChanged(this.marked(this.runner.list()))
+			} while (this.ownershipAgain)
+		})().finally(() => {
+			this.ownershipCheck = undefined
+		})
+	}
+
+	/** Resolves once the latest ownership check is done (tests). */
+	async ownershipChecked(): Promise<void> {
+		while (this.ownershipCheck) await this.ownershipCheck
+	}
 	private writing: Promise<void> = Promise.resolve()
 	private pendingWrite: Promise<void> | undefined
 	private pendingRuns: readonly StoredAutomationRun[] | undefined

@@ -154,6 +154,27 @@ describe("AutomationsHost across windows", () => {
 		})
 	})
 
+	it("marks for the webview a run another open window owns, and unmarks it once that window closes", async () => {
+		const a = makeWindow()
+		const saved = await a.store.save(ticketToPr(), "workspace")
+		const run = await a.start("ticket-to-pr", { ticket: "A-9" }, { fingerprint: saved.fingerprint })
+		await settle(a)
+		expect(a.runsForWebview().find((entry) => entry.id === run.id)?.elsewhere).toBeUndefined()
+		const b = makeWindow()
+		await b.runner.load()
+		await new Promise((resolve) => setTimeout(resolve, 0))
+		await b.ownershipChecked()
+		expect(b.runsForWebview().find((entry) => entry.id === run.id)?.elsewhere).toBe(true)
+		// Never saved: a fresh window reads the run without the mark.
+		const c = makeWindow()
+		await c.runner.load()
+		expect(c.runner.list().find((entry) => entry.id === run.id)?.elsewhere).toBeUndefined()
+		await a.dispose()
+		await b.refresh()
+		await b.ownershipChecked()
+		expect(b.runsForWebview().find((entry) => entry.id === run.id)?.elsewhere).toBeUndefined()
+	})
+
 	it("never deletes a run another open window holds paused", async () => {
 		const a = makeWindow()
 		const saved = await a.store.save(ticketToPr(), "workspace")
