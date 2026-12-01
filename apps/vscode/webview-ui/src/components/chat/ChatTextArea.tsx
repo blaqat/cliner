@@ -269,7 +269,9 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		// Mode doesn't apply in an automation thread (it never talks to a model), so the composer isn't tinted by it.
 		const tintMode = automationThread ? "act" : mode
 		const automationThreadClosed =
-			automationThreadState?.kind === "ended" || automationThreadState?.kind === "unknown"
+			automationThreadState?.kind === "ended" ||
+			automationThreadState?.kind === "unknown" ||
+			automationThreadState?.kind === "elsewhere"
 				? automationThreadState.reason
 				: undefined
 		const automationSendError = useAutomationSendError(automationThread ? currentTaskItem?.id : undefined)
@@ -2167,7 +2169,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						data-testid="automation-composer-ended"
 						role="status">
 						<span className="min-w-0">{automationThreadClosed}</span>
-						{automationThreadRun && (
+						{automationThreadRun && automationThreadState?.kind === "ended" && (
 							<button
 								className="cursor-pointer border-0 bg-transparent p-0 text-link hover:text-link-hover hover:underline disabled:opacity-50"
 								data-testid="automation-composer-run-again"

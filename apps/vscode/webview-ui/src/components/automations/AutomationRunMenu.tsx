@@ -1,4 +1,4 @@
-import { type AutomationRun, isActiveRun, isLiveRun } from "@shared/automations"
+import { type AutomationRun, isActiveRun, isLiveRun, RUN_ELSEWHERE_REASON } from "@shared/automations"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { useState } from "react"
 import { handleMenuKeyDown } from "@/components/chat/composer/menuKeyboard"
@@ -103,22 +103,28 @@ export function AutomationRunMenu({
 				side="bottom">
 				<div aria-label="Automation actions" className="flex flex-col" role="menu">
 					{run?.status === "paused" ? (
-						<MenuItem icon="debug-continue" label="Resume" onClick={act(() => actions.retry())} />
+						<MenuItem
+							disabled={run.elsewhere}
+							icon="debug-continue"
+							label="Resume"
+							onClick={act(() => actions.retry())}
+							reason={RUN_ELSEWHERE_REASON}
+						/>
 					) : (
 						<MenuItem
-							disabled={!live}
+							disabled={!live || run?.elsewhere}
 							icon="debug-pause"
 							label="Pause"
 							onClick={act(() => run && pauseRun(run.id))}
-							reason={run ? "It isn't running." : noRun}
+							reason={run?.elsewhere ? RUN_ELSEWHERE_REASON : run ? "It isn't running." : noRun}
 						/>
 					)}
 					<MenuItem
-						disabled={!active}
+						disabled={!active || run?.elsewhere}
 						icon="debug-stop"
 						label="Stop"
 						onClick={act(() => run && stopRun(run.id))}
-						reason={run ? "It has already ended." : noRun}
+						reason={run?.elsewhere ? RUN_ELSEWHERE_REASON : run ? "It has already ended." : noRun}
 					/>
 					<MenuItem
 						disabled={!run || active || actions.busy}

@@ -140,6 +140,13 @@ describe("the composer's automations chip", () => {
 })
 
 describe("the automation thread's composer", () => {
+	it("is closed with the reason while another window owns the run", () => {
+		expect(automationComposerState({ ...askingRun(), elsewhere: true }, "ticket-to-pr")).toMatchObject({
+			kind: "elsewhere",
+			reason: expect.stringContaining("another VS Code window"),
+		})
+	})
+
 	it("answers an Ask you, adds context while active, and is closed once the run ended", () => {
 		expect(automationComposerState(askingRun(), "ticket-to-pr")).toEqual({
 			kind: "answer",

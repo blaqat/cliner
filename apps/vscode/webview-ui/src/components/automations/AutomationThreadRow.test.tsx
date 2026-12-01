@@ -158,6 +158,15 @@ describe("AutomationThreadRow", () => {
 		expect(takeAutomationJump("auto-run-b")).toBe("composer")
 	})
 
+	it("in a window that doesn't own the run, its options are off and say where to answer", () => {
+		const { row } = renderRow({ ...askingRun(), elsewhere: true })
+		const options = within(row).getAllByTestId("automation-run-option")
+		for (const option of options) expect(option).toBeDisabled()
+		expect(within(row).getByTestId("automation-run-elsewhere")).toHaveTextContent("another VS Code window")
+		fireEvent.click(options[0])
+		expect(mocks.answer).not.toHaveBeenCalled()
+	})
+
 	it("says why an answer didn't go through", async () => {
 		mocks.answer.mockRejectedValueOnce(new Error("Answering automations from here isn't built yet."))
 		const { row } = renderRow(askingRun())

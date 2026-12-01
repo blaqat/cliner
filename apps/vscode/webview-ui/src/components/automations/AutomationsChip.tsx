@@ -1,4 +1,4 @@
-import { type AutomationRun, hasUnseenFailure, isLiveRun } from "@shared/automations"
+import { type AutomationRun, hasUnseenFailure, isLiveRun, RUN_ELSEWHERE_REASON } from "@shared/automations"
 import { useState } from "react"
 import { LinkButton } from "@/components/common/LinkButton"
 import { COMPOSER_MENU_SCROLL_CLASS } from "@/components/common/menuStyles"
@@ -47,11 +47,28 @@ function ChipRunEntry({ run, onOpen }: { run: AutomationRun; onOpen: (threadId: 
 					) : (
 						<span className="text-description">Started before automation threads: it's on its task page.</span>
 					)}
-					{live && <LinkButton onClick={() => act(() => pauseRun(run.id))}>Pause</LinkButton>}
+					{live && (
+						<LinkButton
+							disabled={run.elsewhere}
+							onClick={() => act(() => pauseRun(run.id))}
+							title={run.elsewhere ? RUN_ELSEWHERE_REASON : undefined}>
+							Pause
+						</LinkButton>
+					)}
 					{(live || run.status === "paused") && (
-						<LinkButton onClick={() => act(() => stopRun(run.id))}>Stop</LinkButton>
+						<LinkButton
+							disabled={run.elsewhere}
+							onClick={() => act(() => stopRun(run.id))}
+							title={run.elsewhere ? RUN_ELSEWHERE_REASON : undefined}>
+							Stop
+						</LinkButton>
 					)}
 				</div>
+				{run.elsewhere && (
+					<div className="text-[11px] text-description" data-testid="automation-chip-elsewhere">
+						{RUN_ELSEWHERE_REASON}
+					</div>
+				)}
 				{error && (
 					<div className="text-[11px] text-error" role="alert">
 						{error}

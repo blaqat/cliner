@@ -1,4 +1,4 @@
-import { type AutomationRun, type AutomationRunStepStatus, isLiveRun } from "@shared/automations"
+import { type AutomationRun, type AutomationRunStepStatus, isLiveRun, RUN_ELSEWHERE_REASON } from "@shared/automations"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { type ReactNode, useState } from "react"
 import { LinkButton } from "@/components/common/LinkButton"
@@ -192,16 +192,21 @@ export function RunQuestionLine({
 					<span className="font-medium">Needs you:</span> <span className="ph-no-capture">{question.text}</span>
 				</div>
 			)}
+			{run.elsewhere && (
+				<div className="mt-0.5 text-[11px] text-description" data-testid="automation-run-elsewhere">
+					{RUN_ELSEWHERE_REASON}
+				</div>
+			)}
 			{(shown.length > 0 || answerIn || goTo) && (
 				<div className="mt-1 flex min-w-0 flex-wrap items-center gap-1">
 					{shown.map((option) => (
 						<button
 							className={OPTION_CLASS}
 							data-testid="automation-run-option"
-							disabled={sending !== undefined}
+							disabled={sending !== undefined || run.elsewhere}
 							key={option}
 							onClick={() => answer(option)}
-							title={option}
+							title={run.elsewhere ? RUN_ELSEWHERE_REASON : option}
 							type="button">
 							<span className="ph-no-capture">{sending === option ? "Sending…" : option}</span>
 						</button>
@@ -375,14 +380,16 @@ function RunEndButton({ run, actions }: { run: AutomationRun; actions: ReturnTyp
 		<LinkButton
 			className="whitespace-nowrap"
 			data-testid={run.status === "failed" ? "automation-run-retry" : "automation-run-resume"}
-			disabled={actions.busy}
+			disabled={actions.busy || run.elsewhere}
 			onClick={() => void actions.retry()}
 			title={
-				run.status === "stopped"
-					? "Go on from the step it stopped at, in this automation thread"
-					: run.status === "failed"
-						? "Run the failed step again and go on, in this automation thread"
-						: "Go on from the next step"
+				run.elsewhere
+					? RUN_ELSEWHERE_REASON
+					: run.status === "stopped"
+						? "Go on from the step it stopped at, in this automation thread"
+						: run.status === "failed"
+							? "Run the failed step again and go on, in this automation thread"
+							: "Go on from the next step"
 			}>
 			{actions.busy ? "Starting…" : label}
 		</LinkButton>
