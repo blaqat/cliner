@@ -17,7 +17,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "test builds fork.64–74",
+		builds: "test builds fork.64–75",
 		date: "2026-12-01",
 		notes: [
 			"Now built on Cline 4.1.26 (was 4.1.22), with its fixes: GPT-6 works on Azure and OpenAI-compatible endpoints, reasoning levels fit what each model accepts and Off works everywhere, a provider error mid-reply is retried, long local-model requests no longer time out after 5 minutes, and a reply that ends without a reason is continued",
@@ -27,7 +27,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 			"A run that fails can be retried from the failed step or an earlier one, or run again, keeping finished work, and each failure says what to fix with a link or a button (Open folder…, Initialize git here). Before a run starts Cline checks its worktrees and models. Edits inside a run's own worktree don't ask; commands and anything outside it still do. Also a per-automation cost limit and Save as an automation on any task",
 			"Automation steps can declare named outputs that the model records and later steps use ({{steps.research.plan}}), each one openable and copyable in the run; a step that ends without one waits with Ask it again or Continue without. An output can also be saved as a task note without asking, and an automation can keep its threads' task notes automatically (About you and skills still ask). Change with a prompt… edits an automation and shows the change as a diff to Keep or Drop. A run folds even while it's running, still showing its current step, Stop and anything waiting on you, and each step folds too",
 			"A This thread panel, opened from a button in the thread header, shows the thread's branch and changes, its side threads and subagents, its notes, and context and cost: beside the chat when there's room, over it when there isn't (click anywhere else to close); choose which sections show",
-			"Side threads (/side, kept, beside the main thread when there's room) and side questions (/btw, answered in a card above the composer that closes when you move on, or Keep as side thread); a side thread can read the main thread and send it a note, and Wrap up drafts one for you",
+			"Side threads (/side, kept, beside the main thread when there's room) and side questions (/btw, answered in a card above the composer that closes when you move on, or Keep as side thread), also while the thread is busy, whichever send key you use; a side thread can read the main thread and send it a note, and Wrap up drafts one for you",
 			"Skillsets: share skills and workflows as one .skillset.zip; hold Shift and drop one on Cline (or Skills › Add skillset…) and Cline eats it. New items arrive switched off with anything that runs code marked, and Remove all takes a set back out",
 			"Make this a skill: ask, type /skill, or pick Make a skill… from a thread's menu, and the draft lands in the turn's review row to edit, make a workflow, and Keep",
 			"Notes: one review row per turn for notes, About you and skills, with one-click Keep; About you holds lasting things about you that every thread reads, and work notes in a thread outside a task get an offer to file it; a Preview / Edit editor for notes, rules, workflows and skills",
