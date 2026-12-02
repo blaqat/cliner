@@ -1632,7 +1632,11 @@ export class McpHub {
 			metadata: _newMetadata,
 			...newConnectionConfig
 		} = newConfig as McpServerConfig & { oauth?: unknown; metadata?: unknown }
-		return !deepEqual(oldConnectionConfig, newConnectionConfig)
+		// Compare as stored. A connection keeps its config as JSON, which drops keys the schema leaves
+		// undefined (the legacy transportType), so a fresh parse never deep-equals it. Without this, any
+		// settings change restarted every server, rerunning its McpServerStart hook.
+		const asStored = (config: object) => JSON.parse(JSON.stringify(config))
+		return !deepEqual(asStored(oldConnectionConfig), asStored(newConnectionConfig))
 	}
 
 	/**

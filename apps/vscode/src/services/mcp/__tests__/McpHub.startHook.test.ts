@@ -58,6 +58,16 @@ describe("McpHub McpServerStart hook", () => {
 			expect(run.calledBefore(connect)).toBe(true)
 		})
 	}
+	it("doesn't restart an unchanged server when another one is removed", async () => {
+		const hub = createHub()
+		sandbox.stub(hub as any, "clearOAuthForConnection").resolves()
+		sandbox.stub(Client.prototype, "connect").resolves()
+		await hub.updateServerConnections({ a: config(), b: config() })
+		expect(run.callCount).toBe(2)
+		await hub.updateServerConnections({ a: config() })
+		expect(run.callCount).toBe(2)
+		expect(hub.connections.map((conn) => [conn.server.name, conn.server.status])).toEqual([["a", "connected"]])
+	})
 	it("uses config_changed when reconciling an existing server", async () => {
 		const hub = createHub()
 		sandbox.stub(Client.prototype, "connect").resolves()
@@ -285,7 +295,9 @@ describe("McpHub McpServerStart hook", () => {
 			await hub.updateServerConnections({ a: config() })
 			release()
 			await first
-			expect(run.getCalls().some((call) => call.args[0].mcpServerStart.serverName === "b")).toBe(false)
+			expect(run.getCalls().map((call) => call.args[0].mcpServerStart)).toEqual([
+				expect.objectContaining({ serverName: "a", reason: "initial" }),
+			])
 			expect(hub.connections.map((conn) => conn.server.name)).toEqual(["a"])
 		})
 		it("a wait ends early when the attempt is cancelled", async () => {
