@@ -3,7 +3,7 @@
  */
 
 import { ClineAsk, ClineMessage } from "@shared/ExtensionMessage"
-import { ListRange, VirtuosoHandle } from "react-virtuoso"
+import { VirtuosoHandle } from "react-virtuoso"
 import type { ButtonActionType, SubmittingButtonActionType } from "../shared/buttonConfig"
 import type { DraftAuthorization } from "../utils/composerProvenance"
 
@@ -167,7 +167,6 @@ export interface ScrollBehavior {
 	pendingScrollToMessage: number | null
 	setPendingScrollToMessage: React.Dispatch<React.SetStateAction<number | null>>
 	scrolledPastUserMessage: ClineMessage | null
-	handleRangeChanged: (range: ListRange) => void
 	/** Virtuoso's atBottomStateChange: tracks the bottom and resumes auto-follow when appropriate. */
 	handleAtBottomStateChange: (atBottom: boolean) => void
 }

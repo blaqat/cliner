@@ -2,7 +2,7 @@ import { ClineMessage } from "@shared/ExtensionMessage"
 import debounce from "debounce"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { useEvent } from "react-use"
-import { ListRange, VirtuosoHandle } from "react-virtuoso"
+import { VirtuosoHandle } from "react-virtuoso"
 import { ScrollBehavior } from "../types/chatTypes"
 import { isUserBubbleMessage } from "../utils/messageUtils"
 
@@ -80,7 +80,6 @@ export function useScrollBehavior(
 	pendingScrollToMessage: number | null
 	setPendingScrollToMessage: React.Dispatch<React.SetStateAction<number | null>>
 	scrolledPastUserMessage: ClineMessage | null
-	handleRangeChanged: (range: ListRange) => void
 	handleAtBottomStateChange: (atBottom: boolean) => void
 } {
 	// Refs
@@ -196,11 +195,6 @@ export function useScrollBehavior(
 		}
 	}, [checkScrolledPastUserMessage])
 
-	// Handler for when visible range changes in Virtuoso (kept for compatibility but not used for sticky)
-	const handleRangeChanged = useCallback((_range: ListRange) => {
-		// Range changed callback - we now use scroll position instead
-		// but keep this for potential future use
-	}, [])
 	const scrollToBottomSmooth = useMemo(
 		() =>
 			debounce(
@@ -221,6 +215,19 @@ export function useScrollBehavior(
 		virtuosoRef.current?.scrollTo({
 			top: Number.MAX_SAFE_INTEGER,
 			behavior: "auto", // instant causes crash
+		})
+	}, [])
+
+	const jumpToIndex = useCallback((index: number, offset: number) => {
+		const list = virtuosoRef.current
+		requestAnimationFrame(() => {
+			if (!list || list !== virtuosoRef.current) return
+			const container = scrollContainerRef.current
+			const scroller = container && findScrollableElement(container)
+			const previousTop = scroller?.scrollTop
+			list.scrollToIndex({ index, align: "start", behavior: "auto", offset })
+			// Mount the destination before paint when an instant jump crosses unmounted rows.
+			if (scroller && scroller.scrollTop !== previousTop) scroller.dispatchEvent(new Event("scroll"))
 		})
 	}, [])
 
@@ -267,18 +274,10 @@ export function useScrollBehavior(
 
 				const stickyHeaderOffset = isFirstUserMessage ? 0 : STICKY_HEADER_HEIGHT
 
-				// Use scrollToIndex with offset - Virtuoso handles this more reliably than manual scrollTo
-				requestAnimationFrame(() => {
-					virtuosoRef.current?.scrollToIndex({
-						index: groupIndex,
-						align: "start",
-						behavior: "smooth",
-						offset: -stickyHeaderOffset,
-					})
-				})
+				jumpToIndex(groupIndex, -stickyHeaderOffset)
 			}
 		},
-		[messages, visibleMessages, groupedMessages],
+		[messages, visibleMessages, groupedMessages, jumpToIndex],
 	)
 
 	// Jump to a row of the rendered list (minimap). Leaves room for the sticky user header
@@ -286,40 +285,36 @@ export function useScrollBehavior(
 	// Follow resumes only once the viewport is at the bottom: atBottomStateChange covers
 	// reaching it later, and the settle check covers a jump that lands there (or never leaves
 	// it), where Virtuoso reports no state change.
-	const scrollToIndex = useCallback((groupIndex: number) => {
-		disableAutoScrollRef.current = true
-		lastScrollIntentRef.current = null
-		jumpSettleCleanupRef.current?.()
-		requestAnimationFrame(() => {
-			virtuosoRef.current?.scrollToIndex({
-				index: groupIndex,
-				align: "start",
-				behavior: "smooth",
-				offset: groupIndex === 0 ? 0 : -STICKY_HEADER_HEIGHT,
-			})
-		})
+	const scrollToIndex = useCallback(
+		(groupIndex: number) => {
+			disableAutoScrollRef.current = true
+			lastScrollIntentRef.current = null
+			jumpSettleCleanupRef.current?.()
+			jumpToIndex(groupIndex, groupIndex === 0 ? 0 : -STICKY_HEADER_HEIGHT)
 
-		const scrollContainer = scrollContainerRef.current
-		const scroller = scrollContainer ? findScrollableElement(scrollContainer) : undefined
-		let timer: ReturnType<typeof setTimeout> | undefined
-		const cleanup = () => {
-			clearTimeout(timer)
-			scroller?.removeEventListener("scroll", restartTimer)
-			jumpSettleCleanupRef.current = null
-		}
-		function restartTimer() {
-			clearTimeout(timer)
-			timer = setTimeout(() => {
-				cleanup()
-				if (isAtBottomRef.current) {
-					disableAutoScrollRef.current = false
-				}
-			}, JUMP_SETTLE_MS)
-		}
-		scroller?.addEventListener("scroll", restartTimer, { passive: true })
-		restartTimer()
-		jumpSettleCleanupRef.current = cleanup
-	}, [])
+			const scrollContainer = scrollContainerRef.current
+			const scroller = scrollContainer ? findScrollableElement(scrollContainer) : undefined
+			let timer: ReturnType<typeof setTimeout> | undefined
+			const cleanup = () => {
+				clearTimeout(timer)
+				scroller?.removeEventListener("scroll", restartTimer)
+				jumpSettleCleanupRef.current = null
+			}
+			function restartTimer() {
+				clearTimeout(timer)
+				timer = setTimeout(() => {
+					cleanup()
+					if (isAtBottomRef.current) {
+						disableAutoScrollRef.current = false
+					}
+				}, JUMP_SETTLE_MS)
+			}
+			scroller?.addEventListener("scroll", restartTimer, { passive: true })
+			restartTimer()
+			jumpSettleCleanupRef.current = cleanup
+		},
+		[jumpToIndex],
+	)
 
 	// scroll when user toggles certain rows
 	const toggleRowExpansion = useCallback(
@@ -551,7 +546,6 @@ export function useScrollBehavior(
 		pendingScrollToMessage,
 		setPendingScrollToMessage,
 		scrolledPastUserMessage,
-		handleRangeChanged,
 		handleAtBottomStateChange,
 	}
 }

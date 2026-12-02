@@ -161,7 +161,7 @@ describe("useScrollBehavior", () => {
 			expect(result.current.disableAutoScrollRef.current).toBe(false)
 		})
 
-		it("waits for the smooth scroll to settle before checking the bottom", () => {
+		it("waits for the list to settle before checking the bottom", () => {
 			const { result, scroller } = setup()
 			act(() => {
 				result.current.scrollToIndex(0)
@@ -176,6 +176,22 @@ describe("useScrollBehavior", () => {
 				vi.advanceTimersByTime(100)
 			})
 			expect(result.current.disableAutoScrollRef.current).toBe(false)
+		})
+
+		it("publishes the new scroll position in the same frame as the jump", () => {
+			const { result, scroller, scrollToIndex } = setup()
+			const onScroll = vi.fn()
+			scroller.addEventListener("scroll", onScroll)
+			scrollToIndex.mockImplementation(() => {
+				scroller.scrollTop = 100
+			})
+
+			act(() => {
+				result.current.scrollToIndex(1)
+				vi.advanceTimersToNextFrame()
+			})
+			expect(scrollToIndex).toHaveBeenCalledWith({ index: 1, align: "start", behavior: "auto", offset: -32 })
+			expect(onScroll).toHaveBeenCalledTimes(1)
 		})
 	})
 

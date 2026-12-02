@@ -6,6 +6,7 @@ import ChatRow from "@/components/chat/ChatRow"
 import { StickyUserMessage } from "@/components/chat/task-header/StickyUserMessage"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
+import { useChatListViewport } from "../../hooks/useChatListViewport"
 import { useThinkingLoaderRow } from "../../hooks/useThinkingLoaderRow"
 import type { ChatState, MessageHandlers, ScrollBehavior } from "../../types/chatTypes"
 import { isPendingResponseUnconfirmed } from "../../utils/pendingResponse"
@@ -18,10 +19,6 @@ const WAITING_ROW_TS = Number.MIN_SAFE_INTEGER
 
 // How long after a row first appears it still counts as new (covers its insert animation).
 const ROW_IN_WINDOW_MS = 400
-
-const SETTLED_VIEWPORT = { top: 240, bottom: 0 }
-// Keep the tail mounted during live updates so the existing follow scroll can reach it.
-const STREAMING_VIEWPORT = { top: 3_000, bottom: Number.MAX_SAFE_INTEGER }
 
 // Synthetic placeholder rendered while waiting for the model with no visible rows streaming.
 const WAITING_ROW: ClineMessage = {
@@ -80,7 +77,6 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 		handleRowHeightChange,
 		handleAtBottomStateChange,
 		disableAutoScrollRef,
-		handleRangeChanged,
 		scrolledPastUserMessage,
 		scrollToMessage,
 		scrollToIndex,
@@ -146,6 +142,15 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 		}
 		return [...groupedMessages, WAITING_ROW]
 	}, [groupedMessages, showThinkingLoaderRow, showEmptyListLoader])
+
+	const viewport = useChatListViewport(
+		task.ts,
+		displayedGroupedMessages.length - 1,
+		isStreaming,
+		scrollContainerRef,
+		disableAutoScrollRef,
+		scrollToBottomAuto,
+	)
 
 	// useScrollBehavior auto-scrolls when groupedMessages.length changes, but rows can change here
 	// without that: the waiting row is turnState-driven (e.g. plan -> act auto-continue adds no
@@ -304,18 +309,16 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 					data={displayedGroupedMessages}
 					// Start with a small window. Measuring a short probe row can mount many costly diffs at once.
 					defaultItemHeight={220}
-					increaseViewportBy={isStreaming ? STREAMING_VIEWPORT : SETTLED_VIEWPORT}
 					initialTopMostItemIndex={{ index: displayedGroupedMessages.length - 1, align: "end" }}
 					itemContent={itemContent}
 					key={task.ts}
-					rangeChanged={handleRangeChanged}
 					ref={virtuosoRef} // anything lower causes issues with followOutput
-					skipAnimationFrameInResizeObserver={!isStreaming}
 					style={{
 						scrollbarWidth: "none", // Firefox
 						msOverflowStyle: "none", // IE/Edge
 						overflowAnchor: "none", // prevent scroll jump when content expands
 					}}
+					{...viewport}
 				/>
 				{(!deferMinimap || readyMinimap === listKey) && (
 					<MiniMap

@@ -261,7 +261,6 @@ describe("ChatView first message", () => {
 		expect(mocks.virtuosoProps).toHaveBeenLastCalledWith(
 			expect.objectContaining({
 				increaseViewportBy: { top: expect.any(Number), bottom: Number.MAX_SAFE_INTEGER },
-				skipAnimationFrameInResizeObserver: false,
 			}),
 		)
 	})
