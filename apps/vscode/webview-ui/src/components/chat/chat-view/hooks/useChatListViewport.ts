@@ -10,10 +10,11 @@ const STREAMING_VIEWPORT = { top: 3_000, bottom: Number.MAX_SAFE_INTEGER }
 const MEASURE_BATCH_SIZE = 24
 const MAX_ROWS_TO_MEASURE = 96
 
-type Measurement = { taskTs: number } & ({ phase: "first-paint" | "ready" } | { phase: "measuring"; rows: number })
+type Measurement = { taskTs: number | string } & ({ phase: "first-paint" | "ready" } | { phase: "measuring"; rows: number })
 
 export function useChatListViewport(
-	taskTs: number,
+	/** The list instance: a remounted list is placed again. */
+	taskTs: number | string,
 	lastIndex: number,
 	isStreaming: boolean,
 	scrollContainerRef: RefObject<HTMLDivElement>,

@@ -20,7 +20,7 @@ function transcript(turns: number, length: number): ClineMessage[] {
 describe("transcript window", () => {
 	it("includes the task header, a whole recent turn and the resume ask", () => {
 		const rows = transcript(30, 8)
-		const view = new TranscriptWindow().project("thread", 1, rows)
+		const view = new TranscriptWindow().project("thread", rows)
 		expect(view.transcriptWindow.start).toBe(97)
 		expect(view.clineMessages[0]).toBe(rows[0])
 		expect(view.clineMessages[1].say).toBe("user_feedback")
@@ -47,29 +47,64 @@ describe("transcript window", () => {
 	it("prepends current rows without moving the tail and treats retrying the same page as a no-op", () => {
 		const rows = transcript(60, 9)
 		const window = new TranscriptWindow()
-		const initial = window.project("thread", 2, rows)
+		const initial = window.project("thread", rows)
 		const { beforeTs } = initial.transcriptWindow
 		rows[300] = { ...rows[300], text: "Edited since open", seq: 3 }
-		window.load("thread", 2, rows, { beforeTs })
-		const expanded = window.project("thread", 2, rows)
+		window.load("thread", rows, { beforeTs })
+		const expanded = window.project("thread", rows)
 		expect(expanded.transcriptWindow.start).toBe(initial.transcriptWindow.start - initial.transcriptWindow.nextCount)
 		expect(expanded.clineMessages).toContain(rows[300])
 		expect(expanded.clineMessages.slice(-initial.clineMessages.length + 1)).toEqual(initial.clineMessages.slice(1))
-		window.load("thread", 2, rows, { beforeTs })
-		expect(window.project("thread", 2, rows).transcriptWindow.start).toBe(expanded.transcriptWindow.start)
-		expect(window.project("thread", 3, rows).transcriptWindow.start).toBe(initial.transcriptWindow.start)
+		window.load("thread", rows, { beforeTs })
+		expect(window.project("thread", rows).transcriptWindow.start).toBe(expanded.transcriptWindow.start)
+	})
+
+	it("keeps loaded pages across a send, and starts over only when the first loaded row is gone", () => {
+		// A short new task: everything is loaded, nothing is windowed.
+		const rows = transcript(4, 6)
+		const window = new TranscriptWindow()
+		expect(window.project("thread", rows).transcriptWindow.start).toBe(1)
+		// The task grows past a page. A send bumps the epoch, which used to window it again.
+		rows.splice(-1, 1, ...transcript(60, 9).slice(rows.length - 1))
+		expect(rows.length).toBeGreaterThan(300)
+		const grown = window.project("thread", rows)
+		expect(grown.transcriptWindow.start).toBe(1)
+		expect(grown.clineMessages).toBe(rows)
+
+		// Pages the reader loaded stay loaded after the next send.
+		const long = transcript(60, 9)
+		const paged = new TranscriptWindow()
+		const { beforeTs } = paged.project("thread", long).transcriptWindow
+		paged.load("thread", long, { beforeTs })
+		const loaded = paged.project("thread", long).transcriptWindow.start
+		long.push(row(10_000, "user_feedback"), row(10_001))
+		expect(paged.project("thread", long).transcriptWindow.start).toBe(loaded)
+
+		// A restore that removes the first loaded row falls back to a fresh tail window.
+		const restored = long.filter((message) => message.ts !== long[loaded].ts)
+		const fresh = new TranscriptWindow().project("thread", restored).transcriptWindow.start
+		expect(paged.project("thread", restored).transcriptWindow.start).toBe(fresh)
 	})
 
 	it("loads through a minimap or message-link target, including the turn's prompt", () => {
 		const rows = transcript(50, 6)
 		rows[18] = { ...rows[18], sdkMessageIndex: 3 }
 		const window = new TranscriptWindow()
-		const initial = window.project("thread", 2, rows)
+		const initial = window.project("thread", rows)
 		expect(initial.clineMessages).not.toContain(rows[18])
-		expect(window.load("thread", 2, rows, { link: { messageIndex: 3, text: "row" } })).toBe(rows[18].ts)
-		expect(window.project("thread", 2, rows).clineMessages[1]).toBe(rows[13])
-		expect(window.load("thread", 2, rows, { targetTs: rows[0].ts })).toBe(rows[0].ts)
-		expect(window.project("thread", 2, rows).clineMessages).toEqual(rows)
+		expect(window.load("thread", rows, { link: { messageIndex: 3, text: "row" } })).toBe(rows[18].ts)
+		expect(window.project("thread", rows).clineMessages[1]).toBe(rows[13])
+	})
+
+	it("answers a jump to the task row without loading the whole thread", () => {
+		const rows = transcript(50, 6)
+		const window = new TranscriptWindow()
+		const initial = window.project("thread", rows)
+		expect(window.load("thread", rows, { targetTs: rows[0].ts })).toBe(rows[0].ts)
+		expect(window.load("thread", rows, { link: { messageIndex: 0, text: "First question" } })).toBe(rows[0].ts)
+		const after = window.project("thread", rows)
+		expect(after.transcriptWindow.start).toBe(initial.transcriptWindow.start)
+		expect(after.clineMessages).toEqual(initial.clineMessages)
 	})
 
 	it("preserves usage totals and the latest context usage across the window", () => {
@@ -78,7 +113,7 @@ describe("transcript window", () => {
 		rows[3] = row(4, "api_req_finished", JSON.stringify({ tokensIn: 1_000, tokensOut: 200, cacheReads: 80, cost: 0.2 }))
 		rows[4] = row(5, "subagent_usage", JSON.stringify({ cost: 0.05, tokensIn: 100 }))
 		rows[295] = row(296, "compaction", JSON.stringify({ status: "completed", tokensBefore: 1_200, tokensAfter: 600 }))
-		const { clineMessages, transcriptWindow } = new TranscriptWindow().project("thread", 2, rows)
+		const { clineMessages, transcriptWindow } = new TranscriptWindow().project("thread", rows)
 		const expected = combineApiRequests(rows)
 		const actual = combineApiRequests([...transcriptWindow.earlierUsage, ...clineMessages.filter(isUsageRow)])
 		expect(getApiMetrics(actual)).toEqual(getApiMetrics(expected))
@@ -95,7 +130,7 @@ describe("transcript window", () => {
 			"subagent",
 			JSON.stringify({ items: [{ index: 1, prompt: "Check tests", status: "completed", result: "Large report" }] }),
 		)
-		const { clineMessages, transcriptWindow } = new TranscriptWindow().project("thread", 2, rows)
+		const { clineMessages, transcriptWindow } = new TranscriptWindow().project("thread", rows)
 		expect(clineMessages).not.toContain(rows[2])
 		expect(transcriptWindow.earlierAutomationOutputs).toBe(1)
 		expect(transcriptWindow.lastEarlierAutomationOutputTs).toBe(3)

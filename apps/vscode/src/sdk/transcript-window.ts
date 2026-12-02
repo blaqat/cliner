@@ -134,9 +134,12 @@ function earlierProjection(rows: ClineMessage[], start: number) {
 	}
 }
 
-/** Tracks the oldest row requested in the current focus. Row IDs survive inserts during a turn. */
+/**
+ * Tracks the oldest row requested in the current focus. Row IDs survive inserts during a turn, and
+ * also epoch bumps (a send, resume, cancel or restore), so pages the reader loaded stay loaded.
+ */
 export class TranscriptWindow {
-	private focus?: { threadId: string; epoch: number; beforeTs?: number }
+	private focus?: { threadId: string; beforeTs?: number }
 	private prefix?: { rows: ClineMessage[]; projection: ReturnType<typeof earlierProjection>; nextCount: number }
 
 	clear(): void {
@@ -144,30 +147,27 @@ export class TranscriptWindow {
 		this.prefix = undefined
 	}
 
-	private getStart(threadId: string, epoch: number, rows: ClineMessage[]): number {
+	private getStart(threadId: string, rows: ClineMessage[]): number {
 		const previous = this.focus
-		if (previous?.threadId === threadId && previous.epoch === epoch) {
+		if (previous?.threadId === threadId) {
 			if (previous.beforeTs === undefined) return 1
+			// The first loaded row can be gone after an edit or restore. Only then start over.
 			const index = rows.findIndex((row) => row.ts === previous.beforeTs)
 			if (index >= 1) return index
 		}
 		const headBytes = rows[0] ? Buffer.byteLength(JSON.stringify(rows[0])) : 0
 		const start = transcriptPageStart(rows, rows.length, PAGE_BYTES - headBytes)
-		this.setStart(threadId, epoch, rows, start)
+		this.setStart(threadId, rows, start)
 		return start
 	}
 
-	private setStart(threadId: string, epoch: number, rows: ClineMessage[], start: number): void {
-		this.focus = { threadId, epoch, beforeTs: start > 1 ? rows[start]?.ts : undefined }
+	private setStart(threadId: string, rows: ClineMessage[], start: number): void {
+		this.focus = { threadId, beforeTs: start > 1 ? rows[start]?.ts : undefined }
 		this.prefix = undefined
 	}
 
-	project(
-		threadId: string,
-		epoch: number,
-		rows: ClineMessage[],
-	): { clineMessages: ClineMessage[]; transcriptWindow: TranscriptWindowState } {
-		const start = this.getStart(threadId, epoch, rows)
+	project(threadId: string, rows: ClineMessage[]): { clineMessages: ClineMessage[]; transcriptWindow: TranscriptWindowState } {
+		const start = this.getStart(threadId, rows)
 		const prefix = this.prefix
 		if (!prefix || prefix.rows.length !== start || !prefix.rows.every((row, index) => row === rows[index])) {
 			this.prefix = {
@@ -193,27 +193,27 @@ export class TranscriptWindow {
 
 	load(
 		threadId: string,
-		epoch: number,
 		rows: ClineMessage[],
 		request: { beforeTs?: number; targetTs?: number; link?: OpenMessageTarget },
 	): number | undefined {
-		const start = this.getStart(threadId, epoch, rows)
+		const start = this.getStart(threadId, rows)
 		if (request.targetTs !== undefined || request.link) {
 			const index = request.link
 				? findOpenMessageIndex(rows, request.link)
 				: rows.findIndex((row) => row.ts === request.targetTs)
 			if (index < 0) return undefined
-			if (index < start) {
+			// The task row always comes with the window; reaching it must not load the whole thread.
+			if (index > 0 && index < start) {
 				// Bring in a complete turn so a linked row has its prompt and nearby context.
-				let targetStart = Math.max(1, index)
+				let targetStart = index
 				while (targetStart > 1 && !isTurnStart(rows, targetStart)) targetStart--
-				this.setStart(threadId, epoch, rows, Math.min(targetStart, start))
+				this.setStart(threadId, rows, Math.min(targetStart, start))
 			}
 			return rows[index].ts
 		}
 		// A repeated request for the same page is harmless, even if a state post is still in flight.
 		if (start > 1 && rows[start]?.ts === request.beforeTs) {
-			this.setStart(threadId, epoch, rows, transcriptPageStart(rows, start))
+			this.setStart(threadId, rows, transcriptPageStart(rows, start))
 		}
 		return undefined
 	}

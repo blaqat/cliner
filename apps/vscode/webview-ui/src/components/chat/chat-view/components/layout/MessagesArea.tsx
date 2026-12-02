@@ -12,7 +12,7 @@ import { useChatListViewport } from "../../hooks/useChatListViewport"
 import { useThinkingLoaderRow } from "../../hooks/useThinkingLoaderRow"
 import type { ChatState, MessageHandlers, ScrollBehavior } from "../../types/chatTypes"
 import { isPendingResponseUnconfirmed } from "../../utils/pendingResponse"
-import { LOAD_EARLIER_ROW, prependedRowCount } from "../../utils/transcriptWindow"
+import { type ChatListPosition, LOAD_EARLIER_ROW, nextChatListPosition } from "../../utils/transcriptWindow"
 import { createMessageRenderer } from "../messages/MessageRenderer"
 import { ChatList, ESTIMATED_CHAT_ROW_HEIGHT } from "./ChatList"
 import { MiniMap } from "./MiniMap"
@@ -20,7 +20,6 @@ import { MiniMap } from "./MiniMap"
 // Sentinel ts for the synthetic "Thinking..." placeholder row. Not a real message; ignored when
 // deriving scroll triggers from the tail of the rendered list.
 // Virtuoso needs room to assign preceding items lower indices.
-const FIRST_PAGED_ITEM_INDEX = 1_000_000_000
 
 const WAITING_ROW_TS = Number.MIN_SAFE_INTEGER
 
@@ -163,19 +162,14 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 		return [...groupedMessages, WAITING_ROW]
 	}, [groupedMessages, showThinkingLoaderRow, showEmptyListLoader])
 
-	const listPosition = useRef<{ taskTs: number; start: number; firstIndex: number; rows: typeof groupedMessages }>()
-	const previous = listPosition.current
-	const prepended = previous?.taskTs === task.ts && start < previous.start
-	const firstItemIndex =
-		previous?.taskTs === task.ts
-			? previous.firstIndex - (prepended ? prependedRowCount(previous.rows.slice(1), groupedMessages) - 1 : 0)
-			: earlierCount
-				? FIRST_PAGED_ITEM_INDEX
-				: 0
-	listPosition.current = { taskTs: task.ts, start, firstIndex: firstItemIndex, rows: groupedMessages }
+	const listPosition = useRef<ChatListPosition>()
+	const position = nextChatListPosition(listPosition.current, { taskTs: task.ts, epoch, start, rows: groupedMessages })
+	const { firstIndex: firstItemIndex, headChanged } = position
+	const listInstance = `${task.ts}:${position.generation}`
+	listPosition.current = position
 
 	const { preparing, ...viewport } = useChatListViewport(
-		task.ts,
+		listInstance,
 		displayedGroupedMessages.length - 1,
 		isStreaming,
 		scrollContainerRef,
@@ -233,7 +227,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 	// afterwards animate in. The first-seen time keeps the animation from replaying when
 	// Virtuoso remounts a row that was scrolled out and back.
 	const rowFirstSeenRef = useRef<{ taskTs: number; seen: Map<number, number> } | null>(null)
-	if (rowFirstSeenRef.current?.taskTs !== task.ts || prepended) {
+	if (rowFirstSeenRef.current?.taskTs !== task.ts || headChanged) {
 		rowFirstSeenRef.current = { taskTs: task.ts, seen: new Map() }
 		for (const row of displayedGroupedMessages) {
 			const message = Array.isArray(row) ? row[0] : row
@@ -370,7 +364,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 							itemContent(index - firstItemIndex, row)
 						)
 					}
-					key={task.ts}
+					key={listInstance}
 					ref={virtuosoRef} // anything lower causes issues with followOutput
 					style={{
 						scrollbarWidth: "none", // Firefox

@@ -6779,7 +6779,7 @@ export class Controller {
 			await this.postStateToWebview(true)
 			return {}
 		}
-		const target = this.transcriptWindow.load(threadId, epoch, task.messageStateHandler.getClineMessages(), {
+		const target = this.transcriptWindow.load(threadId, task.messageStateHandler.getClineMessages(), {
 			beforeTs,
 			targetTs,
 			link: link && { messageIndex: link.messageIndex, toolCallId: link.toolCallId, block: link.block, text },
@@ -7089,7 +7089,7 @@ export class Controller {
 				...state,
 				clineMessages: rows,
 				// Optional for unit tests that supply a partial controller.
-				...(snapshotTask && this.transcriptWindow?.project(snapshotTask.taskId, minter.epoch, rows)),
+				...(snapshotTask && this.transcriptWindow?.project(snapshotTask.taskId, rows)),
 				...(child
 					? {
 							subagentView: {
