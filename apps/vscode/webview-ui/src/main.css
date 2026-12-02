@@ -180,6 +180,100 @@ vscode-dropdown::part(listbox) {
 	bottom: -0.5px; */
 }
 
+/*
+ * Styled source (ChatTextArea + styledSource.ts). The textarea's text is
+ * transparent and the highlight layer behind it draws the visible text, so
+ * the caret, selection and wrapping stay the textarea's own.
+ *
+ * Every .ss-* rule must leave glyph advances alone: no font-weight,
+ * font-style, font-size, letter/word spacing, padding, border or margin on
+ * inline runs. Bold is a text stroke, italic is a color.
+ */
+.composer-ss-input {
+	color: transparent;
+	caret-color: var(--vscode-input-foreground);
+}
+.composer-ss-input::placeholder {
+	color: var(--vscode-input-placeholderForeground);
+}
+/* Selected text is drawn by the textarea, over the selection color. */
+.composer-ss-input::selection {
+	color: var(--vscode-input-foreground);
+}
+/* IME: the textarea draws the text being composed; the layer hides its copy. */
+.composer-ss-input[data-composing] {
+	color: var(--vscode-input-foreground);
+}
+.composer-ss-layer {
+	color: var(--vscode-input-foreground);
+}
+.composer-ss-layer[data-composing],
+.composer-ss-layer[data-composing] * {
+	color: transparent !important;
+	-webkit-text-stroke-color: transparent !important;
+	text-decoration-color: transparent !important;
+}
+.composer-ss-layer .mention-context-textarea-highlight {
+	color: inherit;
+}
+.composer-ss-layer .ss-m {
+	color: var(--vscode-descriptionForeground);
+}
+.composer-ss-layer .ss-b,
+.composer-ss-layer .ss-h {
+	-webkit-text-stroke: 0.04em currentColor;
+}
+.composer-ss-layer .ss-i {
+	color: var(--vscode-textPreformat-foreground);
+}
+.composer-ss-layer .ss-s {
+	text-decoration: line-through;
+}
+.composer-ss-layer .ss-c {
+	background-color: var(--vscode-textPreformat-background, color-mix(in srgb, var(--vscode-input-foreground) 12%, transparent));
+}
+.composer-ss-layer .ss-cs {
+	border-top-left-radius: 3px;
+	border-bottom-left-radius: 3px;
+}
+.composer-ss-layer .ss-ce {
+	border-top-right-radius: 3px;
+	border-bottom-right-radius: 3px;
+}
+.composer-ss-layer .ss-a {
+	color: var(--vscode-textLink-foreground);
+	text-decoration: underline;
+	text-decoration-color: color-mix(in srgb, var(--vscode-textLink-foreground) 45%, transparent);
+	text-underline-offset: 2px;
+}
+.composer-ss-layer .ss-h {
+	color: var(--vscode-charts-blue);
+}
+.composer-ss-layer .ss-li {
+	color: var(--vscode-charts-blue);
+}
+/* Line blocks reach into the layer's side padding: equal negative margin and
+ * padding, so the text box (and its wrapping) is exactly the same width. */
+.composer-ss-layer .ss-fence {
+	background-color: var(--vscode-textCodeBlock-background, color-mix(in srgb, var(--vscode-input-foreground) 8%, transparent));
+	margin: 0 -5px;
+	padding: 0 5px;
+}
+.composer-ss-layer .ss-fence-top {
+	border-top-left-radius: 3px;
+	border-top-right-radius: 3px;
+}
+.composer-ss-layer .ss-fence-bottom {
+	border-bottom-left-radius: 3px;
+	border-bottom-right-radius: 3px;
+}
+.composer-ss-layer .ss-quote {
+	background-color: var(--vscode-textBlockQuote-background, transparent);
+	box-shadow: inset 2px 0 0 var(--vscode-textBlockQuote-border, var(--vscode-descriptionForeground));
+	margin-left: -7px;
+	padding-left: 7px;
+}
+
 .mention-context-highlight {
 	background-color: color-mix(in srgb, var(--vscode-badge-foreground) 30%, transparent);
 	border-radius: 3px;

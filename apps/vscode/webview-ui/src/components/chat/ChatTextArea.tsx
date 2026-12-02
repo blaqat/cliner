@@ -1,4 +1,4 @@
-import { mentionRegex, mentionRegexGlobal } from "@shared/context-mentions"
+import { mentionRegex } from "@shared/context-mentions"
 import { type ParsedMessageLink, parseMessageLink } from "@shared/message-links"
 import { StartAutomationRunRequest, TrustAutomationRequest } from "@shared/proto/cline/automation"
 import { StringRequest } from "@shared/proto/cline/common"
@@ -57,7 +57,6 @@ import {
 	removeSlashCommand,
 	shouldShowSlashCommandsMenu,
 	slashCommandDeleteRegex,
-	slashCommandRegexGlobal,
 	validateSlashCommand,
 } from "@/utils/slash-commands"
 import { useResolvedComposerTaskGroup } from "../taskGroup/composerTaskGroup"
@@ -87,6 +86,7 @@ import {
 	useAllNotes,
 } from "./noteMentions"
 import PromptStashButton from "./PromptStashButton"
+import { makeTokenFinder, StyledSourceRenderer } from "./styledSource"
 import ThreadMentionMenu from "./ThreadMentionMenu"
 import { findThreadMention, insertThreadMention, type ThreadMentionOption, useThreadMentionMatches } from "./threadMentions"
 
@@ -1389,46 +1389,58 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			setIsMouseDownOnMenu(true)
 		}, [])
 
+		// Styled source: the layer draws the visible text (markdown styled, mentions
+		// and commands highlighted) and the textarea's own text is transparent.
+		const styledSource = useMemo(
+			() =>
+				new StyledSourceRenderer(
+					makeTokenFinder((name) =>
+						validateSlashCommand(
+							name,
+							localWorkflowToggles,
+							globalWorkflowToggles,
+							remoteWorkflowToggles,
+							remoteConfigSettings?.remoteGlobalWorkflows,
+							undefined,
+							scriptCommands,
+						),
+					),
+				),
+			[localWorkflowToggles, globalWorkflowToggles, remoteWorkflowToggles, remoteConfigSettings, scriptCommands],
+		)
+
+		const syncHighlightScroll = useCallback(() => {
+			if (!textAreaRef.current || !highlightLayerRef.current) {
+				return
+			}
+			highlightLayerRef.current.scrollTop = textAreaRef.current.scrollTop
+			highlightLayerRef.current.scrollLeft = textAreaRef.current.scrollLeft
+		}, [])
+
 		const updateHighlights = useCallback(() => {
 			if (!textAreaRef.current || !highlightLayerRef.current) {
 				return
 			}
+			const layer = highlightLayerRef.current
+			const text = textAreaRef.current.value
+			try {
+				styledSource.update(layer, text)
+			} catch (error) {
+				// The textarea's text is transparent, so the layer must always show the draft.
+				console.error("Styled source failed; showing plain text", error)
+				layer.textContent = text.replace(/\n$/, "\n\n")
+			}
+			syncHighlightScroll()
+		}, [styledSource, syncHighlightScroll])
 
-			let processedText = textAreaRef.current.value
-
-			processedText = processedText
-				.replace(/\n$/, "\n\n")
-				.replace(/[<>&]/g, (c) => ({ "<": "&lt;", ">": "&gt;", "&": "&amp;" })[c] || c)
-				// highlight @mentions
-				.replace(mentionRegexGlobal, '<mark class="mention-context-textarea-highlight">$&</mark>')
-
-			// Highlight every valid /slash-command in the text — each one is
-			// expanded when the message is sent, and /ask /act switch the mode.
-			slashCommandRegexGlobal.lastIndex = 0
-			processedText = processedText.replace(slashCommandRegexGlobal, (match, prefix, command) => {
-				// Extract just the command name (without the slash)
-				const commandName = command.substring(1)
-				const isValidCommand = validateSlashCommand(
-					commandName,
-					localWorkflowToggles,
-					globalWorkflowToggles,
-					remoteWorkflowToggles,
-					remoteConfigSettings?.remoteGlobalWorkflows,
-					undefined,
-					scriptCommands,
-				)
-
-				if (isValidCommand) {
-					// Keep the prefix (whitespace or empty) and wrap the command in highlight
-					return `${prefix}<mark class="mention-context-textarea-highlight">${command}</mark>`
-				}
-				return match
-			})
-
-			highlightLayerRef.current.innerHTML = processedText
-			highlightLayerRef.current.scrollTop = textAreaRef.current.scrollTop
-			highlightLayerRef.current.scrollLeft = textAreaRef.current.scrollLeft
-		}, [localWorkflowToggles, globalWorkflowToggles, remoteWorkflowToggles, remoteConfigSettings, scriptCommands])
+		// IME composition text is drawn by the textarea itself until it's committed.
+		const setComposing = useCallback((composing: boolean) => {
+			for (const el of [textAreaRef.current, highlightLayerRef.current]) {
+				if (!el) continue
+				if (composing) el.setAttribute("data-composing", "")
+				else el.removeAttribute("data-composing")
+			}
+		}, [])
 
 		// The whole draft too: becoming an automation draft can leave the text box's own text ("") unchanged.
 		useLayoutEffect(() => {
@@ -1961,14 +1973,14 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 							)}
 						</div>
 						<div
-							className="absolute inset-0 whitespace-pre-wrap break-words rounded-xs overflow-hidden"
+							className="composer-ss-layer absolute inset-0 whitespace-pre-wrap break-words rounded-xs overflow-hidden"
+							data-testid="composer-highlight-layer"
 							ref={highlightLayerRef}
 							style={{
 								position: "absolute",
 								pointerEvents: "none",
 								whiteSpace: "pre-wrap",
 								wordWrap: "break-word",
-								color: "transparent",
 								overflow: "hidden",
 								fontFamily: "var(--vscode-font-family)",
 								fontSize: "var(--vscode-editor-font-size)",
@@ -1979,15 +1991,24 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						/>
 						<DynamicTextArea
 							autoFocus={true}
+							className="composer-ss-input"
 							data-testid="chat-input"
 							disabled={!!automationThreadClosed}
 							maxRows={10}
 							minRows={1}
-							onBlur={handleBlur}
+							onBlur={() => {
+								setComposing(false)
+								handleBlur()
+							}}
 							onChange={(e) => {
 								handleInputChange(e)
 								updateHighlights()
 							}}
+							onCompositionEnd={() => {
+								setComposing(false)
+								updateHighlights()
+							}}
+							onCompositionStart={() => setComposing(true)}
 							onFocus={() => {
 								if (focusArgsOnTextFocus.current) {
 									focusArgsOnTextFocus.current = false
@@ -2006,7 +2027,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 							onKeyUp={handleKeyUp}
 							onMouseUp={updateCursorPosition}
 							onPaste={handlePaste}
-							onScroll={() => updateHighlights()}
+							onScroll={syncHighlightScroll}
 							onSelect={updateCursorPosition}
 							placeholder={
 								showUnsupportedFileError || showDimensionError
@@ -2035,7 +2056,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 								width: "100%",
 								boxSizing: "border-box",
 								backgroundColor: "transparent",
-								color: "var(--vscode-input-foreground)",
+								// Text color comes from .composer-ss-input: transparent, so the layer's styled text shows.
 								//border: "1px solid var(--vscode-input-border)",
 								borderRadius: 2,
 								fontFamily: "var(--vscode-font-family)",

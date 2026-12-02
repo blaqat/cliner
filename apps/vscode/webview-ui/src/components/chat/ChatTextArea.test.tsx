@@ -538,3 +538,60 @@ describe("ChatTextArea when the mode has no model to run on", () => {
 		expect(onSend).toHaveBeenCalledTimes(1)
 	})
 })
+
+describe("ChatTextArea styled source", () => {
+	function renderWith(value: string) {
+		const onSend = vi.fn()
+		const setInputValue = vi.fn()
+		render(
+			<ChatTextArea
+				inputValue={value}
+				onSelectFilesAndImages={vi.fn()}
+				onSend={onSend}
+				placeholderText="Type a message"
+				selectedFiles={[]}
+				selectedImages={[]}
+				sendingDisabled={false}
+				setInputValue={setInputValue}
+				setSelectedFiles={vi.fn()}
+				setSelectedImages={vi.fn()}
+				shouldDisableFilesAndImages={false}
+			/>,
+		)
+		return {
+			textarea: screen.getByTestId("chat-input") as HTMLTextAreaElement,
+			layer: screen.getByTestId("composer-highlight-layer"),
+			onSend,
+		}
+	}
+
+	it("styles markdown in the layer behind the textarea, and keeps mention highlights", () => {
+		const { textarea, layer } = renderWith("# Plan\nfix **@/src/a.ts** with `code`")
+		// The textarea's own text is hidden; the layer draws it.
+		expect(textarea).toHaveClass("composer-ss-input")
+		expect(layer).toHaveClass("composer-ss-layer")
+		expect(layer.textContent).toBe("# Planfix **@/src/a.ts** with `code`")
+		expect(layer.querySelector(".ss-h")).toHaveTextContent("Plan")
+		expect(layer.querySelector("mark.mention-context-textarea-highlight")).toHaveTextContent("@/src/a.ts")
+		expect(layer.querySelector(".ss-c")).toBeTruthy()
+		// Display only: the value is untouched.
+		expect(textarea.value).toBe("# Plan\nfix **@/src/a.ts** with `code`")
+	})
+
+	it("sends the text exactly as typed", () => {
+		const { textarea, onSend } = renderWith("**bold** and `code`")
+		fireEvent.keyDown(textarea, { key: "Enter" })
+		expect(onSend).toHaveBeenCalled()
+		expect(textarea.value).toBe("**bold** and `code`")
+	})
+
+	it("lets the textarea draw the text while an IME is composing", () => {
+		const { textarea, layer } = renderWith("日本")
+		fireEvent.compositionStart(textarea)
+		expect(textarea).toHaveAttribute("data-composing")
+		expect(layer).toHaveAttribute("data-composing")
+		fireEvent.compositionEnd(textarea)
+		expect(textarea).not.toHaveAttribute("data-composing")
+		expect(layer).not.toHaveAttribute("data-composing")
+	})
+})
