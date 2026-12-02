@@ -1,7 +1,7 @@
 import { act, cleanup, render, screen } from "@testing-library/react"
 import { createRef } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { ChatList, ESTIMATED_CHAT_ROW_HEIGHT, PLACEMENT_FALLBACK_MS } from "./ChatList"
+import { ChatList, ESTIMATED_CHAT_ROW_HEIGHT, LATE_TIMER_MS, PLACEMENT_FALLBACK_MS } from "./ChatList"
 
 afterEach(() => {
 	vi.useRealTimers()
@@ -123,6 +123,40 @@ describe("ChatList", () => {
 		setHeight(500)
 		act(() => vi.advanceTimersByTime(PLACEMENT_FALLBACK_MS / 2))
 		expect(element.style.visibility).toBe("hidden")
+		act(() => vi.advanceTimersByTime(PLACEMENT_FALLBACK_MS))
+		expect(element.style.visibility).toBe("")
+	})
+
+	it("keeps placing a thread the fallback showed early, until the reader scrolls", () => {
+		vi.useFakeTimers()
+		const { rerender, list, scroller, context } = setup()
+		rerender(list([3, 4, 5], 220))
+		const element = screen.getByTestId("virtuoso-item-list")
+		act(() => vi.advanceTimersByTime(PLACEMENT_FALLBACK_MS))
+		expect(element.style.visibility).toBe("")
+		// Once shown, the viewport finishes measuring rows, which ends its preparing phase.
+		context.preparing = false
+		scroller.scrollTop = 0
+		rerender(list([17, 18, 19], -10))
+		expect(scroller.scrollTop).toBe(scroller.scrollHeight)
+		context.disableAutoScrollRef.current = true
+		scroller.scrollTop = 1_000
+		rerender(list([16, 17, 18, 19], -100))
+		rerender(list([16, 17, 18, 19], -100))
+		expect(scroller.scrollTop).toBe(1_000)
+	})
+
+	it("treats a fallback timer that fires late as a panel that was hidden", () => {
+		vi.useFakeTimers()
+		const { rerender, list } = setup()
+		rerender(list([3, 4, 5], 220))
+		const element = screen.getByTestId("virtuoso-item-list")
+		const start = performance.now()
+		// Throttled while hidden: the timer fires well after it was due, just as the panel comes back.
+		const now = vi.spyOn(performance, "now").mockReturnValue(start + PLACEMENT_FALLBACK_MS + LATE_TIMER_MS + 400)
+		act(() => vi.advanceTimersByTime(PLACEMENT_FALLBACK_MS))
+		expect(element.style.visibility).toBe("hidden")
+		now.mockReturnValue(start + 2 * PLACEMENT_FALLBACK_MS + LATE_TIMER_MS + 400)
 		act(() => vi.advanceTimersByTime(PLACEMENT_FALLBACK_MS))
 		expect(element.style.visibility).toBe("")
 	})

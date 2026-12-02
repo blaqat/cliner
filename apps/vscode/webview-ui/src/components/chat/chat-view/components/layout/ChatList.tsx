@@ -16,6 +16,9 @@ export const ESTIMATED_CHAT_ROW_HEIGHT = 220
 // long, show the rows anyway rather than leave the thread blank.
 export const PLACEMENT_FALLBACK_MS = 600
 const HIDDEN_PANEL_POLL_MS = 100
+// A hidden panel's timers are throttled. One that fires this long after it was due has probably waited out a
+// hidden panel that has only just come back, before placement had a chance to run.
+export const LATE_TIMER_MS = 250
 
 export interface ChatListContext {
 	rowCount: number
@@ -34,6 +37,8 @@ export const ChatList = forwardRef<HTMLDivElement, ListProps & ContextProp<ChatL
 	const lastTail = useRef<Tail>()
 	const needsPlacement = useRef(context.rowCount > 1).current
 	const [placed, setPlaced] = useState(!needsPlacement)
+	// Shown by the fallback before placement finished. Placement keeps going until the reader scrolls.
+	const [revealed, setRevealed] = useState(false)
 	const rows = Array.isArray(children) ? children : []
 	const last = rows.at(-1)
 	const hasTail = isValidElement<{ "data-index": number }>(last) && last.props["data-index"] === context.rowCount - 1
@@ -53,19 +58,23 @@ export const ChatList = forwardRef<HTMLDivElement, ListProps & ContextProp<ChatL
 	)
 
 	useEffect(() => {
-		if (placed) return
+		if (placed || revealed) return
 		let timer: ReturnType<typeof setTimeout>
-		const check = (wasHidden: boolean) => {
-			const scroller = listRef.current?.closest<HTMLElement>("[data-virtuoso-scroller]")
-			// A hidden panel has no height, so nobody sees the list, and revealing it unplaced would leave the
-			// thread at the top when the panel comes back. Wait for height, then give placement its full time.
-			if (!scroller?.clientHeight) timer = setTimeout(() => check(true), HIDDEN_PANEL_POLL_MS)
-			else if (wasHidden) timer = setTimeout(() => check(false), PLACEMENT_FALLBACK_MS)
-			else setPlaced(true)
+		const wait = (ms: number, wasHidden: boolean) => {
+			const due = performance.now() + ms
+			timer = setTimeout(() => check(due, wasHidden), ms)
 		}
-		timer = setTimeout(() => check(false), PLACEMENT_FALLBACK_MS)
+		const check = (due: number, wasHidden: boolean) => {
+			const scroller = listRef.current?.closest<HTMLElement>("[data-virtuoso-scroller]")
+			// A hidden panel has no height, so nobody sees the list. Wait for height, then give placement its
+			// full time before showing rows it couldn't place.
+			if (!scroller?.clientHeight || document.visibilityState === "hidden") wait(HIDDEN_PANEL_POLL_MS, true)
+			else if (wasHidden || performance.now() - due > LATE_TIMER_MS) wait(PLACEMENT_FALLBACK_MS, false)
+			else setRevealed(true)
+		}
+		wait(PLACEMENT_FALLBACK_MS, false)
 		return () => clearTimeout(timer)
-	}, [placed])
+	}, [placed, revealed])
 
 	useLayoutEffect(() => {
 		if (!needsPlacement) return
@@ -123,7 +132,7 @@ export const ChatList = forwardRef<HTMLDivElement, ListProps & ContextProp<ChatL
 			{...props}
 			ref={setListRef}
 			style={
-				placed
+				placed || revealed
 					? renderedStyle
 					: {
 							...style,
