@@ -207,6 +207,39 @@ describe("useScrollBehavior", () => {
 		})
 	})
 
+	it("keeps the earlier turn's sticky header off the Load earlier row", () => {
+		const earlier = { ts: 5, type: "say", say: "user_feedback", text: "Earlier question" } as any
+		const hook = renderHook(({ earlierUser }) => useScrollBehavior([], [], [], {}, vi.fn(), earlierUser), {
+			initialProps: { earlierUser: earlier },
+		})
+		const container = document.createElement("div")
+		const scroller = document.createElement("div")
+		scroller.dataset.virtuosoScroller = "true"
+		container.appendChild(scroller)
+		document.body.appendChild(container)
+		try {
+			;(hook.result.current.scrollContainerRef as MutableRefObject<HTMLDivElement>).current = container
+			// A few pixels short of the top: the header shows the last earlier turn.
+			scroller.scrollTop = 4
+			hook.rerender({ earlierUser: { ...earlier } })
+			expect(hook.result.current.scrolledPastUserMessage).toMatchObject({ ts: 5 })
+
+			const loadRow = document.createElement("div")
+			loadRow.dataset.loadEarlier = ""
+			loadRow.getBoundingClientRect = () => ({ top: -4, bottom: 40 }) as DOMRect
+			scroller.appendChild(loadRow)
+			hook.rerender({ earlierUser: { ...earlier } })
+			expect(hook.result.current.scrolledPastUserMessage).toBeNull()
+
+			// Scrolled past the Load row, the header comes back.
+			loadRow.getBoundingClientRect = () => ({ top: -60, bottom: -10 }) as DOMRect
+			hook.rerender({ earlierUser: { ...earlier } })
+			expect(hook.result.current.scrolledPastUserMessage).toMatchObject({ ts: 5 })
+		} finally {
+			container.remove()
+		}
+	})
+
 	describe("user scroll intent", () => {
 		const setup = () => {
 			const hook = renderHook(() => useScrollBehavior([], [], [commandMessage as any], {}, vi.fn()))

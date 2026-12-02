@@ -344,7 +344,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 					firstItemIndex={firstItemIndex}
 					itemContent={(index, row) =>
 						row === LOAD_EARLIER_ROW ? (
-							<div className="flex flex-col items-center gap-1 px-3 py-2">
+							<div className="flex flex-col items-center gap-1 px-3 py-2" data-load-earlier>
 								<button
 									aria-busy={!!loading && !loading.error}
 									className="rounded border border-description/30 px-2 py-1 text-xs text-link hover:bg-toolbar-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder)"

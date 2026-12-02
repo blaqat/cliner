@@ -158,6 +158,12 @@ export function useScrollBehavior(
 			}
 		}
 
+		// The header lies over the list's top. Keep it off the Load earlier row so that row stays clickable.
+		const loadRow = scrollContainer.querySelector<HTMLElement>("[data-load-earlier]")
+		if (loadRow && loadRow.getBoundingClientRect().bottom > containerRect.top) {
+			setScrolledPastUserMessage(null)
+			return
+		}
 		const atTop = findScrollableElement(scrollContainer).scrollTop <= 1
 		setScrolledPastUserMessage(mostRecentScrolledPast ?? (atTop ? null : (earlierUser ?? null)))
 	}, [userFeedbackMessages, earlierUser])
