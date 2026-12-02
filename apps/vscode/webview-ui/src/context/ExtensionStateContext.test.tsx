@@ -143,3 +143,58 @@ it("shows home immediately through stale snapshots and closes every overlay", as
 	expect(state.currentTaskItem).toBeUndefined()
 	cleanup()
 })
+
+it("applies everything but the transcript from a post whose epoch is behind", async () => {
+	let state: any
+	const Probe = () => {
+		state = useExtensionState()
+		return null
+	}
+	render(
+		<ExtensionStateContextProvider>
+			<Probe />
+		</ExtensionStateContextProvider>,
+	)
+	const task = { ts: 10, type: "say", say: "task", text: "Question" }
+	const reply = { ts: 11, type: "say", say: "text", text: "Answer" }
+	const item = { id: "thread", ts: 10, task: "Question", tokensIn: 0, tokensOut: 0, totalCost: 0 }
+	await act(async () =>
+		h.receive({
+			stateJson: JSON.stringify({
+				...state,
+				version: "test",
+				welcomeViewCompleted: true,
+				currentTaskItem: item,
+				taskHistory: [item],
+				taskHistoryVersion: "1",
+				sessionStatuses: { thread: "running" },
+				clineMessages: [task],
+				epoch: 5,
+				stateVersion: 1,
+			}),
+		}),
+	)
+	// The next conversation's rows reach the panel first.
+	await act(async () => h.receive({ stateJson: JSON.stringify({ clineMessages: [task, reply], epoch: 6, stateVersion: 1 }) }))
+	// Then the older post, which the host counts as delivered.
+	const renamed = { ...item, task: "Renamed" }
+	await act(async () =>
+		h.receive({
+			stateJson: JSON.stringify({
+				taskHistory: [renamed],
+				taskHistoryVersion: "2",
+				sessionStatuses: { thread: "done" },
+				taskGroups: [{ id: "group" }],
+				clineMessages: [task],
+				epoch: 5,
+				stateVersion: 2,
+			}),
+		}),
+	)
+	expect(state.taskHistory).toEqual([renamed])
+	expect(state.sessionStatuses).toEqual({ thread: "done" })
+	expect(state.taskGroups).toEqual([{ id: "group" }])
+	expect(state.clineMessages.map((row: { ts: number }) => row.ts)).toEqual([10, 11])
+	expect(state.epoch).toBe(6)
+	cleanup()
+})

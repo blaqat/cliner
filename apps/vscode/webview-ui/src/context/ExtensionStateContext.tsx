@@ -609,18 +609,16 @@ export const ExtensionStateContextProvider: React.FC<{
 								stateData.transcriptWindow,
 								stateData.transcriptOrder,
 							)
-							if (
+							// A partial can move the epoch ahead of its snapshot. A post that's behind
+							// skips only its transcript fields: the host won't resend the rest (history,
+							// statuses, groups) until they change again.
+							const staleTranscript =
 								stateData.epoch !== undefined &&
 								(stateData.epoch < before.epoch ||
 									(stateData.epoch === before.epoch &&
 										stateData.stateVersion !== undefined &&
 										stateData.stateVersion < before.stateVersion &&
-										(stateData.transcriptWindow || before.transcriptWindow)))
-							) {
-								return replicaRef.current === before
-									? prevState
-									: { ...prevState, turnState: replicaRef.current.turnState }
-							}
+										!!(stateData.transcriptWindow || before.transcriptWindow)))
 							// Use the seq-gated turnState from the replica, NOT the raw snapshot's, so a
 							// late/stale snapshot carrying an older phase (e.g. "idle") cannot revert a
 							// newer phase (e.g. "streaming") and hide the Cancel button. Falls back to
@@ -631,6 +629,13 @@ export const ExtensionStateContextProvider: React.FC<{
 								// currentTaskItem. Partial posts preserve the rest of state.
 								...("version" in stateData ? (stateData as ExtensionState) : prevState),
 								...stateData,
+								...(staleTranscript
+									? {
+											epoch: prevState.epoch,
+											stateVersion: prevState.stateVersion,
+											transcriptOrder: prevState.transcriptOrder,
+										}
+									: {}),
 								clineMessages: replicaRef.current.messages,
 								turnState: replicaRef.current.turnState,
 								transcriptWindow: replicaRef.current.transcriptWindow,
