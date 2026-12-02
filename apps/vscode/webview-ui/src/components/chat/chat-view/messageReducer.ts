@@ -1,4 +1,5 @@
 import type { ClineMessage, TurnState } from "@shared/ExtensionMessage"
+import type { TranscriptWindowState } from "@shared/transcript-window"
 
 // Convergent-replica reducer for the webview's clineMessages transcript.
 //
@@ -27,6 +28,8 @@ export interface ReplicaState {
 	seqByTs: Map<number, number>
 	/** Highest state snapshot version applied. Older snapshots are ignored wholesale. */
 	stateVersion: number
+	transcriptWindow?: TranscriptWindowState
+	earlierIds?: ReadonlySet<number>
 	/**
 	 * The authoritative UI mode for the current turn. Moves forward by `turnState.seq` only, so a
 	 * late/out-of-order snapshot carrying an older phase (e.g. "idle") can never revert a newer
@@ -139,6 +142,9 @@ export function applyMessage(state: ReplicaState, incoming: ClineMessage): Repli
 		return { ...state, messages, seqByTs }
 	}
 
+	// A partial stream update can refer to a row before the loaded window.
+	if (state.earlierIds?.has(incoming.ts) || (state.transcriptWindow && seqOf(incoming) <= state.stateVersion)) return state
+
 	// New ts at the current epoch — append.
 	const messages = [...state.messages, incoming]
 	const seqByTs = new Map(state.seqByTs)
@@ -171,9 +177,39 @@ export function applyStateSnapshot(
 	snapshotEpoch = 0,
 	snapshotVersion = 0,
 	snapshotTurnState?: TurnState,
+	window?: TranscriptWindowState,
+	order?: number[],
 ): ReplicaState {
 	if (snapshotEpoch < state.epoch) {
 		return state
+	}
+
+	if (window && (snapshotEpoch > state.epoch || snapshotVersion > state.stateVersion || state.transcriptCarriedForward)) {
+		const sameEpoch = snapshotEpoch === state.epoch
+		const sameWindow = sameEpoch && state.transcriptWindow?.threadId === window.threadId
+		const earlierIds = new Set(window.earlierIds)
+		const byTs = new Map<number, ClineMessage>()
+		if (sameEpoch) {
+			for (const row of state.messages) {
+				if (sameWindow || epochOf(row) === snapshotEpoch) byTs.set(row.ts, row)
+			}
+		}
+		const ordered = order ?? snapshotMessages.map((row) => row.ts)
+		for (const row of snapshotMessages) {
+			const previous = byTs.get(row.ts)
+			if (!previous || seqOf(previous) <= seqOf(row)) byTs.set(row.ts, row)
+		}
+		const messages: ClineMessage[] = []
+		for (const ts of ordered) {
+			const row = byTs.get(ts)
+			if (row) messages.push(row)
+			byTs.delete(ts)
+		}
+		for (const row of byTs.values()) {
+			if (!earlierIds.has(row.ts) && seqOf(row) > snapshotVersion) messages.push(row)
+		}
+		const next = resetTo(snapshotEpoch, messages, snapshotVersion, sameEpoch ? state.turnState : undefined)
+		return applyTurnState({ ...next, earlierIds, transcriptWindow: window }, snapshotTurnState)
 	}
 
 	if (snapshotEpoch > state.epoch) {

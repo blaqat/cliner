@@ -153,6 +153,7 @@ export default function WalkthroughView({
 		navigateToSettings,
 		windowFocused,
 		clineMessages,
+		transcriptWindow,
 	} = useExtensionState()
 	const navigation = useNavigationHistory()
 	// One view: it sits beside the list, which is home, so no Home crumb and the list toggle leads the header.
@@ -249,7 +250,7 @@ export default function WalkthroughView({
 		}
 	}, [walk, activeScope, fetchFree])
 
-	const messageCount = clineMessages?.length ?? 0
+	const messageCount = (clineMessages?.length ?? 0) + (transcriptWindow?.start ?? 1) - 1
 	const firstCheck = useRef(true)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: re-check on focus and on new thread activity only
 	useEffect(() => {

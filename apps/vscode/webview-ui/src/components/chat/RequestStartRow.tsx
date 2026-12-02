@@ -18,6 +18,7 @@ interface RequestStartRowProps {
 	reasoningContent?: string
 	responseStarted?: boolean
 	clineMessages: ClineMessage[]
+	earlierHasCompletion?: boolean
 	mode?: Mode
 	classNames?: string
 	isExpanded: boolean
@@ -137,6 +138,7 @@ export const RequestStartRow: React.FC<RequestStartRowProps> = ({
 	reasoningContent,
 	responseStarted,
 	clineMessages,
+	earlierHasCompletion,
 	mode,
 	handleToggle,
 	isExpanded,
@@ -147,13 +149,15 @@ export const RequestStartRow: React.FC<RequestStartRowProps> = ({
 	const hasError = !!(apiRequestFailedMessage || apiReqStreamingFailedMessage)
 	const hasCost = cost != null
 	const hasReasoning = !!reasoningContent
-	const hasCompletionResult = clineMessages.some(
-		(msg) =>
-			msg.ask === "completion_result" ||
-			msg.say === "completion_result" ||
-			msg.say === "plan_completion_result" ||
-			msg.ask === "plan_mode_respond",
-	)
+	const hasCompletionResult =
+		!!earlierHasCompletion ||
+		clineMessages.some(
+			(msg) =>
+				msg.ask === "completion_result" ||
+				msg.say === "completion_result" ||
+				msg.say === "plan_completion_result" ||
+				msg.ask === "plan_mode_respond",
+		)
 
 	const apiReqState: ApiReqState = hasError ? "error" : hasCost ? "final" : hasReasoning ? "thinking" : "pre"
 

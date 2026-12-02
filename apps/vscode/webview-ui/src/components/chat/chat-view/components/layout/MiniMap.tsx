@@ -2,6 +2,7 @@
 // timeline minimap (apps/web/src/components/chat/MessagesTimeline.tsx, MIT, T3 Tools Inc.),
 // rebuilt for the sidebar: it sits in the chat's left gutter and uses VS Code's colors.
 import type { ClineMessage } from "@shared/ExtensionMessage"
+import type { EarlierTurn } from "@shared/transcript-window"
 import type React from "react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -17,6 +18,8 @@ import {
 	minimapTurnKey,
 	minimapTurnStatus,
 } from "../../utils/minimapUtils"
+
+import { withEarlierMinimapTurns } from "../../utils/transcriptWindow"
 
 // Below this chat width the column takes too much room from the messages.
 const MIN_CHAT_WIDTH = 280
@@ -51,6 +54,8 @@ interface MiniMapProps {
 	/** The backend reports a streaming turn: the last strip shows it's in progress. */
 	turnActive: boolean
 	onJump: (index: number) => void
+	earlierTurns?: EarlierTurn[]
+	onJumpEarlier?: (ts: number) => void
 }
 
 /** The visible rows of the list: the first and last [data-index] row overlapping the viewport. */
@@ -89,14 +94,26 @@ function visibleRows(scroller: HTMLElement): { first: number; last: number } | u
  * a long thread packs its strips closer.
  */
 export const MiniMap = memo(
-	({ messages, rows, task, listKey, scrollContainerRef, autoScrollDisabledRef, turnActive, onJump }: MiniMapProps) => {
+	({
+		messages,
+		rows,
+		task,
+		listKey,
+		scrollContainerRef,
+		autoScrollDisabledRef,
+		turnActive,
+		onJump,
+		earlierTurns,
+		onJumpEarlier,
+	}: MiniMapProps) => {
 		// Turns before the last one don't change while its reply streams in: each update picks up from
 		// the last prompt instead of scanning the whole thread again.
 		const turnCache = useRef<ReturnType<typeof createMinimapTurnCache>>()
 		const turns = useMemo(() => {
 			turnCache.current ??= createMinimapTurnCache()
-			return getMinimapTurns(messages, rows, task, turnActive, turnCache.current)
-		}, [messages, rows, task, turnActive])
+			const loaded = getMinimapTurns(messages, rows, task, turnActive, turnCache.current)
+			return earlierTurns ? withEarlierMinimapTurns(earlierTurns, loaded, messages) : loaded
+		}, [earlierTurns, messages, rows, task, turnActive])
 		const [width, setWidth] = useState(WIDE_CHAT_WIDTH)
 		const [visible, setVisible] = useState<{ first: number; last: number }>({
 			first: Number.MAX_SAFE_INTEGER,
@@ -155,7 +172,7 @@ export const MiniMap = memo(
 					cancelAnimationFrame(frame)
 				}
 			}
-		}, [scrollContainerRef, autoScrollDisabledRef, listKey, turns.length])
+		}, [scrollContainerRef, autoScrollDisabledRef, listKey, turns.length, earlierTurns?.length])
 
 		const shown = width >= MIN_CHAT_WIDTH && turns.length >= MINIMAP_MIN_TURNS
 		const { inView, current } = useMemo(() => {
@@ -194,11 +211,11 @@ export const MiniMap = memo(
 		const jump = useCallback(
 			(index: number) => {
 				const turn = turns[index]
-				if (turn) {
-					onJump(turn.index)
-				}
+				if (!turn) return
+				if (turn.index < 0) onJumpEarlier?.(turn.ts)
+				else onJump(turn.index)
 			},
-			[turns, onJump],
+			[turns, onJump, onJumpEarlier],
 		)
 
 		if (!shown) {

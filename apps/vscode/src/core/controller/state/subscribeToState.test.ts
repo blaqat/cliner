@@ -85,3 +85,45 @@ describe("state history transport", () => {
 		expect(failed).toHaveBeenCalledTimes(1)
 	})
 })
+
+describe("transcript transport", () => {
+	it("sends a fresh tail on subscribe and just the prepended rows on the next page", async () => {
+		const task = { ts: 1, type: "say", say: "task" } as const
+		const earlier = { ts: 2, type: "say", say: "text" } as const
+		const tail = { ts: 3, type: "say", say: "text" } as const
+		const initial = {
+			...snapshot(),
+			clineMessages: [task, tail],
+			epoch: 1,
+			stateVersion: 1,
+			transcriptWindow: {
+				threadId: "thread",
+				start: 2,
+				nextCount: 1,
+				earlierIds: [2],
+				earlierTurns: [],
+				earlierUsage: [],
+				earlierSubagents: [],
+				earlierAutomationOutputs: 0,
+				earlierHasCompletion: false,
+				earlierHasSubagentReport: false,
+			},
+		}
+		const stream = vi.fn().mockResolvedValue(undefined)
+		await subscribeToState({ getStateToPostToWebview: async () => initial } as never, {}, stream, "paged")
+		expect(JSON.parse(stream.mock.calls[0][0].stateJson).clineMessages).toEqual([task, tail])
+		await sendStateUpdate({ oneViewEnabled: true })
+		await sendStateUpdate({
+			...initial,
+			stateVersion: 2,
+			clineMessages: [task, earlier, tail],
+			transcriptWindow: { ...initial.transcriptWindow, start: 1, earlierIds: [], nextCount: 0 },
+		})
+		await settle()
+		expect(JSON.parse(stream.mock.calls[2][0].stateJson)).toMatchObject({
+			clineMessages: [earlier],
+			transcriptOrder: [1, 2, 3],
+		})
+		cleanups.get("paged")!()
+	})
+})

@@ -1,4 +1,5 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
+import { LoadEarlierMessagesRequest } from "@shared/proto/cline/task"
 import type React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Virtuoso } from "react-virtuoso"
@@ -6,16 +7,21 @@ import ChatRow from "@/components/chat/ChatRow"
 import { StickyUserMessage } from "@/components/chat/task-header/StickyUserMessage"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
+import { TaskServiceClient } from "@/services/grpc-client"
 import { useChatListViewport } from "../../hooks/useChatListViewport"
 import { useThinkingLoaderRow } from "../../hooks/useThinkingLoaderRow"
 import type { ChatState, MessageHandlers, ScrollBehavior } from "../../types/chatTypes"
 import { isPendingResponseUnconfirmed } from "../../utils/pendingResponse"
+import { LOAD_EARLIER_ROW, prependedRowCount } from "../../utils/transcriptWindow"
 import { createMessageRenderer } from "../messages/MessageRenderer"
 import { ChatList, ESTIMATED_CHAT_ROW_HEIGHT } from "./ChatList"
 import { MiniMap } from "./MiniMap"
 
 // Sentinel ts for the synthetic "Thinking..." placeholder row. Not a real message; ignored when
 // deriving scroll triggers from the tail of the rendered list.
+// Virtuoso needs room to assign preceding items lower indices.
+const FIRST_PAGED_ITEM_INDEX = 1_000_000_000
+
 const WAITING_ROW_TS = Number.MIN_SAFE_INTEGER
 
 // How long after a row first appears it still counts as new (covers its insert animation).
@@ -38,6 +44,7 @@ interface MessagesAreaProps {
 	chatState: ChatState
 	messageHandlers: MessageHandlers
 	onSetQuote?: (text: string) => void
+	onJumpEarlier?: (ts: number) => void
 }
 
 /**
@@ -52,11 +59,18 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 	chatState,
 	messageHandlers,
 	onSetQuote,
+	onJumpEarlier,
 }) => {
-	const { clineMessages, currentTaskItem, turnState } = useExtensionState()
+	const { clineMessages, currentTaskItem, turnState, transcriptWindow, epoch } = useExtensionState()
+	const start = transcriptWindow?.start ?? 1
+	const earlierCount = start - 1
+	const nextCount = transcriptWindow?.nextCount ?? 0
+	const beforeTs = transcriptWindow?.beforeTs
+	const [loadingPage, setLoadingPage] = useState<{ taskTs: number; beforeTs: number; error?: boolean }>()
+	const loading = loadingPage?.taskTs === task.ts && loadingPage.beforeTs === beforeTs ? loadingPage : undefined
 	const listKey = currentTaskItem?.id ?? task?.ts
 	const [readyMinimap, setReadyMinimap] = useState<typeof listKey>()
-	const deferMinimap = modifiedMessages.length >= 1_000
+	const deferMinimap = modifiedMessages.length + earlierCount >= 1_000
 	useEffect(() => {
 		if (!deferMinimap || listKey === undefined) return
 		// Hundreds of timeline strips can wait until the first chat rows have painted.
@@ -79,27 +93,28 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 		handleAtBottomStateChange,
 		disableAutoScrollRef,
 		scrolledPastUserMessage,
-		scrollToMessage,
 		scrollToIndex,
 		scrollToBottomSmooth,
 		scrollToBottomAuto,
 		handleLastRowContentChange,
 	} = scrollBehavior
 
-	// Find the index of the scrolled past user message for scrolling
-	const scrolledPastUserMessageIndex = useMemo(() => {
-		if (!scrolledPastUserMessage) {
-			return -1
-		}
-		return clineMessages.findIndex((msg) => msg.ts === scrolledPastUserMessage.ts)
-	}, [clineMessages, scrolledPastUserMessage])
-
-	// Handler to scroll to the scrolled past user message
 	const handleScrollToUserMessage = useCallback(() => {
-		if (scrollToMessage && scrolledPastUserMessageIndex >= 0) {
-			scrollToMessage(scrolledPastUserMessageIndex)
-		}
-	}, [scrollToMessage, scrolledPastUserMessageIndex])
+		if (scrolledPastUserMessage) onJumpEarlier?.(scrolledPastUserMessage.ts)
+	}, [onJumpEarlier, scrolledPastUserMessage])
+
+	const loadEarlier = useCallback(() => {
+		if (!transcriptWindow || beforeTs === undefined || epoch === undefined || (loading && !loading.error)) return
+		disableAutoScrollRef.current = true
+		const page = { taskTs: task.ts, beforeTs }
+		setLoadingPage(page)
+		void TaskServiceClient.loadEarlierMessages(
+			LoadEarlierMessagesRequest.create({ threadId: transcriptWindow.threadId, epoch, beforeTs }),
+		).then(
+			() => setLoadingPage((previous) => (previous === page ? undefined : previous)),
+			() => setLoadingPage((previous) => (previous === page ? { ...page, error: true } : previous)),
+		)
+	}, [beforeTs, disableAutoScrollRef, epoch, loading, task.ts, transcriptWindow])
 
 	const { expandedRows, inputValue } = chatState
 	const addQuote = onSetQuote ?? chatState.addQuote
@@ -115,7 +130,11 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 	// streaming TurnState has not round-tripped yet, so the replica's turnState is stale
 	// (idle/completed/awaiting_*). Let the loader show optimistically so "Thinking..." renders
 	// the moment the send happens instead of popping in after the state post.
-	const forcePendingResponseLoader = isPendingResponseUnconfirmed(chatState.pendingResponse, turnState, clineMessages.length)
+	const forcePendingResponseLoader = isPendingResponseUnconfirmed(
+		chatState.pendingResponse,
+		turnState,
+		clineMessages.length + earlierCount,
+	)
 	const isStreaming = turnState?.phase === "streaming" || !!lastRawMessage?.partial || forcePendingResponseLoader
 
 	// Keep loader in the message flow (not footer). Show/hide logic (waiting heuristic,
@@ -144,6 +163,17 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 		return [...groupedMessages, WAITING_ROW]
 	}, [groupedMessages, showThinkingLoaderRow, showEmptyListLoader])
 
+	const listPosition = useRef<{ taskTs: number; start: number; firstIndex: number; rows: typeof groupedMessages }>()
+	const previous = listPosition.current
+	const prepended = previous?.taskTs === task.ts && start < previous.start
+	const firstItemIndex =
+		previous?.taskTs === task.ts
+			? previous.firstIndex - (prepended ? prependedRowCount(previous.rows.slice(1), groupedMessages) - 1 : 0)
+			: earlierCount
+				? FIRST_PAGED_ITEM_INDEX
+				: 0
+	listPosition.current = { taskTs: task.ts, start, firstIndex: firstItemIndex, rows: groupedMessages }
+
 	const { preparing, ...viewport } = useChatListViewport(
 		task.ts,
 		displayedGroupedMessages.length - 1,
@@ -151,6 +181,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 		scrollContainerRef,
 		disableAutoScrollRef,
 		scrollToBottomAuto,
+		firstItemIndex,
 	)
 
 	// useScrollBehavior auto-scrolls when groupedMessages.length changes, but rows can change here
@@ -202,7 +233,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 	// afterwards animate in. The first-seen time keeps the animation from replaying when
 	// Virtuoso remounts a row that was scrolled out and back.
 	const rowFirstSeenRef = useRef<{ taskTs: number; seen: Map<number, number> } | null>(null)
-	if (rowFirstSeenRef.current?.taskTs !== task.ts) {
+	if (rowFirstSeenRef.current?.taskTs !== task.ts || prepended) {
 		rowFirstSeenRef.current = { taskTs: task.ts, seen: new Map() }
 		for (const row of displayedGroupedMessages) {
 			const message = Array.isArray(row) ? row[0] : row
@@ -316,7 +347,29 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 					context={virtuosoContext}
 					data={displayedGroupedMessages}
 					defaultItemHeight={ESTIMATED_CHAT_ROW_HEIGHT}
-					itemContent={itemContent}
+					firstItemIndex={firstItemIndex}
+					itemContent={(index, row) =>
+						row === LOAD_EARLIER_ROW ? (
+							<div className="flex flex-col items-center gap-1 px-3 py-2">
+								<button
+									aria-busy={!!loading && !loading.error}
+									className="rounded border border-description/30 px-2 py-1 text-xs text-link hover:bg-toolbar-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder)"
+									onClick={loadEarlier}
+									type="button">
+									{loading && !loading.error
+										? "Loading earlier messages…"
+										: `Load ${nextCount} earlier ${nextCount === 1 ? "message" : "messages"} · ${earlierCount.toLocaleString()} left`}
+								</button>
+								{loading?.error && (
+									<span className="text-xs text-error" role="status">
+										Couldn’t load earlier messages. Try again.
+									</span>
+								)}
+							</div>
+						) : (
+							itemContent(index - firstItemIndex, row)
+						)
+					}
 					key={task.ts}
 					ref={virtuosoRef} // anything lower causes issues with followOutput
 					style={{
@@ -329,12 +382,14 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 				{(!deferMinimap || readyMinimap === listKey) && (
 					<MiniMap
 						autoScrollDisabledRef={disableAutoScrollRef}
+						earlierTurns={transcriptWindow?.earlierTurns}
 						listKey={task.ts}
 						messages={modifiedMessages}
 						onJump={scrollToIndex}
+						onJumpEarlier={onJumpEarlier}
 						rows={groupedMessages}
 						scrollContainerRef={scrollContainerRef}
-						task={task}
+						task={earlierCount ? undefined : task}
 						turnActive={turnState?.phase === "streaming"}
 					/>
 				)}

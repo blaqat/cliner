@@ -68,6 +68,9 @@ service TaskService {
   rpc resolveMessageLink(ResolveMessageLinkRequest) returns (MessageLinkInfo);
   // Opens a linked message: shows its thread scrolled to it (a sent message's tag).
   rpc openMessageLink(ResolveMessageLinkRequest) returns (Empty);
+
+  rpc loadEarlierMessages(LoadEarlierMessagesRequest) returns (LoadEarlierMessagesResponse);
+  rpc getSubagentReport(StringRequest) returns (String);
 }
 
 // Request message for creating a new task
@@ -305,4 +308,18 @@ message MessageLinkInfo {
   // "user" or "assistant" — the chip renders "You" or "Cline".
   string author = 4;
   string text = 5;
+}
+
+// Expands the current transcript window by one page or through a jump target.
+message LoadEarlierMessagesRequest {
+  string thread_id = 1;
+  int64 epoch = 2;
+  optional int64 before_ts = 3;
+  optional int64 target_ts = 4;
+  optional ResolveMessageLinkRequest link = 5;
+  string text = 6;
+}
+
+message LoadEarlierMessagesResponse {
+  optional int64 target_ts = 1;
 }

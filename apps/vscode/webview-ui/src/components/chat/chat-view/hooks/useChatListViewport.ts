@@ -19,6 +19,7 @@ export function useChatListViewport(
 	scrollContainerRef: RefObject<HTMLDivElement>,
 	disableAutoScrollRef: { current: boolean },
 	scrollToBottomAuto: () => void,
+	firstItemIndex = 0,
 ) {
 	const [measurement, setMeasurement] = useState<Measurement>()
 	const current = measurement?.taskTs === taskTs ? measurement : undefined
@@ -43,11 +44,11 @@ export function useChatListViewport(
 
 	const rangeChanged = useCallback(
 		({ endIndex }: ListRange) => {
-			if (current || endIndex !== lastIndex) return
+			if (current || endIndex !== firstItemIndex + lastIndex) return
 			pinAfterMeasurement()
 			setMeasurement({ taskTs, phase: "first-paint" })
 		},
-		[current, lastIndex, taskTs, pinAfterMeasurement],
+		[current, firstItemIndex, lastIndex, taskTs, pinAfterMeasurement],
 	)
 
 	useEffect(() => {

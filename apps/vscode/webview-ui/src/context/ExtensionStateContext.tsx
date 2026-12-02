@@ -599,25 +599,41 @@ export const ExtensionStateContextProvider: React.FC<{
 							// merge by ts/seq within the same epoch (never truncate), replace on a
 							// newer epoch, ignore stale/older snapshots. Unstamped (classic/legacy)
 							// state defaults to epoch 0 / version 0, which merges.
+							const before = replicaRef.current
 							replicaRef.current = reducerApplyStateSnapshot(
 								replicaRef.current,
 								stateData.clineMessages ?? [],
 								stateData.epoch ?? 0,
 								stateData.stateVersion ?? 0,
 								stateData.turnState,
+								stateData.transcriptWindow,
+								stateData.transcriptOrder,
 							)
-							stateData.clineMessages = replicaRef.current.messages
+							if (
+								stateData.epoch !== undefined &&
+								(stateData.epoch < before.epoch ||
+									(stateData.epoch === before.epoch &&
+										stateData.stateVersion !== undefined &&
+										stateData.stateVersion < before.stateVersion &&
+										(stateData.transcriptWindow || before.transcriptWindow)))
+							) {
+								return replicaRef.current === before
+									? prevState
+									: { ...prevState, turnState: replicaRef.current.turnState }
+							}
 							// Use the seq-gated turnState from the replica, NOT the raw snapshot's, so a
 							// late/stale snapshot carrying an older phase (e.g. "idle") cannot revert a
 							// newer phase (e.g. "streaming") and hide the Cancel button. Falls back to
 							// undefined for classic/legacy state.
-							stateData.turnState = replicaRef.current.turnState
 
 							const newState = {
 								// Full snapshots still clear absent optional values such as
 								// currentTaskItem. Partial posts preserve the rest of state.
 								...("version" in stateData ? (stateData as ExtensionState) : prevState),
 								...stateData,
+								clineMessages: replicaRef.current.messages,
+								turnState: replicaRef.current.turnState,
+								transcriptWindow: replicaRef.current.transcriptWindow,
 								taskHistory: stateData.taskHistory ?? prevState.taskHistory,
 								sessionStatuses: stateData.sessionStatuses ?? prevState.sessionStatuses,
 								subagentCounts: stateData.subagentCounts ?? prevState.subagentCounts,
@@ -1061,7 +1077,7 @@ export const ExtensionStateContextProvider: React.FC<{
 		...state,
 		taskHistory: optimisticHistory,
 		currentTaskItem: homePending ? undefined : state.currentTaskItem ? patchHistoryItem(state.currentTaskItem) : undefined,
-		...(homePending ? { clineMessages: [], turnState: undefined, queuedPrompts: [] } : {}),
+		...(homePending ? { clineMessages: [], transcriptWindow: undefined, turnState: undefined, queuedPrompts: [] } : {}),
 		didHydrateState,
 		showWelcome,
 		onboardingModels,

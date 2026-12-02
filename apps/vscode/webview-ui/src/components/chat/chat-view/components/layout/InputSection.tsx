@@ -80,6 +80,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
 		currentTaskItem,
 		enterSendsAs = "steer",
 		clineMessages = [],
+		transcriptWindow,
 		useAutoCondense,
 		mode,
 		subagentView,
@@ -102,7 +103,9 @@ export const InputSection: React.FC<InputSectionProps> = ({
 		legacyRunning: legacyTaskRunning,
 		isSubagentView: !!subagentView,
 		errorRecoveryAvailable: messageHandlers.errorRecoveryAvailable,
-		compactionRunning: isCompactionRunning(clineMessages),
+		compactionRunning: isCompactionRunning(
+			transcriptWindow?.earlierUsage.length ? [...transcriptWindow.earlierUsage, ...clineMessages] : clineMessages,
+		),
 	})
 	const usage = useComposerContextUsage(mode, apiMetrics?.totalCost)
 	const runningPlaceholder =

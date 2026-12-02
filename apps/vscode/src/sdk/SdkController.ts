@@ -65,13 +65,20 @@ import type { HistoryItem } from "@shared/HistoryItem"
 import { buildMessageLinkPath, type MessageLinkAnchor } from "@shared/message-links"
 import { formatMessageReference, prependMessageReferences } from "@shared/message-references"
 import { effectiveThreadPick, type ModelPick } from "@shared/model-settings"
-import { DeleteAllTaskHistoryCount, type GetTaskHistoryRequest, TaskHistoryArray, TaskResponse } from "@shared/proto/cline/task"
+import {
+	DeleteAllTaskHistoryCount,
+	type GetTaskHistoryRequest,
+	type LoadEarlierMessagesRequest,
+	TaskHistoryArray,
+	TaskResponse,
+} from "@shared/proto/cline/task"
 import type { NotebookActionRequest } from "@shared/proto/cline/task_group"
 import type { ThreadWorktreeActionRequest } from "@shared/proto/cline/worktree"
 import { type SideThreadKind, sideThreadOwnMessages, sideThreadTitle } from "@shared/sideThreads"
 import { isSkillItemKind, SKILL_DRAFTS_ID } from "@shared/skillsets"
 import type { Settings } from "@shared/storage/state-keys"
 import { type Mode } from "@shared/storage/types"
+import { subagentReportText } from "@shared/subagent-report"
 import type { TelemetrySetting } from "@shared/TelemetrySetting"
 import {
 	ABOUT_YOU_ID,
@@ -262,6 +269,7 @@ import { createTaskProxy, type TaskProxy } from "./task-proxy"
 import { syncTelemetrySettingFromSharedGlobalSettings } from "./telemetry-settings-sync"
 import { messageLastLine } from "./thread-last-line"
 import { maybeGenerateThreadTitle, type ThreadTitleSource } from "./thread-title"
+import { TranscriptWindow } from "./transcript-window"
 import { TurnActivityWatchdog } from "./turn-activity-watchdog"
 import { TurnStateTracker } from "./turn-state-tracker"
 import { createWorkspaceFileReadExecutor } from "./vscode-file-read-executor"
@@ -467,6 +475,7 @@ export class Controller {
 	// Debounces/coalesces postStateToWebview() calls — see StatePostDebouncer.
 	private static readonly STATE_POST_DEBOUNCE_MS = 50
 	private readonly statePostDebouncer: StatePostDebouncer
+	private readonly transcriptWindow = new TranscriptWindow()
 
 	// Bridges SDK events to the webview's gRPC streams.
 	private grpcBridge: WebviewGrpcBridge
@@ -495,6 +504,7 @@ export class Controller {
 			this.taskSessions.delete(previous.taskId)
 		}
 		if (previous?.taskId !== task?.taskId) {
+			this.transcriptWindow?.clear()
 			this.checkpointRestoreInput = undefined
 			this.diffEdits?.onFocusChanged()
 		}
@@ -6761,6 +6771,28 @@ export class Controller {
 		return this.statePostDebouncer.post(immediate)
 	}
 
+	async loadEarlierMessages(request: LoadEarlierMessagesRequest): Promise<{ targetTs?: number }> {
+		const { threadId, epoch, beforeTs, targetTs, link, text } = request
+		const task = this.task
+		if (!task || threadId !== task.taskId) return {}
+		if (epoch !== this.messageTranslatorState.getMinter().epoch) {
+			await this.postStateToWebview(true)
+			return {}
+		}
+		const target = this.transcriptWindow.load(threadId, epoch, task.messageStateHandler.getClineMessages(), {
+			beforeTs,
+			targetTs,
+			link: link && { messageIndex: link.messageIndex, toolCallId: link.toolCallId, block: link.block, text },
+		})
+		await this.postStateToWebview(true)
+		return { targetTs: target }
+	}
+
+	getSubagentReport(threadId: string): string {
+		const task = this.task
+		return task?.taskId === threadId ? subagentReportText(task.messageStateHandler.getClineMessages()) : ""
+	}
+
 	/** Build the current ExtensionState and push it to the webview immediately. */
 	private async flushStateToWebview(): Promise<void> {
 		// Import dynamically to avoid circular deps
@@ -6844,13 +6876,14 @@ export class Controller {
 						hydrate: false,
 						includeSubagents: true,
 					})
-			const [state, sdkHistoryRecords, taskGroups, currentBranch, queuedPrompts] = await Promise.all([
+			const [state, sdkHistoryRecords, taskGroups, currentBranch, queuedPrompts, , sideThreadViews] = await Promise.all([
 				baseStatePromise,
 				recordsPromise,
 				groupsPromise,
 				branchPromise,
 				promptsPromise,
 				this.automations?.runner.load(),
+				this.watchedSideThreads?.size ? this.buildSideThreadViews() : undefined,
 			])
 			let processedTaskHistory: HistoryItem[]
 			let historyStatuses: ExtensionState["sessionStatuses"]
@@ -6967,11 +7000,7 @@ export class Controller {
 			// out-of-order state pushes and fence traffic from a previous task/render. Sampled
 			// synchronously here (no await between sampling and return).
 			const minter = this.messageTranslatorState.getMinter()
-			// The transcript was copied before the awaits above. A snapshot stamped with a
-			// newer epoch than its messages replaces the webview's transcript wholesale, and
-			// messages appended at the old epoch after the copy would never arrive: the
-			// webview drops their partial-stream copies as stale and a later snapshot only
-			// merges. Rebuild once so the transcript and the stamp come from the same epoch.
+			// Rebuild if focus moved while gathering state. Read rows and stamp them together below.
 			if (
 				this.task !== snapshotTask ||
 				this.sessions.getActiveSession() !== snapshotSession ||
@@ -7051,16 +7080,18 @@ export class Controller {
 						seq: minter.nextSeq(),
 					}
 				: undefined
+			const currentRows = snapshotTask?.messageStateHandler.getClineMessages() ?? state.clineMessages
+			const rows =
+				child && decision
+					? [...currentRows.filter((message) => message.ts !== decision.message.ts), decision.message]
+					: currentRows
 			return {
 				...state,
+				clineMessages: rows,
+				// Optional for unit tests that supply a partial controller.
+				...(snapshotTask && this.transcriptWindow?.project(snapshotTask.taskId, minter.epoch, rows)),
 				...(child
 					? {
-							clineMessages: decision
-								? [
-										...state.clineMessages.filter((message) => message.ts !== decision.message.ts),
-										decision.message,
-									]
-								: state.clineMessages,
 							subagentView: {
 								parentTaskId: child.parentTaskId!,
 								agentId: child.agentId!,
@@ -7086,7 +7117,7 @@ export class Controller {
 					: undefined,
 				deletedOpenThread: this.deletedOpenThread,
 				// Optional-called: unit tests build state from partial controller stubs.
-				sideThreadViews: this.watchedSideThreads?.size ? await this.buildSideThreadViews() : undefined,
+				sideThreadViews,
 				taskHistory: processedTaskHistory,
 				taskHistoryVersion: reuse
 					? cached.version

@@ -4,6 +4,7 @@ import { combineCommandSequences } from "@shared/combineCommandSequences"
 import { combineHookSequences } from "@shared/combineHookSequences"
 import { getApiMetrics, getCostBreakdown, getLastApiReqTotalTokens } from "@shared/getApiMetrics"
 import { BooleanRequest, StringRequest } from "@shared/proto/cline/common"
+import { isUsageRow } from "@shared/transcript-window"
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useMount } from "react-use"
 import { AutomationBuilder } from "@/components/automations/AutomationBuilder"
@@ -36,7 +37,7 @@ import { useShowNavbar } from "@/context/PlatformContext"
 import { useAutomationRuns } from "@/hooks/useAutomationRuns"
 import { useNormalizedApiConfiguration } from "@/hooks/useNormalizedApiConfiguration"
 import { cn } from "@/lib/utils"
-import { FileServiceClient, UiServiceClient } from "@/services/grpc-client"
+import { FileServiceClient, TaskServiceClient, UiServiceClient } from "@/services/grpc-client"
 import { Navbar } from "../menu/Navbar"
 // Import utilities and hooks from the new structure
 import {
@@ -60,8 +61,8 @@ import {
 	withTaskMessage,
 } from "./chat-view"
 import { SubagentThreadFooter, SubagentThreadHeader } from "./chat-view/components/layout/SubagentThreadHeader"
+import { useTranscriptJump } from "./chat-view/hooks/useTranscriptJump"
 import { composerPlaceholder } from "./chat-view/utils/composerPlaceholder"
-import { findOpenMessageIndex } from "./chat-view/utils/openMessageUtils"
 import {
 	hasPendingMessageConfirmation,
 	isPendingResponseUnconfirmed,
@@ -69,6 +70,7 @@ import {
 } from "./chat-view/utils/pendingResponse"
 import { subagentReportText } from "./chat-view/utils/subagentReport"
 import type { LineageRow } from "./chat-view/utils/threadUtils"
+import { LOAD_EARLIER_ROW } from "./chat-view/utils/transcriptWindow"
 import { clearSubagentExpandTarget, emitSubagentExpand } from "./subagentExpand"
 
 interface ChatViewProps {
@@ -87,6 +89,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	const {
 		version,
 		clineMessages: messages,
+		transcriptWindow,
 		taskHistory,
 		telemetrySetting,
 		mode,
@@ -141,11 +144,17 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 			chatState.setQuotes((quotes) => [...quotes, { text: pending.text, note: "" }])
 		}
 	}, [currentTaskItem?.id, chatState.setQuotes])
-	const report = subagentReportText(messages)
-	const quoteIntoParent = () => {
+	const report = subagentView && subagentReportText(messages)
+	const quoteIntoParent = async () => {
 		if (!subagentView) return
 		const selected = selectedChildQuotes.join("\n\n")
-		pendingParentQuote.current = { parentTaskId: subagentView.parentTaskId, text: selected || report }
+		const text =
+			selected ||
+			(transcriptWindow?.earlierHasSubagentReport && currentTaskItem
+				? (await TaskServiceClient.getSubagentReport(StringRequest.create({ value: currentTaskItem.id }))).value
+				: report)
+		if (!text) return
+		pendingParentQuote.current = { parentTaskId: subagentView.parentTaskId, text }
 		void openTask(subagentView.parentTaskId)
 	}
 
@@ -157,12 +166,14 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		}
 	}, [messages, pendingUserMessage, setPendingUserMessage])
 
+	const earlierCount = (transcriptWindow?.start ?? 1) - 1
+	const transcriptLength = messages.length + earlierCount
 	useEffect(() => {
-		if (!pendingResponse || isPendingResponseUnconfirmed(pendingResponse, turnState, messages.length)) {
+		if (!pendingResponse || isPendingResponseUnconfirmed(pendingResponse, turnState, transcriptLength)) {
 			return
 		}
 		setPendingResponse((current) => (current?.id === pendingResponse.id ? undefined : current))
-	}, [messages.length, pendingResponse, setPendingResponse, turnState])
+	}, [transcriptLength, pendingResponse, setPendingResponse, turnState])
 
 	//const task = messages.length > 0 ? (messages[0].say === "task" ? messages[0] : undefined) : undefined) : undefined
 	const task = useMemo(() => displayMessages.at(0), [displayMessages]) // leaving this less safe version here since if the first message is not a task, then the extension is in a bad state and needs to be debugged (see Cline.abort)
@@ -173,10 +184,13 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		return combineApiRequests(combineCommandSequences(withHooks))
 	}, [displayMessages, hooksEnabled])
 	// has to be after api_req_finished are all reduced into api_req_started messages
-	const apiMetrics = useMemo(() => getApiMetrics(modifiedMessages), [modifiedMessages])
-	const costBreakdown = useMemo(() => getCostBreakdown(modifiedMessages), [modifiedMessages])
-
-	const lastApiReqTotalTokens = useMemo(() => getLastApiReqTotalTokens(modifiedMessages) || undefined, [modifiedMessages])
+	const usageRows = useMemo(() => {
+		if (!transcriptWindow?.earlierUsage.length) return modifiedMessages
+		return combineApiRequests([...transcriptWindow.earlierUsage, ...messages.filter(isUsageRow)])
+	}, [transcriptWindow?.earlierUsage, modifiedMessages, messages])
+	const apiMetrics = useMemo(() => getApiMetrics(usageRows), [usageRows])
+	const costBreakdown = useMemo(() => getCostBreakdown(usageRows), [usageRows])
+	const lastApiReqTotalTokens = useMemo(() => getLastApiReqTotalTokens(usageRows) || undefined, [usageRows])
 	const lastAppliedCheckpointRestoreSessionId = useRef<string | undefined>(checkpointRestoreInput?.sessionId)
 
 	useEffect(() => {
@@ -283,7 +297,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	// handleFocusChange is already provided by chatState
 
 	// Use message handlers hook
-	const messageHandlers = useMessageHandlers(messages, chatState)
+	const messageHandlers = useMessageHandlers(messages, chatState, transcriptLength)
 
 	const { selectedModelInfo } = useNormalizedApiConfiguration(mode, true)
 
@@ -412,46 +426,46 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	const isAutomationThread = !!currentTaskItem?.automation
 	const automationRunActive = !!automationRun && isActiveRun(automationRun)
 	const visibleMessages = useMemo(() => {
-		const visible = withTaskMessage(task, filterVisibleMessages(modifiedMessages))
+		const visible = withTaskMessage(earlierCount ? undefined : task, filterVisibleMessages(modifiedMessages))
 		return isAutomationThread ? collapseAutomationEndings(visible, automationRunActive) : visible
-	}, [task, modifiedMessages, isAutomationThread, automationRunActive])
+	}, [task, modifiedMessages, isAutomationThread, automationRunActive, earlierCount])
 
 	const groupedMessages = useMemo(() => {
-		return groupLowStakesTools(groupMessages(visibleMessages))
-	}, [visibleMessages])
+		const rows = groupLowStakesTools(groupMessages(visibleMessages))
+		return earlierCount ? [LOAD_EARLIER_ROW, ...rows] : rows
+	}, [earlierCount, visibleMessages])
 
 	// Use scroll behavior hook
-	const scrollBehavior = useScrollBehavior(displayMessages, visibleMessages, groupedMessages, expandedRows, setExpandedRows)
+	const lastEarlierTurn = transcriptWindow?.earlierTurns.at(-1)
+	const earlierUser = useMemo(
+		() =>
+			lastEarlierTurn
+				? {
+						type: "say" as const,
+						say: "user_feedback" as const,
+						ts: lastEarlierTurn.ts,
+						text: lastEarlierTurn.prompt,
+					}
+				: undefined,
+		[lastEarlierTurn],
+	)
+	const scrollBehavior = useScrollBehavior(
+		displayMessages,
+		visibleMessages,
+		groupedMessages,
+		expandedRows,
+		setExpandedRows,
+		earlierUser,
+	)
 	const { scrollToBottomSmooth, scrollToBottomAuto, disableAutoScrollRef } = scrollBehavior
 
-	// A vscode:// message deep link: scroll to the message once its thread is
-	// loaded, then briefly flash the row. Matched by the stable transcript
-	// index; the message text is the fallback for unindexed rows.
+	const jumpToTranscript = useTranscriptJump(displayMessages, scrollBehavior)
 	const { openMessageTarget, clearOpenMessageTarget } = useExtensionState()
 	useEffect(() => {
-		if (!openMessageTarget || currentTaskItem?.id !== openMessageTarget.threadId) {
-			return
-		}
-		const index = findOpenMessageIndex(displayMessages, openMessageTarget)
-		if (index < 0) {
-			return // thread still loading — retry on the next messages update
-		}
-		const ts = displayMessages[index].ts
-		scrollBehavior.scrollToMessage(index)
+		if (!openMessageTarget || currentTaskItem?.id !== openMessageTarget.threadId || !task) return
+		jumpToTranscript(openMessageTarget, true)
 		clearOpenMessageTarget()
-		// Flash once the row is rendered (Virtuoso mounts it after the scroll).
-		// No effect cleanup for this timer: clearing the target re-runs the effect,
-		// which would cancel the flash before the row mounts. It stops itself.
-		let tries = 0
-		const flash = setInterval(() => {
-			const el = scrollBehavior.scrollContainerRef.current?.querySelector<HTMLElement>(`[data-message-ts="${ts}"]`)
-			if (el || ++tries > 20) {
-				clearInterval(flash)
-				el?.classList.add("message-link-flash")
-				setTimeout(() => el?.classList.remove("message-link-flash"), 1800)
-			}
-		}, 100)
-	}, [openMessageTarget, currentTaskItem?.id, displayMessages, scrollBehavior, clearOpenMessageTarget])
+	}, [openMessageTarget, currentTaskItem?.id, task, jumpToTranscript, clearOpenMessageTarget])
 
 	// An automation thread: opening it marks its run seen (a failure there is no longer unseen), and the
 	// list row's Output chip, Answer… and the header's Inputs & outputs land on the right row or the composer.
@@ -472,16 +486,26 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 			if (message.say === say && (index < 0 || say === "automation_output")) index = at
 		})
 		takeAutomationJump(threadId)
-		if (index >= 0) scrollBehavior.scrollToMessage(index)
-	}, [pendingJump, currentTaskItem, taskGroupView, displayMessages, scrollBehavior, textAreaRef])
+		const target = index >= 0 ? displayMessages[index].ts : transcriptWindow?.lastEarlierAutomationOutputTs
+		if (target !== undefined) jumpToTranscript(target)
+	}, [
+		pendingJump,
+		currentTaskItem,
+		taskGroupView,
+		displayMessages,
+		jumpToTranscript,
+		textAreaRef,
+		transcriptWindow?.lastEarlierAutomationOutputTs,
+	])
 	// Inputs & outputs: the first press shows the inputs, the next the output card, and so on.
 	const ioToggle = useRef<"inputs" | "output">("output")
 	const showInputsAndOutputs = useCallback(() => {
 		if (!currentTaskItem?.id) return
 		ioToggle.current = ioToggle.current === "inputs" ? "output" : "inputs"
-		const hasOutput = displayMessages.some((message) => message.say === "automation_output")
+		const hasOutput =
+			!!transcriptWindow?.earlierAutomationOutputs || displayMessages.some((message) => message.say === "automation_output")
 		requestAutomationJump(currentTaskItem.id, hasOutput ? ioToggle.current : "inputs")
-	}, [currentTaskItem?.id, displayMessages])
+	}, [currentTaskItem?.id, displayMessages, transcriptWindow?.earlierAutomationOutputs])
 
 	// A transcript-only subagent row in the header's subagent panel scrolls the
 	// transcript to that subagent's status row and expands its details there.
@@ -493,13 +517,10 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 			if (!Number.isFinite(ts) || !Number.isFinite(itemIndex)) {
 				return
 			}
-			const messageIndex = displayMessages.findIndex((message) => message.ts === ts)
-			if (messageIndex >= 0) {
-				scrollBehavior.scrollToMessage(messageIndex)
-			}
+			jumpToTranscript(ts)
 			emitSubagentExpand(ts, itemIndex)
 		},
-		[displayMessages, scrollBehavior],
+		[jumpToTranscript],
 	)
 
 	// When a prompt gets queued, the queue banner mounts (or grows) in the footer, which
@@ -631,6 +652,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 			groupedMessages={groupedMessages}
 			messageHandlers={messageHandlers}
 			modifiedMessages={modifiedMessages}
+			onJumpEarlier={jumpToTranscript}
 			onSetQuote={
 				subagentView && currentTaskItem
 					? (text) =>
@@ -718,7 +740,10 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 				/>
 			)}
 			{subagentView && (
-				<SubagentThreadFooter hasReport={!!report || selectedChildQuotes.length > 0} onQuote={quoteIntoParent} />
+				<SubagentThreadFooter
+					hasReport={!!report || !!transcriptWindow?.earlierHasSubagentReport || selectedChildQuotes.length > 0}
+					onQuote={() => void quoteIntoParent().catch((error) => console.error("Failed to quote the report:", error))}
+				/>
 			)}
 		</>
 	)

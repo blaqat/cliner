@@ -58,6 +58,8 @@ export interface DeletedOpenThread {
 	seq: number
 }
 
+import type { TranscriptWindowState } from "./transcript-window"
+
 export interface ExtensionState {
 	modelSettings?: import("./model-settings-state").ModelSettingsState
 	modelSettingsMigrationStatus?: import("./model-settings-migration-status").ModelSettingsMigrationStatus
@@ -138,6 +140,9 @@ export interface ExtensionState {
 	preferredLanguage?: string
 	mode: Mode
 	clineMessages: ClineMessage[]
+	transcriptWindow?: TranscriptWindowState
+	/** Row order for a state subscription update that sends only changed rows. */
+	transcriptOrder?: number[]
 	/** Actionable child decisions belonging to the focused thread's runtime. */
 	pendingSubagentDecisions?: {
 		taskId: string

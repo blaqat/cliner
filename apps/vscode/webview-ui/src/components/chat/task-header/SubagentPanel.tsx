@@ -36,11 +36,26 @@ const DOT_CLASS: Record<Exclude<ThreadStatus, "subagents">, string> = {
 
 /** The focused thread's subagent lineage, recomputed from extension state. */
 export function useSubagentLineage(): SubagentLineage | undefined {
-	const { currentTaskItem, taskHistory, sessionStatuses, clineMessages, subagentView } = useExtensionState()
+	const { currentTaskItem, taskHistory, sessionStatuses, clineMessages, subagentView, transcriptWindow } = useExtensionState()
 	return useMemo(
 		() =>
-			buildSubagentLineage(currentTaskItem, taskHistory ?? [], sessionStatuses, clineMessages, subagentView?.parentTaskId),
-		[currentTaskItem, taskHistory, sessionStatuses, clineMessages, subagentView?.parentTaskId],
+			buildSubagentLineage(
+				currentTaskItem,
+				taskHistory ?? [],
+				sessionStatuses,
+				transcriptWindow?.earlierSubagents.length
+					? [...transcriptWindow.earlierSubagents, ...clineMessages]
+					: clineMessages,
+				subagentView?.parentTaskId,
+			),
+		[
+			currentTaskItem,
+			taskHistory,
+			sessionStatuses,
+			clineMessages,
+			subagentView?.parentTaskId,
+			transcriptWindow?.earlierSubagents,
+		],
 	)
 }
 

@@ -74,6 +74,7 @@ export function useScrollBehavior(
 	groupedMessages: (ClineMessage | ClineMessage[])[],
 	expandedRows: Record<number, boolean>,
 	setExpandedRows: React.Dispatch<React.SetStateAction<Record<number, boolean>>>,
+	earlierUser?: ClineMessage,
 ): ScrollBehavior & {
 	isAtBottom: boolean
 	setIsAtBottom: React.Dispatch<React.SetStateAction<boolean>>
@@ -115,7 +116,7 @@ export function useScrollBehavior(
 	// Shows the most recent user message that's above the current viewport
 	const checkScrolledPastUserMessage = useCallback(() => {
 		const scrollContainer = scrollContainerRef.current
-		if (!scrollContainer || userFeedbackMessages.length === 0) {
+		if (!scrollContainer) {
 			setScrolledPastUserMessage(null)
 			return
 		}
@@ -157,8 +158,9 @@ export function useScrollBehavior(
 			}
 		}
 
-		setScrolledPastUserMessage(mostRecentScrolledPast)
-	}, [userFeedbackMessages])
+		const atTop = findScrollableElement(scrollContainer).scrollTop <= 1
+		setScrolledPastUserMessage(mostRecentScrolledPast ?? (atTop ? null : (earlierUser ?? null)))
+	}, [userFeedbackMessages, earlierUser])
 
 	// Use scroll event listener - attach to the scrollable element inside the container
 	useEffect(() => {
@@ -235,16 +237,29 @@ export function useScrollBehavior(
 		(messageIndex: number) => {
 			setPendingScrollToMessage(messageIndex)
 
-			const targetMessage = messages[messageIndex]
+			let targetMessage = messages[messageIndex]
 			if (!targetMessage) {
 				setPendingScrollToMessage(null)
 				return
 			}
 
-			const visibleIndex = visibleMessages.findIndex((msg) => msg.ts === targetMessage.ts)
+			let visibleIndex = visibleMessages.findIndex((msg) => msg.ts === targetMessage.ts)
 			if (visibleIndex === -1) {
-				setPendingScrollToMessage(null)
-				return
+				// A followup option is represented by the question row. Other hidden
+				// messages, such as bookkeeping, land on the next visible row.
+				const previous = messages[messageIndex - 1]
+				if (targetMessage.say === "user_feedback" && previous?.type === "ask") {
+					visibleIndex = visibleMessages.findIndex((msg) => msg.ts === previous.ts)
+				}
+				if (visibleIndex === -1) {
+					const next = new Set(messages.slice(messageIndex + 1).map((msg) => msg.ts))
+					visibleIndex = visibleMessages.findIndex((msg) => next.has(msg.ts))
+				}
+				if (visibleIndex === -1) {
+					setPendingScrollToMessage(null)
+					return
+				}
+				targetMessage = visibleMessages[visibleIndex]
 			}
 
 			let groupIndex = -1
@@ -270,14 +285,15 @@ export function useScrollBehavior(
 				disableAutoScrollRef.current = true
 
 				// Check if this is the first user feedback message (no sticky header would show when scrolling to it)
-				const isFirstUserMessage = groupIndex === 0 || !visibleMessages.slice(0, visibleIndex).some(isUserBubbleMessage)
+				const isFirstUserMessage =
+					groupIndex === 0 || (!earlierUser && !visibleMessages.slice(0, visibleIndex).some(isUserBubbleMessage))
 
 				const stickyHeaderOffset = isFirstUserMessage ? 0 : STICKY_HEADER_HEIGHT
 
 				jumpToIndex(groupIndex, -stickyHeaderOffset)
 			}
 		},
-		[messages, visibleMessages, groupedMessages, jumpToIndex],
+		[messages, visibleMessages, groupedMessages, jumpToIndex, earlierUser],
 	)
 
 	// Jump to a row of the rendered list (minimap). Leaves room for the sticky user header

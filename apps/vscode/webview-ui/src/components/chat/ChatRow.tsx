@@ -203,6 +203,7 @@ export const ChatRowContent = memo(
 			mcpServers,
 			vscodeTerminalExecutionMode,
 			clineMessages,
+			transcriptWindow,
 			showFeatureTips,
 			enableCheckpointsSetting: checkpointsSetting,
 			turnState,
@@ -917,6 +918,7 @@ export const ChatRowContent = memo(
 								apiRequestFailedMessage={apiRequestFailedMessage}
 								clineMessages={clineMessages}
 								cost={cost}
+								earlierHasCompletion={transcriptWindow?.earlierHasCompletion}
 								handleToggle={handleToggle}
 								isExpanded={isExpanded}
 								message={message}
@@ -1030,7 +1032,10 @@ export const ChatRowContent = memo(
 					case "automation_output":
 						return (
 							<AutomationOutputCard
-								endings={clineMessages.filter((row) => row.say === "automation_output").length}
+								endings={
+									clineMessages.filter((row) => row.say === "automation_output").length +
+									(transcriptWindow?.earlierAutomationOutputs ?? 0)
+								}
 								latest={!clineMessages.some((row) => row.say === "automation_output" && row.ts > message.ts)}
 								message={message}
 							/>
@@ -1044,7 +1049,9 @@ export const ChatRowContent = memo(
 						return (
 							<UserMessage
 								canRestoreWorkspace={
-									!currentCloudTask && canRestoreWorkspaceFromMessage(clineMessages, message.ts)
+									!currentCloudTask &&
+									message.ts !== transcriptWindow?.boundaryAnswerTs &&
+									canRestoreWorkspaceFromMessage(clineMessages, message.ts)
 								}
 								files={message.files}
 								// Edit-and-regenerate rebuilds the conversation as a local session, which

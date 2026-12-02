@@ -176,7 +176,7 @@ export const WrapUpButton = ({
  * Closing (×) is the strip chip or the panel row; here the line leads back to Main.
  */
 export const SideThreadBanner = () => {
-	const { currentTaskItem, taskHistory, sessionStatuses, clineMessages, turnState } = useExtensionState()
+	const { currentTaskItem, taskHistory, sessionStatuses, clineMessages, turnState, transcriptWindow } = useExtensionState()
 	const history = taskHistory ?? []
 	if (!isSideThreadItem(currentTaskItem)) return null
 	const main = mainThreadOf(currentTaskItem, history)
@@ -201,20 +201,34 @@ export const SideThreadBanner = () => {
 			{mainStatus === "running" && <span className="shrink-0">· running</span>}
 			{mainStatus === "waiting" && <span className="shrink-0 text-warning">· needs you</span>}
 			<span className="flex-1" />
-			{main && <WrapUpButton messages={clineMessages ?? []} phase={turnState?.phase} sideId={currentTaskItem.id} />}
+			{main && (
+				<WrapUpButton
+					messages={
+						transcriptWindow?.earlierWrapUpRows
+							? [clineMessages[0], ...transcriptWindow.earlierWrapUpRows, ...clineMessages.slice(1)]
+							: (clineMessages ?? [])
+					}
+					phase={turnState?.phase}
+					sideId={currentTaskItem.id}
+				/>
+			)}
 		</div>
 	)
 }
 
 /** Own view: the wrap-up draft above the composer; sending returns to Main. */
 export const OwnViewWrapUpCard = () => {
-	const { currentTaskItem, taskHistory, clineMessages, turnState } = useExtensionState()
+	const { currentTaskItem, taskHistory, clineMessages, turnState, transcriptWindow } = useExtensionState()
 	if (!isSideThreadItem(currentTaskItem)) return null
 	const main = mainThreadOf(currentTaskItem, taskHistory ?? [])
 	return (
 		<div className="mx-4 mb-1.5">
 			<WrapUpCard
-				messages={clineMessages ?? []}
+				messages={
+					transcriptWindow?.earlierWrapUpRows
+						? [clineMessages[0], ...transcriptWindow.earlierWrapUpRows, ...clineMessages.slice(1)]
+						: (clineMessages ?? [])
+				}
 				onDone={() => main && void openTask(main.id)}
 				phase={turnState?.phase}
 				sideId={currentTaskItem.id}

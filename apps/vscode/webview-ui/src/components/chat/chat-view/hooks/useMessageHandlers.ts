@@ -37,7 +37,11 @@ function isCompactionCommand(text: string): boolean {
  * Custom hook for managing message handlers
  * Handles sending messages, button clicks, and task management
  */
-export function useMessageHandlers(messages: ClineMessage[], chatState: ChatState): MessageHandlers {
+export function useMessageHandlers(
+	messages: ClineMessage[],
+	chatState: ChatState,
+	transcriptLength = messages.length,
+): MessageHandlers {
 	const { backgroundCommandRunning, turnState, currentTaskItem, checkpointRestoreInput, mode, navigateHome } =
 		useExtensionState()
 	const restoredSessionId =
@@ -377,7 +381,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 						setPendingResponse({
 							id,
 							turnStateSeq: turnState?.seq,
-							messageCount: messages.length,
+							messageCount: transcriptLength,
 						})
 					}
 					const optimisticMessage = pendingMessage
@@ -661,6 +665,7 @@ export function useMessageHandlers(messages: ClineMessage[], chatState: ChatStat
 			setPendingUserMessage,
 			setPendingResponse,
 			chatState,
+			transcriptLength,
 		],
 	)
 
