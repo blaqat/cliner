@@ -1,13 +1,13 @@
 import { existsSync, statSync } from "node:fs"
 import path from "node:path"
+import { isDeepStrictEqual } from "node:util"
 import { type ClineCoreListHistoryOptions, type SessionHistoryRecord, SqliteSessionStore } from "@cline/core"
 import type { MessageWithMetadata as SdkMessage } from "@cline/llms"
-import { formatDisplayUserInput, parseUserInputMode } from "@cline/shared"
+import { formatDisplayUserInput } from "@cline/shared"
 import { resolveDbDataDir, resolveSessionDataDir } from "@cline/shared/storage"
 import { readTaskApiSelection, type TaskApiSelection } from "@shared/api-profiles"
 import type { ClineAskQuestion, ClineMessage, ClineSaySubagentStatus, ExtensionState } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
-import { type MessageReferenceInfo, parseMessageReferences } from "@shared/message-references"
 import { resolveDataDirFromEnv } from "@shared/storage/storage-context"
 import type { TaskTag } from "@shared/task-groups"
 import { splitThinkTags } from "@shared/think-tags"
@@ -17,16 +17,22 @@ import getFolderSize from "get-folder-size"
 import type { McpHub } from "@/services/mcp/McpHub"
 import type { TelemetryService } from "@/services/telemetry/TelemetryService"
 import { Logger } from "@/shared/services/Logger"
-import { collapseBuiltinSlashCommands } from "./builtin-slash-commands"
 import { withFileLock } from "./file-lock"
-import { deleteLegacyTask, readApiConversationHistory, readTaskHistory, readUiMessages, taskDirPath } from "./legacy-state-reader"
+import {
+	deleteLegacyTask,
+	readApiConversationHistory,
+	readTaskHistory,
+	readUiMessages,
+	taskDirPath,
+	uiMessagesPath,
+} from "./legacy-state-reader"
 import {
 	appendLegacyResumeWarning,
 	legacyApiHistoryToSdkMessages,
 	mergeLegacyUiMessagesWithResumedSdkMessages,
 } from "./legacy-task-handling"
 import type { MessageIdMinter } from "./message-id-minter"
-import { sdkMessagesToClineMessages } from "./message-translator"
+import { sdkMessagesToDisplayClineMessages } from "./sdk-display-transcript"
 import { lastTurnCompleted } from "./sdk-restored-status"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { readCurrentMessages } from "./session-host"
@@ -34,7 +40,12 @@ import { mergeSideThreadNotes, sideThreadNotes } from "./side-thread-notes"
 import { isAsideThread } from "./task-groups/effective-task-group"
 import { mergeNotebookChangesMessages } from "./task-groups/notebook-changes"
 import { clineMessagesToTranscript, sdkMessagesToTranscript, type TranscriptEntry } from "./task-groups/thread-transcript"
+import { THREAD_TRANSCRIPT_BUDGET, ThreadTranscriptCache, transcriptFileStamp } from "./thread-transcript-cache"
+import { type ProjectTranscript, ThreadTranscriptPrewarmer } from "./thread-transcript-prewarmer"
+import type { TranscriptSource } from "./thread-transcript-worker"
 import type { VscodeSessionHost } from "./vscode-session-host"
+
+export { sanitizeSdkUserMessagesForDisplay, sdkMessagesToDisplayClineMessages } from "./sdk-display-transcript"
 
 export function makeLastLine(
 	author: NonNullable<HistoryItem["lastLine"]>["author"],
@@ -65,6 +76,7 @@ export interface TaskUsage {
 export interface SdkTaskHistoryOptions {
 	/** Database directory to observe when the host uses custom storage. */
 	databaseDir?: string
+	canPrewarmTranscripts?: () => boolean
 	/**
 	 * Where metadata writes take their cross-window locks (default: `locks` next to the database). Every
 	 * window must use the same place.
@@ -274,67 +286,6 @@ function historyItemToSessionHistoryRecord(item: HistoryItem): SessionHistoryRec
 	}
 }
 
-/** SdkMessage plus the plan/act mode recovered from its <user_input mode="..."> wrapper. */
-type SdkDisplayMessage = SdkMessage & { uiMode?: "plan" | "act" | "yolo"; messageReferences?: MessageReferenceInfo[] }
-
-function parseUserMessageMode(content: SdkMessage["content"]): "plan" | "act" | "yolo" | undefined {
-	if (typeof content === "string") {
-		return parseUserInputMode(content)
-	}
-	for (const block of content) {
-		if (block.type === "text" && typeof block.text === "string") {
-			const mode = parseUserInputMode(block.text)
-			if (mode) {
-				return mode
-			}
-		}
-	}
-	return undefined
-}
-
-/** Renders a persisted SDK transcript as chat rows, the same way History does for local tasks. */
-export function sdkMessagesToDisplayClineMessages(
-	messages: SdkMessage[],
-	minter: MessageIdMinter | undefined,
-	options: { finalTurnCompleted: boolean; cwd?: string },
-): ClineMessage[] {
-	return sdkMessagesToClineMessages(sanitizeSdkUserMessagesForDisplay(messages), minter, options)
-}
-
-export function sanitizeSdkUserMessagesForDisplay(messages: SdkMessage[]): SdkDisplayMessage[] {
-	return messages.map((message): SdkDisplayMessage => {
-		if (message.role !== "user") {
-			return message
-		}
-		// Recover the mode BEFORE display sanitization strips the <user_input mode="..."> wrapper;
-		// history rendering uses it to style each turn's inferred completion row.
-		const uiMode = parseUserMessageMode(message.content)
-		// Message tags are persisted as <message_reference> blocks in the user text. Pull them out
-		// before display formatting so the bubble can render them as chips instead of raw markup.
-		const messageReferences: MessageReferenceInfo[] = []
-		const display = (text: string) => {
-			const parsed = parseMessageReferences(text)
-			messageReferences.push(...parsed.references)
-			return collapseBuiltinSlashCommands(formatDisplayUserInput(parsed.text))
-		}
-		const withReferences = () => (messageReferences.length > 0 ? { messageReferences } : {})
-		if (typeof message.content === "string") {
-			return { ...message, content: display(message.content), uiMode, ...withReferences() }
-		}
-		if (Array.isArray(message.content)) {
-			return {
-				...message,
-				content: message.content.map((block) =>
-					block.type === "text" && typeof block.text === "string" ? { ...block, text: display(block.text) } : block,
-				),
-				uiMode,
-				...withReferences(),
-			}
-		}
-		return message
-	})
-}
-
 /**
  * Time of the chat's last real interaction. `updatedAt` is bumped by every
  * write (settle, favorite, metadata edits), so prefer the persisted
@@ -368,6 +319,15 @@ export function automationThreadMetadata(
 			? { automationStep: { runId: step.runId, stepId: step.stepId, specId: step.specId } }
 			: {}),
 	}
+}
+
+function isStashed(record: SessionHistoryRecord): boolean {
+	return metadataBoolean(record.metadata, "isStashed") === true || !!metadataNumber(record.metadata, "stashedAt")
+}
+
+function persistedTaskMode(record: SessionHistoryRecord | undefined): "plan" | "act" | undefined {
+	const mode = record?.metadata?.taskMode
+	return mode === "plan" || mode === "act" ? mode : undefined
 }
 
 function automationMessages(metadata: Record<string, unknown> | undefined): ClineMessage[] {
@@ -450,6 +410,8 @@ const METADATA_WRITE_ATTEMPTS = 3
 const METADATA_RETRY_MS = 40
 
 export class SdkTaskHistory {
+	private readonly transcriptCache = new ThreadTranscriptCache()
+	private readonly transcriptPrewarmer?: ThreadTranscriptPrewarmer
 	private cachedHistoryHost?: VscodeSessionHost
 	private cachedHistoryHostPromise?: Promise<VscodeSessionHost>
 	private cachedHistoryHostRefCount = 0
@@ -477,7 +439,10 @@ export class SdkTaskHistory {
 	/** Trigger a state post when another extension host changes the shared store. */
 	watchHistory(onChange: () => void): FSWatcher {
 		this.historyWatcher ??= watch(this.historyPaths(), { ignoreInitial: true, persistent: false })
-			.on("all", onChange)
+			.on("all", () => {
+				this.requestTranscriptWarmup()
+				onChange()
+			})
 			.on("ready", onChange)
 			.on("error", (error) => Logger.warn("[SdkTaskHistory] Could not watch shared history:", error))
 		return this.historyWatcher
@@ -516,7 +481,19 @@ export class SdkTaskHistory {
 	private readonly cachedHistoryHostIdleMs = 30_000
 	private readonly metadataHistoryCacheTtlMs = 10_000
 
-	constructor(private readonly options: SdkTaskHistoryOptions) {}
+	constructor(private readonly options: SdkTaskHistoryOptions) {
+		if (options.canPrewarmTranscripts) {
+			this.transcriptPrewarmer = new ThreadTranscriptPrewarmer(options.canPrewarmTranscripts, (project, idle) =>
+				this.prewarmTranscripts(project, idle).catch((error) =>
+					Logger.debug(`[SdkTaskHistory] Transcript warmup failed: ${error}`),
+				),
+			)
+		}
+	}
+
+	requestTranscriptWarmup(): void {
+		this.transcriptPrewarmer?.request()
+	}
 
 	private getLegacyDataDirs(): (string | undefined)[] {
 		const dirs: (string | undefined)[] = [undefined]
@@ -634,6 +611,8 @@ export class SdkTaskHistory {
 	}
 
 	async dispose(): Promise<void> {
+		this.transcriptPrewarmer?.dispose()
+		this.transcriptCache.clear()
 		await this.flushMetadataWrites()
 		this.disposed = true
 		await this.historyWatcher?.close()
@@ -728,7 +707,7 @@ export class SdkTaskHistory {
 	 * Every record, subagents and pre-SDK tasks included. Deletion must bypass display pagination, its
 	 * projection cache and the SDK's listing limit (which counts subagents), so nothing old is missed.
 	 */
-	async listModelSelectionDependencies(): Promise<SessionHistoryRecord[]> {
+	async listAllLocalHistory(): Promise<SessionHistoryRecord[]> {
 		const records = await this.withHistoryHost((host) =>
 			"listAllHistory" in host && typeof host.listAllHistory === "function"
 				? host.listAllHistory()
@@ -823,61 +802,136 @@ export class SdkTaskHistory {
 		return this.withHistoryHost((host) => host.get(taskId) as Promise<SessionHistoryRecord | undefined>)
 	}
 
+	private transcriptSource(record: SessionHistoryRecord): TranscriptSource | undefined {
+		const file = record.messagesPath?.trim()
+		if (!file || !path.isAbsolute(file) || isStashed(record) || automationThreadMetadata(record.metadata).automation) {
+			return undefined
+		}
+		return { file, cwd: record.cwd || record.workspaceRoot || undefined, finalTurnCompleted: lastTurnCompleted(record) }
+	}
+
+	private async transcriptVersion(source: TranscriptSource) {
+		const stamp = await transcriptFileStamp(source.file)
+		if (!stamp) return undefined
+		return {
+			bytes: stamp.bytes,
+			key: JSON.stringify([stamp.version, !!source.legacy, source.cwd, source.finalTurnCompleted]),
+		}
+	}
+
+	async prewarmTranscripts(project: ProjectTranscript, waitForIdle: () => Promise<boolean>): Promise<void> {
+		const records = (await this.listAllLocalHistory()).filter(
+			(record) => !isStashed(record) && !this.isCloudTask(record.sessionId),
+		)
+		this.transcriptCache.retain(new Set(records.map((record) => record.sessionId)))
+		records.sort((a, b) => sessionRecordActivityTs(b) - sessionRecordActivityTs(a))
+		const legacy = new Map(this.readAllLegacyTaskHistory().map(({ item, dataDir }) => [item.id, dataDir]))
+		for (const record of records) {
+			if (!(await waitForIdle())) return
+			const id = record.sessionId
+			const source =
+				this.transcriptSource(record) ??
+				(legacy.has(id) && !record.messagesPath ? { file: uiMessagesPath(id, legacy.get(id)), legacy: true } : undefined)
+			if (!source) continue
+			const version = await this.transcriptVersion(source)
+			if (!version || version.bytes > THREAD_TRANSCRIPT_BUDGET || this.transcriptCache.has(id, version.key)) continue
+			const rows = await project(source)
+			if (!rows?.length || !(await waitForIdle())) continue
+			if (this.transcriptCache.has(id, version.key)) continue
+			// A stash, delete, or writer may have won while the worker was projecting.
+			const latest = await this.getSdkRecord(id)
+			const currentSource = latest
+				? this.transcriptSource(latest)
+				: source.legacy && this.findLegacyTask(id)
+					? source
+					: undefined
+			if (!currentSource || (await this.transcriptVersion(currentSource))?.key !== version.key) continue
+			const minter = this.options.getMinter?.()
+			if (minter && !source.legacy) {
+				// A worker may emit multiple updates for one id. Shift the range together.
+				const offset = minter.reserveIds(rows.reduce((max, row) => Math.max(max, row.ts), 0))
+				for (const row of rows) row.ts += offset
+			}
+			if (!this.transcriptCache.store(id, version.key, rows, true)) return
+		}
+	}
+
 	async getClineMessages(taskId: string): Promise<ClineMessage[]> {
 		if (this.isCloudTask(taskId)) {
 			// Cloud transcripts are read through the sandbox connection (see SdkCloudSessionCoordinator).
 			return []
 		}
-		const sdkRecord = await this.getSdkRecord(taskId)
-		if (automationThreadMetadata(sdkRecord?.metadata).automation) return automationMessages(sdkRecord?.metadata)
-		const legacyTask = this.findLegacyTask(taskId)
-		if (!sdkRecord && legacyTask) {
-			return readUiMessages(taskId, legacyTask.dataDir)
-		}
+		return this.readClineMessages(taskId, await this.getSdkRecord(taskId))
+	}
 
-		const sdkMessages = await this.withHistoryHost((host) => host.readMessages(taskId) as Promise<SdkMessage[]>)
-		const clineMessages = sdkMessagesToClineMessages(
-			sanitizeSdkUserMessagesForDisplay(sdkMessages),
-			this.options.getMinter?.(),
-			{
-				// Only retag the transcript's terminal text as an inferred completion when the
-				// session record says its last turn ended cleanly: status "completed" (written
-				// when the runtime host releases the session) or an "idle" record the extension
-				// marked done (a window reload skips the graceful release). Everything else stays
-				// a plain text row: "failed"/"cancelled" runs ended on a dangling response, and
-				// other non-terminal statuses at rest mean the process died without recording an
-				// outcome. A missing record is likewise an unknown outcome, so it gets no
-				// completion styling either.
-				finalTurnCompleted: !!sdkRecord && lastTurnCompleted(sdkRecord),
-				// Relativize the absolute tool paths for display, same as the live path.
-				cwd: sdkRecord?.cwd || sdkRecord?.workspaceRoot || undefined,
-			},
-		)
-		if (sdkRecord) {
-			const children = (await this.listHistory({ hydrate: false, includeSubagents: true })).filter(
-				(item) => item.isSubagent && sessionHistoryRecordToHistoryItem(item).parentTaskId === taskId,
-			)
-			for (const message of clineMessages) {
-				if (message.say !== "subagent" || !message.text) continue
-				try {
-					const status = JSON.parse(message.text) as ClineSaySubagentStatus
-					for (const entry of status.items ?? []) {
-						const child = entry.toolCallId
-							? children.find((record) => record.metadata?.spawnToolCallId === entry.toolCallId)
-							: undefined
-						if (child) entry.childSessionId = child.sessionId
-					}
-					message.text = JSON.stringify(status)
-				} catch {
-					/* Older status rows can still be opened through the thread strip. */
-				}
+	/** Keep the resume affordance, metadata, and completion row on the same record. */
+	async getTaskOpenData(taskId: string, item: HistoryItem, isSuperseded: () => boolean) {
+		for (let attempt = 0; attempt < 3 && !isSuperseded(); attempt++) {
+			const revision = this.revision
+			const record = await this.getSdkRecord(taskId)
+			const legacyTask = this.findLegacyTask(taskId)
+			const historyItem = record
+				? sessionHistoryRecordToHistoryItem(record)
+				: legacyTask && { ...legacyTask.item, isLegacy: true }
+			if (!historyItem) {
+				this.transcriptCache.evict(taskId)
+				return undefined
+			}
+			historyItem.size ??= item.size
+			const source = record ? this.transcriptSource(record) : legacyTask && this.legacyTranscriptSource(taskId, legacyTask)
+			const version = source && (await this.transcriptVersion(source))?.key
+			const rawMessages = await this.readClineMessages(taskId, record, legacyTask)
+			const unchangedFile = !source || version === (await this.transcriptVersion(source))?.key
+			if (!unchangedFile) continue
+			if (revision !== this.revision) {
+				// Unrelated turns also change the database. Retry only if this task changed.
+				if (!isDeepStrictEqual(record, await this.getSdkRecord(taskId))) continue
+				if (legacyTask && !isDeepStrictEqual(legacyTask, this.findLegacyTask(taskId))) continue
+			}
+			return {
+				historyItem,
+				isLegacyTask: historyItem.isLegacy === true,
+				sessionStatus: record && lastTurnCompleted(record) ? "completed" : record?.status,
+				rawMessages,
+				taskMode: persistedTaskMode(record),
 			}
 		}
-		const projectedMessages =
-			sdkRecord && legacyTask
-				? mergeLegacyUiMessagesWithResumedSdkMessages(readUiMessages(taskId, legacyTask.dataDir), clineMessages)
-				: clineMessages
-		let nextId = Math.max(0, ...projectedMessages.map((message) => message.ts))
+		if (!isSuperseded()) throw new Error("The thread changed while it was opening. Try again.")
+		return undefined
+	}
+
+	private legacyTranscriptSource(taskId: string, task: { item: HistoryItem; dataDir?: string }): TranscriptSource | undefined {
+		if (task.item.isStashed || task.item.stashedAt) return undefined
+		return { file: uiMessagesPath(taskId, task.dataDir), legacy: true }
+	}
+
+	private async readClineMessages(
+		taskId: string,
+		sdkRecord: SessionHistoryRecord | undefined,
+		legacyTask = this.findLegacyTask(taskId),
+	): Promise<ClineMessage[]> {
+		if (sdkRecord && isStashed(sdkRecord)) this.transcriptCache.evict(taskId)
+		if (automationThreadMetadata(sdkRecord?.metadata).automation) return automationMessages(sdkRecord?.metadata)
+		if (!sdkRecord && legacyTask) {
+			const source = this.legacyTranscriptSource(taskId, legacyTask)
+			const version = source && (await this.transcriptVersion(source))
+			const cached = version && this.transcriptCache.read(taskId, version.key)
+			if (cached) return cached
+			const rows = readUiMessages(taskId, legacyTask.dataDir)
+			if (source && version && rows.length && (await this.transcriptVersion(source))?.key === version.key) {
+				if (this.transcriptCache.store(taskId, version.key, rows)) return this.transcriptCache.copy(rows)
+			}
+			return rows
+		}
+
+		const clineMessages = await this.readTranslatedTranscript(taskId, sdkRecord)
+		if (sdkRecord && clineMessages.some((message) => message.say === "subagent")) {
+			await this.attachChildSessions(taskId, clineMessages)
+		}
+		const projectedMessages = legacyTask
+			? mergeLegacyUiMessagesWithResumedSdkMessages(readUiMessages(taskId, legacyTask.dataDir), clineMessages)
+			: clineMessages
+		let nextId = projectedMessages.reduce((id, row) => Math.max(id, row.ts), 0)
 		const notebookMessages = mergeNotebookChangesMessages(
 			projectedMessages,
 			sdkRecord?.metadata?.notebookChangesMessages,
@@ -889,6 +943,57 @@ export class SdkTaskHistory {
 			() => this.options.getMinter?.().nextId() ?? ++nextId,
 		)
 		return this.options.resolveNotebookChanges?.(taskId, messages) ?? messages
+	}
+
+	private async readTranslatedTranscript(taskId: string, record: SessionHistoryRecord | undefined): Promise<ClineMessage[]> {
+		const source = record && this.transcriptSource(record)
+		const version = source && (await this.transcriptVersion(source))
+		if (version) {
+			const cached = this.transcriptCache.read(taskId, version.key)
+			if (cached) return cached
+		} else {
+			this.transcriptCache.evict(taskId)
+		}
+		const sdkMessages = await this.withHistoryHost((host) => host.readMessages(taskId) as Promise<SdkMessage[]>)
+		const rows = sdkMessagesToDisplayClineMessages(sdkMessages, this.options.getMinter?.(), {
+			finalTurnCompleted: !!record && lastTurnCompleted(record),
+			cwd: record?.cwd || record?.workspaceRoot || undefined,
+		})
+		// SDK readers can return an empty array on I/O errors. Don't retain that result.
+		if (source && version && sdkMessages.length && (await this.transcriptVersion(source))?.key === version.key) {
+			if (!this.disposed && this.transcriptCache.store(taskId, version.key, rows)) return this.transcriptCache.copy(rows)
+		}
+		return rows
+	}
+
+	private async attachChildSessions(taskId: string, messages: ClineMessage[]): Promise<void> {
+		const children = new Map<string, string>()
+		for (const item of await this.listHistory({ hydrate: false, includeSubagents: true })) {
+			if (
+				!item.isSubagent ||
+				(metadataString(item.metadata, "immediateParentSessionId") ?? item.parentSessionId) !== taskId
+			)
+				continue
+			const call = metadataString(item.metadata, "spawnToolCallId")
+			if (call && !children.has(call)) children.set(call, item.sessionId)
+		}
+		for (const message of messages) {
+			if (message.say !== "subagent" || !message.text) continue
+			try {
+				const status = JSON.parse(message.text) as ClineSaySubagentStatus
+				let changed = false
+				for (const entry of status.items ?? []) {
+					const child = entry.toolCallId && children.get(entry.toolCallId)
+					if (child) {
+						entry.childSessionId = child
+						changed = true
+					}
+				}
+				if (changed) message.text = JSON.stringify(status)
+			} catch {
+				// Older status rows can still open from the thread strip.
+			}
+		}
 	}
 
 	/** Update an idle automation's transcript without writing to the SDK conversation. */
@@ -1042,9 +1147,7 @@ export class SdkTaskHistory {
 	}
 
 	async getTaskMode(taskId: string): Promise<"plan" | "act" | undefined> {
-		const record = await this.getSdkRecord(taskId)
-		const mode = record?.metadata?.taskMode
-		return mode === "plan" || mode === "act" ? mode : undefined
+		return persistedTaskMode(await this.getSdkRecord(taskId))
 	}
 
 	async setTaskMode(taskId: string, mode: "plan" | "act"): Promise<void> {
@@ -1282,6 +1385,7 @@ export class SdkTaskHistory {
 		if (legacyTask) {
 			deleteLegacyTask(sessionId, legacyTask.dataDir)
 		}
+		this.transcriptCache.evict(sessionId)
 		this.invalidateMetadataHistoryCache()
 	}
 
@@ -1297,6 +1401,7 @@ export class SdkTaskHistory {
 			}
 
 			const historyItem = sessionHistoryRecordToHistoryItem(sdkRecord as SessionHistoryRecord)
+			if (historyItem.isStashed || historyItem.stashedAt) this.transcriptCache.evict(taskId)
 			historyItem.size = await this.getCachedTaskSize(sdkRecord as SessionHistoryRecord)
 			return historyItem
 		})
@@ -1305,6 +1410,7 @@ export class SdkTaskHistory {
 		}
 
 		const legacyItem = this.findLegacyTask(taskId)?.item
+		if (!legacyItem || legacyItem.isStashed || legacyItem.stashedAt) this.transcriptCache.evict(taskId)
 		return legacyItem ? { ...legacyItem, isLegacy: true } : undefined
 	}
 
@@ -1351,7 +1457,7 @@ export class SdkTaskHistory {
 				automations.delete(id)
 			}
 		}
-		const history = (await this.listModelSelectionDependencies()).map(sessionHistoryRecordToHistoryItem)
+		const history = (await this.listAllLocalHistory()).map(sessionHistoryRecordToHistoryItem)
 		// A held automation keeps the steps under it, even ones requested on their own (Delete All).
 		for (const item of history) {
 			const root = item.parentTaskId ?? ""
@@ -1452,7 +1558,7 @@ export class SdkTaskHistory {
 			await this.options.sessions.waitForPendingStarts?.()
 			// Every record, past any display page and listing limit: "Delete all" means all.
 			const [all, listed] = await Promise.all([
-				this.listModelSelectionDependencies(),
+				this.listAllLocalHistory(),
 				// Also threads known only from their files, which the full listing doesn't read.
 				this.listHistory({ hydrate: false, limit: Number.MAX_SAFE_INTEGER }),
 			])
@@ -1530,7 +1636,10 @@ export class SdkTaskHistory {
 					}
 				}),
 			),
-		)
+		).finally(() => {
+			for (const id of taskIds) this.transcriptCache.evict(id)
+			this.requestTranscriptWarmup()
+		})
 	}
 
 	private async finishMetadataBatch(writes: Promise<boolean>[]): Promise<void> {

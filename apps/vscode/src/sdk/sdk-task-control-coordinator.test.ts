@@ -1,4 +1,5 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
+import type { HistoryItem } from "@shared/HistoryItem"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
 import { SdkMessageCoordinator } from "./sdk-message-coordinator"
@@ -756,6 +757,14 @@ function makeCoordinator(input: Partial<MakeCoordinatorInput> = {}) {
 			),
 		},
 		taskHistory: {
+			async getTaskOpenData(taskId: string, historyItem: HistoryItem) {
+				return {
+					historyItem,
+					isLegacyTask: await this.isLegacyTask(taskId),
+					sessionStatus: await this.getSessionStatus(taskId),
+					rawMessages: await this.getClineMessages(taskId),
+				}
+			},
 			getClineMessages: vi.fn().mockResolvedValue(input.clineMessages ?? []),
 			getSessionStatus: vi.fn().mockResolvedValue(input.sessionStatus),
 			saveThreadStatus: vi.fn().mockResolvedValue(undefined),

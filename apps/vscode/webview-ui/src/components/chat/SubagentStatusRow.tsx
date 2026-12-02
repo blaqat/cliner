@@ -56,23 +56,25 @@ const statusIcon = (status: DisplayStatus) => {
 	}
 }
 
-const formatCount = (value: number | undefined): string => {
-	if (!Number.isFinite(value)) {
-		return "0"
-	}
+const countFormatter = new Intl.NumberFormat("en-US")
+const costFormatter = new Intl.NumberFormat("en-US", {
+	style: "currency",
+	currency: "USD",
+	minimumFractionDigits: 2,
+	maximumFractionDigits: 2,
+})
+const smallCostFormatter = new Intl.NumberFormat("en-US", {
+	style: "currency",
+	currency: "USD",
+	minimumFractionDigits: 2,
+	maximumFractionDigits: 4,
+})
 
-	return Intl.NumberFormat("en-US").format(value || 0)
-}
+const formatCount = (value: number | undefined): string => (Number.isFinite(value) ? countFormatter.format(value || 0) : "0")
 
 const formatCost = (value: number | undefined): string => {
 	const normalized = Number.isFinite(value) ? Math.max(0, value || 0) : 0
-	const maximumFractionDigits = normalized >= 0.01 ? 2 : 4
-	return Intl.NumberFormat("en-US", {
-		style: "currency",
-		currency: "USD",
-		minimumFractionDigits: 2,
-		maximumFractionDigits,
-	}).format(normalized)
+	return (normalized >= 0.01 ? costFormatter : smallCostFormatter).format(normalized)
 }
 
 function parseSubagentRowData(message: ClineMessage): SubagentRowData | null {

@@ -1166,6 +1166,10 @@ export class Controller {
 		})
 		this.sessionRebuilds = new SdkSessionRebuildScheduler({ sessions: this.sessions })
 		this.taskHistory = new SdkTaskHistory({
+			canPrewarmTranscripts: () =>
+				!this.taskControl?.isOpeningTask &&
+				!this.foregroundCommands?.isRunning &&
+				![...this.sessions.getSessions().values()].some((session) => session.isRunning || session.queuedPromptCount > 0),
 			resolveNotebookChanges: async (id, messages) =>
 				restoreNotebookChanges(
 					messages,
@@ -1218,6 +1222,7 @@ export class Controller {
 				delete: (id) => this.cloud.deleteSession(id),
 			},
 		})
+		this.taskHistory.requestTranscriptWarmup()
 		this.taskHistory.watchHistory(() => {
 			void this.leaveThreadDeletedElsewhere().catch((error) =>
 				Logger.warn("[SdkController] Could not check the open thread:", error),
@@ -1419,6 +1424,9 @@ export class Controller {
 				}
 				return true
 			},
+			refreshLiveTask: async (id) => {
+				await this.refreshOpenNotebookRows(id)
+			},
 			getLiveTaskItem: (id) => this.subagentThreads?.get(id) ?? this.liveTaskHistoryItem(id),
 			applyTaskApiSelection: (historyItem, mode) => this.restoreTaskApiSelection(historyItem, mode),
 			raiseCancelFence: () => {
@@ -1427,7 +1435,7 @@ export class Controller {
 				this.messageTranslatorState.getMinter().bumpEpoch()
 			},
 			setTurnPhase: (phase, anchorTs) => this.turnStateTracker.set(phase, anchorTs),
-			postStateToWebview: () => this.postStateToWebview(),
+			postStateToWebview: (immediate) => this.postStateToWebview(immediate),
 			rebuilds: this.sessionRebuilds,
 			clearTaskSettings: () => this.stateManager.clearTaskSettings(),
 		})
@@ -4587,29 +4595,30 @@ export class Controller {
 
 	async showTaskWithId(taskId: string): Promise<TaskResponse> {
 		this.sessions.assertTaskAvailable(taskId)
-		const historyItem = this.cloud?.isCloudSessionId(taskId)
-			? await this.cloud.openCloudTask(taskId)
-			: await this.taskControl.showTaskWithId(taskId)
+		const cloud = this.cloud?.isCloudSessionId(taskId)
+		const historyItem = cloud ? await this.cloud.openCloudTask(taskId) : await this.taskControl.showTaskWithId(taskId)
 		if (!historyItem) {
 			throw new Error(`Task not found in history: ${taskId}`)
 		}
 		// A thread opened from history is saved: note it, so a delete in another window can be told apart.
 		void this.leaveThreadDeletedElsewhere().catch(() => {})
 		if (historyItem.automation) await this.automations.runner.markSeen(historyItem.automation.runId)
-		const context = this.taskSessions.get(taskId)
-		if (context && this.task?.taskId === taskId) {
-			const pending = await Promise.all(
-				(await this.notebookStore.listPending(taskId)).map((review) => this.notebookStore.reviewDiffs(review, taskId)),
-			)
-			if (this.task?.taskId === taskId) {
-				const current = context.task.messageStateHandler.getClineMessages()
-				context.messages.replaceMessages(
-					restoreNotebookChanges(current, taskId, pending, () => context.translator.nextTs()),
-				)
-				await this.postStateToWebview()
-			}
-		}
+		if (cloud && (await this.refreshOpenNotebookRows(taskId))) await this.postStateToWebview()
 		return historyItemToTaskResponse(historyItem)
+	}
+
+	private async refreshOpenNotebookRows(taskId: string): Promise<boolean> {
+		const context = this.taskSessions.get(taskId)
+		if (!context || this.task?.taskId !== taskId) return false
+		const task = context.task
+		const pending = await Promise.all(
+			(await this.notebookStore.listPending(taskId)).map((review) => this.notebookStore.reviewDiffs(review, taskId)),
+		)
+		if (this.task !== task) return false
+		const current = task.messageStateHandler.getClineMessages()
+		if (!pending.length && !current.some((row) => row.say === "notebook_changes")) return false
+		context.messages.replaceMessages(restoreNotebookChanges(current, taskId, pending, () => context.translator.nextTs()))
+		return true
 	}
 
 	// ---- Mode switching ----
@@ -4727,7 +4736,7 @@ export class Controller {
 
 	async getModelSelectionDependencies() {
 		const { backgroundSelectionDependencies } = await import("./model-settings/background")
-		const records = await this.taskHistory.listModelSelectionDependencies()
+		const records = await this.taskHistory.listAllLocalHistory()
 		const history = records.map(sessionHistoryRecordToHistoryItem)
 		const add = (id: string, selection: TaskApiSelection | undefined) => {
 			if (selection) history.push({ id, modelSelectionV1: selection.modelSelectionV1 } as (typeof history)[number])
@@ -6000,8 +6009,7 @@ export class Controller {
 		const worktrees = this.threadWorktrees
 		return {
 			// Every record, past any display page: an old thread in the task goes with it too.
-			listThreads: async () =>
-				(await this.taskHistory.listModelSelectionDependencies()).map(sessionHistoryRecordToHistoryItem),
+			listThreads: async () => (await this.taskHistory.listAllLocalHistory()).map(sessionHistoryRecordToHistoryItem),
 			isLoaded: (threadId) => !!this.sessions.getSession(threadId),
 			isRunning: (threadId) => !!this.sessions.getSession(threadId)?.isRunning,
 			usesTaskWorktree: (threadId) => this.usesTaskWorktree(threadId),

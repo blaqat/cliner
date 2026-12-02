@@ -30,6 +30,10 @@ export function isLowStakesTool(message: ClineMessage): boolean {
 	if (message.say !== "tool" && message.ask !== "tool") {
 		return false
 	}
+	// SDK history serializes the tool name first. Avoid parsing every large diff
+	// merely to decide whether to group it. Older rows keep the generic decoder.
+	const sdkTool = message.sdkToolCallId && /^\{"tool":"([A-Za-z0-9_]+)"[,}]/.exec(message.text ?? "")?.[1]
+	if (sdkTool) return LOW_STAKES_TOOLS.has(sdkTool)
 	try {
 		const tool = JSON.parse(message.text || "{}") as ClineSayTool
 		return LOW_STAKES_TOOLS.has(tool.tool)

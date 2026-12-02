@@ -65,6 +65,11 @@ const builds: Parameters<typeof Bun.build>[0][] = [
 		...buildConfig,
 	},
 	{
+		entrypoints: ["./src/session/transcript-display.ts"],
+		outdir: "./dist/session",
+		...buildConfig,
+	},
+	{
 		entrypoints: ["./src/hub/index.ts"],
 		outdir: "./dist/hub",
 		...buildConfig,

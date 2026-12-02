@@ -80,6 +80,7 @@ vi.mock("./legacy-state-reader", () => ({
 			legacyStateReaderMock.apiConversationHistoryByDataDir.get(dataDir) ?? legacyStateReaderMock.apiConversationHistory,
 	),
 	taskDirPath: vi.fn((taskId: string, dataDir?: string) => `${dataDir ?? "default"}/tasks/${taskId}`),
+	uiMessagesPath: vi.fn((taskId: string, dataDir?: string) => `${dataDir ?? "default"}/tasks/${taskId}/ui_messages.json`),
 }))
 
 vi.mock("get-folder-size", () => ({
@@ -391,7 +392,7 @@ describe("SdkTaskHistory", () => {
 		)
 		const { history, listHistory } = makeHistory(records)
 		listHistory.mockImplementation(async (options?: { limit?: number }) => records.slice(0, options?.limit ?? 200))
-		const result = await history.listModelSelectionDependencies()
+		const result = await history.listAllLocalHistory()
 		expect(result).toHaveLength(10025)
 		expect(result[10024].metadata?.modelSelectionV1).toMatchObject({ act: { modelId: "model-10024" } })
 		expect(listHistory).toHaveBeenCalledWith({ hydrate: false, includeSubagents: true, limit: Number.MAX_SAFE_INTEGER })

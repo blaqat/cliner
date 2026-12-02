@@ -1,3 +1,5 @@
+import { readFile } from "node:fs/promises"
+import path from "node:path"
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { act, cleanup, fireEvent, render, screen, within } from "@testing-library/react"
@@ -5,7 +7,7 @@ import { forwardRef, type ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import ChatView from "./ChatView"
 
-const mocks = vi.hoisted(() => ({ state: {} as Record<string, unknown> }))
+const mocks = vi.hoisted(() => ({ state: {} as Record<string, unknown>, viewportRows: undefined as number | undefined }))
 
 vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: () => mocks.state }))
 // The thread panel has its own tests; here it only passes the chat through.
@@ -32,11 +34,14 @@ vi.mock("react-virtuoso", () => ({
 	Virtuoso: forwardRef(
 		({ data, itemContent }: { data: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }, _ref) => (
 			<div data-testid="chat-list">
-				{data.map((item, index) => (
-					<div data-index={index} key={index}>
-						{itemContent(index, item)}
-					</div>
-				))}
+				{data.slice(mocks.viewportRows ? -mocks.viewportRows : 0).map((item, index, viewport) => {
+					const rowIndex = index + data.length - viewport.length
+					return (
+						<div data-index={rowIndex} key={rowIndex}>
+							{itemContent(rowIndex, item)}
+						</div>
+					)
+				})}
 			</div>
 		),
 	),
@@ -117,6 +122,70 @@ describe("ChatView first message", () => {
 			vi.runOnlyPendingTimers()
 		})
 		vi.useRealTimers()
+	})
+
+	const benchDir = process.env.CLINE_OPEN_BENCH_DIR
+	it.skipIf(!benchDir)("measures state receipt through the first visible chat rows", async () => {
+		vi.useRealTimers()
+		vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval"] })
+		mocks.viewportRows = 8
+		try {
+			for (const turns of [25, 125, 500]) {
+				const json = await readFile(path.join(benchDir!, `${turns}.json`), "utf8")
+				for (let attempt = 0; attempt < 6; attempt++) {
+					const start = Number(process.hrtime.bigint()) / 1e6
+					const state = JSON.parse(json)
+					const received = Number(process.hrtime.bigint()) / 1e6
+					mocks.state = { ...mocks.state, ...state }
+					const view = render(
+						<ChatView
+							hideAnnouncement={vi.fn()}
+							isHidden={false}
+							showAnnouncement={false}
+							showHistoryView={vi.fn()}
+						/>,
+					)
+					expect(view.getByTestId("chat-list").children.length).toBeGreaterThan(0)
+					const rendered = Number(process.hrtime.bigint()) / 1e6
+					console.log(
+						JSON.stringify({
+							turns,
+							attempt,
+							parse: Number((received - start).toFixed(2)),
+							firstRows: Number((rendered - received).toFixed(2)),
+							total: Number((rendered - start).toFixed(2)),
+						}),
+					)
+					await act(async () => {})
+					view.unmount()
+					act(() => vi.runOnlyPendingTimers())
+				}
+			}
+		} finally {
+			mocks.viewportRows = undefined
+		}
+	})
+
+	it("paints a long transcript before mounting the minimap", () => {
+		mocks.viewportRows = 8
+		mocks.state = {
+			...mocks.state,
+			clineMessages: [
+				...messages,
+				...Array.from({ length: 1_000 }, (_, index) => say(index + 5, "text", { text: "An earlier reply." })),
+			],
+		}
+		try {
+			const view = render(
+				<ChatView hideAnnouncement={vi.fn()} isHidden={false} showAnnouncement={false} showHistoryView={vi.fn()} />,
+			)
+			expect(view.getByTestId("chat-list").children).toHaveLength(8)
+			expect(view.queryByTestId("chat-minimap")).toBeNull()
+			act(() => vi.advanceTimersByTime(40))
+			expect(view.getByTestId("chat-minimap")).toBeInTheDocument()
+		} finally {
+			mocks.viewportRows = undefined
+		}
 	})
 
 	it.each([

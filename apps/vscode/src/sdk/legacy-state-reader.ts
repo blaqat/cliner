@@ -67,7 +67,7 @@ function apiConversationHistoryPath(taskId: string, dataDir?: string): string {
 }
 
 /** Path to ui_messages.json for a task */
-function uiMessagesPath(taskId: string, dataDir?: string): string {
+export function uiMessagesPath(taskId: string, dataDir?: string): string {
 	return path.join(taskDirPath(taskId, dataDir), "ui_messages.json")
 }
 
@@ -207,7 +207,10 @@ const REMOVED_LEGACY_SAY_TYPES = new Set(["error_retry", "api_req_retried", "tas
  * Returns an empty array if the file is missing or corrupt.
  */
 export function readUiMessages(taskId: string, dataDir?: string): ClineMessage[] {
-	const messages = readJsonFile<ClineMessage[]>(uiMessagesPath(taskId, dataDir), [])
+	return filterLegacyUiMessages(readJsonFile<ClineMessage[]>(uiMessagesPath(taskId, dataDir), []))
+}
+
+export function filterLegacyUiMessages(messages: ClineMessage[]): ClineMessage[] {
 	return messages.filter((message) => !REMOVED_LEGACY_SAY_TYPES.has((message as { say?: string }).say ?? ""))
 }
 

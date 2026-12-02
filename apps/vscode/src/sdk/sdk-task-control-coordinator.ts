@@ -24,7 +24,7 @@ export interface SdkTaskControlCoordinatorOptions {
 		provenance?: ComposerProvenance,
 	) => Promise<void>
 	resetMessageTranslator: () => void
-	postStateToWebview: () => Promise<void>
+	postStateToWebview: (immediate?: boolean) => Promise<void>
 	rebuilds: Pick<SdkSessionRebuildScheduler, "runTaskTransition">
 	/**
 	 * Drops the StateManager's task-scoped settings overlay (persisting pending
@@ -52,6 +52,7 @@ export interface SdkTaskControlCoordinatorOptions {
 	 */
 	raiseCancelFence?: () => void
 	focusLiveTask?: (taskId: string, historyItem?: HistoryItem) => boolean
+	refreshLiveTask?: (taskId: string) => Promise<void>
 	/**
 	 * Returns a displayable HistoryItem for a session that is still live but has
 	 * no persisted history record yet. A just-started task only reaches the
@@ -77,6 +78,11 @@ export class SdkTaskControlCoordinator {
 	 * the next fence check so the user's latest selection always wins.
 	 */
 	private taskViewGeneration = 0
+	private openingTasks = 0
+
+	get isOpeningTask(): boolean {
+		return this.openingTasks > 0
+	}
 
 	constructor(private readonly options: SdkTaskControlCoordinatorOptions) {}
 
@@ -213,6 +219,15 @@ export class SdkTaskControlCoordinator {
 	 * skips mutating the task view.
 	 */
 	async showTaskWithId(taskId: string): Promise<HistoryItem | undefined> {
+		this.openingTasks++
+		try {
+			return await this.openTask(taskId)
+		} finally {
+			this.openingTasks--
+		}
+	}
+
+	private async openTask(taskId: string): Promise<HistoryItem | undefined> {
 		this.options.sessions.assertTaskAvailable?.(taskId)
 		const generation = ++this.taskViewGeneration
 		const isSuperseded = (): boolean => {
@@ -248,27 +263,30 @@ export class SdkTaskControlCoordinator {
 			return historyItem
 		}
 
+		const initialItem = historyItem
 		await this.options.rebuilds.runTaskTransition(async () => {
 			try {
 				if (isSuperseded()) return historyItem
 				await this.options.clearTaskSettings()
 				if (isSuperseded()) return historyItem
-				if (this.options.focusLiveTask?.(taskId, historyItem)) {
-					await this.options.postStateToWebview()
+				if (this.options.focusLiveTask?.(taskId, initialItem)) {
+					await this.options.refreshLiveTask?.(taskId)
+					if (isSuperseded()) return historyItem
+					await this.options.postStateToWebview(!(initialItem.isStashed || initialItem.stashedAt))
 					return historyItem
 				}
-				this.options.sessions.focusSession(taskId)
-
 				// Load messages before installing the new task proxy so any concurrent
 				// postStateToWebview() caller never sees the new id with empty messages.
-				const isLegacyTask = await this.options.taskHistory.isLegacyTask(taskId)
-				const sessionStatus = isLegacyTask ? undefined : await this.options.taskHistory.getSessionStatus(taskId)
-				const rawMessages = await this.options.taskHistory.getClineMessages(taskId)
-				const taskMode = await this.options.taskHistory.getTaskMode?.(taskId)
-				if (isSuperseded()) {
-					return historyItem
+				const data = await this.options.taskHistory.getTaskOpenData(taskId, initialItem, isSuperseded)
+				if (isSuperseded()) return historyItem
+				if (!data) {
+					historyItem = undefined
+					return undefined
 				}
+				historyItem = data.historyItem
+				const { isLegacyTask, sessionStatus, rawMessages, taskMode } = data
 				this.options.sessions.assertTaskAvailable?.(taskId)
+				this.options.sessions.focusSession(taskId)
 				const messages = this.options.messages.finalizeMessagesForSave(rawMessages)
 				const cleanedMessages = isLegacyTask
 					? this.appendLegacyTaskWarningAndResumeMessage(messages)
@@ -285,7 +303,10 @@ export class SdkTaskControlCoordinator {
 					() => this.cancelTask(),
 				)
 				if (cleanedMessages.length > 0) {
-					task.messageStateHandler.addMessages(cleanedMessages)
+					// Keep the last row per id, as addMessages does, without scanning
+					// the growing list once per row.
+					const rows = new Map(cleanedMessages.map((row) => [row.ts, row]))
+					task.messageStateHandler.replaceMessages([...rows.values()])
 				}
 				if (!historyItem.automation) {
 					if (taskMode) this.options.setTaskMode?.(taskMode)
@@ -315,10 +336,13 @@ export class SdkTaskControlCoordinator {
 				// The final state update below includes the loaded clineMessages. Avoid pushing
 				// each historical message through the partial-message stream one-by-one; for
 				// long tasks that serial loop can dominate history-open latency.
-				await this.options.postStateToWebview()
+				await this.options.postStateToWebview(!(historyItem.isStashed || historyItem.stashedAt))
 				Logger.log(`[SdkController] Showing task: ${taskId}`)
 			} catch (error) {
-				Logger.error("[SdkController] Failed to show task:", error)
+				if (!isSuperseded()) {
+					Logger.error("[SdkController] Failed to show task:", error)
+					throw error
+				}
 			}
 			return undefined
 		})

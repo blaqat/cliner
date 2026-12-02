@@ -789,7 +789,7 @@ it("collects persisted, pending, home and next-message deletion dependencies wit
 	next.set("old-thread", "plan", { modelId: "next", levelId: "default" })
 	Object.assign(controller, {
 		stateManager: fixture().state,
-		taskHistory: { listModelSelectionDependencies: async () => [] },
+		taskHistory: { listAllLocalHistory: async () => [] },
 		configuredNextMessageSelections: next,
 		draftApiSelection: { modelSelectionV1: { version: 1, ask: null, act: { modelId: "home", levelId: "default" } } },
 		taskSessions: new Map([

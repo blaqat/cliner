@@ -1,6 +1,6 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type React from "react"
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Virtuoso } from "react-virtuoso"
 import ChatRow from "@/components/chat/ChatRow"
 import { StickyUserMessage } from "@/components/chat/task-header/StickyUserMessage"
@@ -51,7 +51,22 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 	messageHandlers,
 	onSetQuote,
 }) => {
-	const { clineMessages, turnState } = useExtensionState()
+	const { clineMessages, currentTaskItem, turnState } = useExtensionState()
+	const listKey = currentTaskItem?.id ?? task?.ts
+	const [readyMinimap, setReadyMinimap] = useState<typeof listKey>()
+	const deferMinimap = modifiedMessages.length >= 1_000
+	useEffect(() => {
+		if (!deferMinimap || listKey === undefined) return
+		// Hundreds of timeline strips can wait until the first chat rows have painted.
+		let nextFrame = 0
+		const firstFrame = requestAnimationFrame(() => {
+			nextFrame = requestAnimationFrame(() => setReadyMinimap(listKey))
+		})
+		return () => {
+			cancelAnimationFrame(firstFrame)
+			cancelAnimationFrame(nextFrame)
+		}
+	}, [deferMinimap, listKey])
 	const lastRawMessage = useMemo(() => clineMessages.at(-1), [clineMessages])
 
 	const {
@@ -298,16 +313,18 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 						overflowAnchor: "none", // prevent scroll jump when content expands
 					}}
 				/>
-				<MiniMap
-					autoScrollDisabledRef={disableAutoScrollRef}
-					listKey={task.ts}
-					messages={modifiedMessages}
-					onJump={scrollToIndex}
-					rows={groupedMessages}
-					scrollContainerRef={scrollContainerRef}
-					task={task}
-					turnActive={turnState?.phase === "streaming"}
-				/>
+				{(!deferMinimap || readyMinimap === listKey) && (
+					<MiniMap
+						autoScrollDisabledRef={disableAutoScrollRef}
+						listKey={task.ts}
+						messages={modifiedMessages}
+						onJump={scrollToIndex}
+						rows={groupedMessages}
+						scrollContainerRef={scrollContainerRef}
+						task={task}
+						turnActive={turnState?.phase === "streaming"}
+					/>
+				)}
 			</div>
 		</div>
 	)

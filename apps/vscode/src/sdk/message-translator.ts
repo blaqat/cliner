@@ -27,7 +27,12 @@
 // - SDK "ended" event → finalizes the session
 
 import type { CoreSessionEvent } from "@cline/core"
-import { PATCH_MARKERS, projectSessionMessagesForDisplay, resolveMessageDisplayRole, truncateCommandOutput } from "@cline/core"
+import {
+	PATCH_MARKERS,
+	projectSessionMessagesForDisplay,
+	resolveMessageDisplayRole,
+	truncateCommandOutput,
+} from "@cline/core/transcript-display"
 import type { MessageWithMetadata as SdkMessage } from "@cline/llms"
 import { type AgentEvent, formatDisplayUserInput, type ProviderErrorClass } from "@cline/shared"
 import { COMMAND_OUTPUT_STRING } from "@shared/combineCommandSequences"
@@ -691,13 +696,13 @@ function toDisplaySayTool(sayTool: ClineSayTool, cwd: string | undefined): Cline
 			content: openTarget,
 		}
 	}
+	// Patch rows can carry the same text in both fields.
+	const content = relativizePatchPaths(sayTool.content, cwd)
 	return {
 		...sayTool,
 		path: toDisplayPath(sayTool.path, cwd),
-		// apply_patch payloads carry "*** Update File: <path>" markers that
-		// DiffEditRow renders as the diff headers, so relativize those too.
-		content: relativizePatchPaths(sayTool.content, cwd),
-		diff: relativizePatchPaths(sayTool.diff, cwd),
+		content,
+		diff: sayTool.diff === sayTool.content ? content : relativizePatchPaths(sayTool.diff, cwd),
 	}
 }
 
@@ -2653,7 +2658,7 @@ export function sdkMessagesToClineMessages(
 	}
 
 	for (const { message, sourceIndex } of projectSessionMessagesForDisplay(messages)) {
-		const previousMessages = new Set(clineMessages)
+		const firstNewRow = clineMessages.length
 		try {
 			const sourceMessage = messages[sourceIndex]
 			if (resolveMessageDisplayRole(message) === "error") {
@@ -2830,8 +2835,9 @@ export function sdkMessagesToClineMessages(
 				clineMessages.push(...finalizePersistedToolUse(toolUse, state, block.content, block.is_error))
 			}
 		} finally {
-			for (const rendered of clineMessages) {
-				if (!previousMessages.has(rendered)) rendered.sdkMessageIndex = sourceIndex
+			// The loop only appends rows. The final-turn retag runs after replay.
+			for (let index = firstNewRow; index < clineMessages.length; index++) {
+				clineMessages[index].sdkMessageIndex = sourceIndex
 			}
 		}
 	}
