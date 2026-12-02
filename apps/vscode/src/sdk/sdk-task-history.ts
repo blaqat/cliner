@@ -866,6 +866,15 @@ export class SdkTaskHistory {
 
 	/** Keep the resume affordance, metadata, and completion row on the same record. */
 	async getTaskOpenData(taskId: string, item: HistoryItem, isSuperseded: () => boolean) {
+		let lastRead:
+			| {
+					historyItem: HistoryItem
+					isLegacyTask: boolean
+					sessionStatus: SessionHistoryRecord["status"] | "completed" | undefined
+					rawMessages: ClineMessage[]
+					taskMode: "plan" | "act" | undefined
+			  }
+			| undefined
 		for (let attempt = 0; attempt < 3 && !isSuperseded(); attempt++) {
 			const revision = this.revision
 			const record = await this.getSdkRecord(taskId)
@@ -881,6 +890,13 @@ export class SdkTaskHistory {
 			const source = record ? this.transcriptSource(record) : legacyTask && this.legacyTranscriptSource(taskId, legacyTask)
 			const version = source && (await this.transcriptVersion(source))?.key
 			const rawMessages = await this.readClineMessages(taskId, record, legacyTask)
+			lastRead = {
+				historyItem,
+				isLegacyTask: historyItem.isLegacy === true,
+				sessionStatus: record && lastTurnCompleted(record) ? "completed" : record?.status,
+				rawMessages,
+				taskMode: persistedTaskMode(record),
+			}
 			const unchangedFile = !source || version === (await this.transcriptVersion(source))?.key
 			if (!unchangedFile) continue
 			if (revision !== this.revision) {
@@ -888,16 +904,11 @@ export class SdkTaskHistory {
 				if (!isDeepStrictEqual(record, await this.getSdkRecord(taskId))) continue
 				if (legacyTask && !isDeepStrictEqual(legacyTask, this.findLegacyTask(taskId))) continue
 			}
-			return {
-				historyItem,
-				isLegacyTask: historyItem.isLegacy === true,
-				sessionStatus: record && lastTurnCompleted(record) ? "completed" : record?.status,
-				rawMessages,
-				taskMode: persistedTaskMode(record),
-			}
+			return lastRead
 		}
-		if (!isSuperseded()) throw new Error("The thread changed while it was opening. Try again.")
-		return undefined
+		// Another window keeps writing it (it's running there): show the latest read, as opening always did.
+		if (lastRead && !isSuperseded()) Logger.debug(`[SdkTaskHistory] ${taskId} kept changing while it opened`)
+		return isSuperseded() ? undefined : lastRead
 	}
 
 	private legacyTranscriptSource(taskId: string, task: { item: HistoryItem; dataDir?: string }): TranscriptSource | undefined {

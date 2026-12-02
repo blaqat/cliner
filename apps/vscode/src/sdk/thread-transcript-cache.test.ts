@@ -196,6 +196,27 @@ describe("thread transcript cache", () => {
 		expect(f.host.readMessages).toHaveBeenCalledTimes(2)
 	})
 
+	it("still opens a thread another window keeps writing, showing the latest read", async () => {
+		const f = await fixture()
+		const file = await f.create("root")
+		let writes = 0
+		f.resolveNotebookChanges.mockImplementation(async (_id, rows) => {
+			writes++
+			const replacement = JSON.stringify([
+				{ role: "user", content: "Question for root" },
+				{ role: "assistant", content: `Reply ${writes}` },
+			])
+			await writeFile(`${file}.tmp`, replacement)
+			await rename(`${file}.tmp`, file)
+			return rows
+		})
+		await f.coordinator.showTaskWithId("root")
+		expect(writes).toBe(3)
+		expect(f.install).toHaveBeenCalled()
+		const rows = f.current()!.messageStateHandler.getClineMessages()
+		expect(rows.map((row) => row.text)).toContain("Reply 2")
+	})
+
 	it("reads renamed, notebook, side-thread and externally changed metadata on a hit", async () => {
 		const f = await fixture()
 		await f.create("root")
