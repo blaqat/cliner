@@ -105,7 +105,7 @@ function earlierProjection(rows: ClineMessage[], start: number) {
 	const earlier = rows.slice(1, start)
 	const outputs = earlier.filter((row) => row.say === "automation_output")
 	const turns = earlier.length ? getMinimapTurns(earlier, earlier, rows[0], false) : []
-	const lastUser = earlier.findLast(isUserBubbleMessage)
+	const lastUser = [...earlier].reverse().find(isUserBubbleMessage)
 	const wrapUpPrompt = lastUser?.text?.trim() === WRAP_UP_PROMPT ? lastUser : undefined
 	const wrapUpAnswer = wrapUpPrompt ? sideThreadAnswer(earlier) : undefined
 	return {

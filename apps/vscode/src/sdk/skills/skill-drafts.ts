@@ -9,6 +9,8 @@ import {
 	VALID_HOOK_TYPES,
 } from "@core/hooks/utils"
 import {
+	type AdditionalSkillItem,
+	type AdditionalSkillItemKind,
 	isSkillItemKind,
 	SKILL_DRAFTS_ID,
 	SKILL_ITEM_KINDS,

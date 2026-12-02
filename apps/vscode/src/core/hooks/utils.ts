@@ -148,19 +148,26 @@ export async function hookFileEnabled(file: string): Promise<boolean> {
 export async function listHookFiles(dir: string): Promise<{ name: string; path: string; enabled: boolean }[]> {
 	const files = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
 	return (
-		await Promise.all(
-			files.map(async (file) => {
-				const name = file.name.replace(/\.ps1$/, "")
-				if (!hookTypeForName(name) || hookFileName(name) !== file.name) return undefined
-				const filePath = path.join(dir, file.name)
-				if (!(await isRegularFile(filePath))) return undefined
-				if (!isValidHookType(name) && !(await isRegularFile(hookStatePath(filePath)))) return undefined
-				return { name, path: filePath, enabled: await hookFileEnabled(filePath) }
-			}),
+		(
+			await Promise.all(
+				files.map(async (file) => {
+					const name = file.name.replace(/\.ps1$/, "")
+					if (!hookTypeForName(name) || hookFileName(name) !== file.name) return undefined
+					const filePath = path.join(dir, file.name)
+					if (!(await isRegularFile(filePath))) return undefined
+					if (!isValidHookType(name) && !(await isRegularFile(hookStatePath(filePath)))) return undefined
+					return { name, path: filePath, enabled: await hookFileEnabled(filePath) }
+				}),
+			)
 		)
+			.filter((file) => file !== undefined)
+			// Lifecycle order, as the hooks lists have always shown them, then by name within a type.
+			.sort((a, b) => {
+				const typeOrder = (name: string) =>
+					VALID_HOOK_TYPES.indexOf(hookTypeForName(name) as (typeof VALID_HOOK_TYPES)[number])
+				return typeOrder(a.name) - typeOrder(b.name) || a.name.localeCompare(b.name)
+			})
 	)
-		.filter((file) => file !== undefined)
-		.sort((a, b) => a.name.localeCompare(b.name))
 }
 
 export async function setManagedHookEnabled(file: string, enabled: boolean): Promise<void> {

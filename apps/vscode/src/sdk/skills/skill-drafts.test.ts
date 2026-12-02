@@ -141,7 +141,10 @@ describe("skill drafts", () => {
 			expect(review.changes[0].skill?.validationError).toContain("Missing YAML frontmatter")
 			await expect(keep("automation-review")).rejects.toThrow("Missing YAML frontmatter")
 			expect(await fs.readFile(target, "utf8")).toBe(automation("Review the diff."))
-			await store.editPending(SKILL_DRAFTS_ID, "t1", pending.revision, "automation-review", automation("Review the tests."))
+			// A refused Keep saves the review again, so the editor works from the latest revision, as the row does.
+			const latest = (await store.readPendingReview(SKILL_DRAFTS_ID, "t1"))!
+			expect(latest.revision).not.toBe(pending.revision)
+			await store.editPending(SKILL_DRAFTS_ID, "t1", latest.revision, "automation-review", automation("Review the tests."))
 			const fixed = await store.reviewDiffs((await store.readPendingReview(SKILL_DRAFTS_ID, "t1"))!)
 			expect(fixed.changes[0].skill?.validationError).toBeUndefined()
 			expect(fixed.changes[0].diff?.map((line) => line.text).join("\n")).toContain("name: review")
