@@ -4,6 +4,7 @@ import {
 	isValidElement,
 	type ReactNode,
 	useCallback,
+	useEffect,
 	useLayoutEffect,
 	useRef,
 	useState,
@@ -11,6 +12,9 @@ import {
 import type { ContextProp, ListProps } from "react-virtuoso"
 
 export const ESTIMATED_CHAT_ROW_HEIGHT = 220
+// Placement normally takes a few frames. If it can't finish (say the panel has no height yet), show the
+// rows anyway rather than leave the thread blank.
+export const PLACEMENT_FALLBACK_MS = 600
 
 export interface ChatListContext {
 	rowCount: number
@@ -46,6 +50,12 @@ export const ChatList = forwardRef<HTMLDivElement, ListProps & ContextProp<ChatL
 		},
 		[forwardedRef],
 	)
+
+	useEffect(() => {
+		if (placed) return
+		const timer = setTimeout(() => setPlaced(true), PLACEMENT_FALLBACK_MS)
+		return () => clearTimeout(timer)
+	}, [placed])
 
 	useLayoutEffect(() => {
 		if (!needsPlacement) return

@@ -1,9 +1,10 @@
-import { cleanup, render, screen } from "@testing-library/react"
+import { act, cleanup, render, screen } from "@testing-library/react"
 import { createRef } from "react"
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { ChatList, ESTIMATED_CHAT_ROW_HEIGHT } from "./ChatList"
+import { ChatList, ESTIMATED_CHAT_ROW_HEIGHT, PLACEMENT_FALLBACK_MS } from "./ChatList"
 
 afterEach(() => {
+	vi.useRealTimers()
 	cleanup()
 	document.body.replaceChildren()
 	vi.restoreAllMocks()
@@ -82,6 +83,17 @@ describe("ChatList", () => {
 		rerender(list([6, 7, 8], -10))
 		expect(scroller.scrollTop).toBe(1_000)
 		expect(screen.getByTestId("virtuoso-item-list").style.visibility).toBe("")
+	})
+
+	it("never leaves a thread hidden when its tail can't be placed", () => {
+		vi.useFakeTimers()
+		const { rerender, list } = setup()
+		// The tail never arrives in range, as with a panel that has no height yet.
+		rerender(list([3, 4, 5], 220))
+		const element = screen.getByTestId("virtuoso-item-list")
+		expect(element.style.visibility).toBe("hidden")
+		act(() => vi.advanceTimersByTime(PLACEMENT_FALLBACK_MS))
+		expect(element.style.visibility).toBe("")
 	})
 
 	it("leaves the one-row chat in the normal flow", () => {
