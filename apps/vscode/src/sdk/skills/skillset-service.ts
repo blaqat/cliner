@@ -19,7 +19,7 @@ import {
 import { randomUUID } from "crypto"
 import * as fs from "fs/promises"
 import * as path from "path"
-import { parseAutomationFile, serializeAutomation } from "../automations/automation-file"
+import { automationErrorText, parseAutomationFile, serializeAutomation } from "../automations/automation-file"
 import {
 	assertSafePath,
 	buildSkillMarkdown,
@@ -252,7 +252,7 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 				if (kind === "automation") {
 					automation = parseAutomationFile(original, item.name)
 					if (!automation.definition) {
-						reject(automation.errors.join(" "))
+						reject(automationErrorText(automation.errors))
 						continue
 					}
 				}

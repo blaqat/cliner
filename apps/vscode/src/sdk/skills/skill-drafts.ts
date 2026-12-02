@@ -22,7 +22,7 @@ import type { NotebookChange } from "@shared/task-groups"
 import { randomUUID } from "crypto"
 import * as fs from "fs/promises"
 import * as path from "path"
-import { parseAutomationFile } from "../automations/automation-file"
+import { automationErrorText, parseAutomationFile } from "../automations/automation-file"
 import { type AutomationStore, automationFingerprint } from "../automations/automation-store"
 import type { NotebookStore } from "../task-groups/notebook-store"
 import {
@@ -323,7 +323,7 @@ export async function createSkillDraftTool(context: SkillDraftContext): Promise<
 function skillDraftValidation(change: NotebookChange, content = change.content ?? ""): string | undefined {
 	if (change.skill?.kind !== "automation") return undefined
 	const parsed = parseAutomationFile(content, change.name)
-	return parsed.definition ? undefined : parsed.errors.join(" ") || "The automation file has problems."
+	return parsed.definition ? undefined : automationErrorText(parsed.errors) || "The automation file has problems."
 }
 
 /** Exact disk bytes, including binary extras. Missing is different from empty. */

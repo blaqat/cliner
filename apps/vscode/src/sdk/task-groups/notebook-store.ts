@@ -13,7 +13,7 @@ import {
 } from "@shared/task-groups"
 import * as yaml from "js-yaml"
 import { Logger } from "@/shared/services/Logger"
-import { parseAutomationFile } from "../automations/automation-file"
+import { automationErrorText, parseAutomationFile } from "../automations/automation-file"
 import { compactNotebookDiff, notebookDiff } from "./notebook-diff"
 import { taskGroupPaths, taskGroupsRootDir, validateTaskGroupIdentifier, writeFileAtomic } from "./task-group-store"
 
@@ -481,7 +481,8 @@ export class NotebookStore {
 								skill: {
 									...change.skill,
 									validationError:
-										parseAutomationFile(change.content ?? "", change.name).errors.join(" ") || undefined,
+										automationErrorText(parseAutomationFile(change.content ?? "", change.name).errors) ||
+										undefined,
 								},
 							}
 						: {}),

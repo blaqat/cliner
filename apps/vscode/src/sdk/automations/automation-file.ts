@@ -281,6 +281,15 @@ export function parseAutomationFile(content: string, fallbackName: string): Pars
 		: { name, description, errors, definition, draft: definition }
 }
 
+/** The parser's problems as one readable message, one sentence each. */
+export function automationErrorText(errors: readonly string[]): string {
+	return errors
+		.map((error) => error.trim().replace(/[.;]+$/, ""))
+		.filter(Boolean)
+		.map((error) => `${error}.`)
+		.join(" ")
+}
+
 export function formatIssues(issues: readonly AutomationIssue[]): string[] {
 	return issues.map((issue) =>
 		issue.at === OUTPUT_ISSUE_AT

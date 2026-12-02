@@ -20,6 +20,7 @@ import * as path from "path"
 import type { Controller } from "@/core/controller"
 import { HostProvider } from "@/hosts/host-provider"
 import { ExtensionRegistryInfo } from "@/registry"
+import { automationErrorText } from "../automations/automation-file"
 import { AutomationStore } from "../automations/automation-store"
 import type { SkillDraftPlaces } from "./skill-drafts"
 import { shareableSingleFile } from "./skill-files"
@@ -86,7 +87,8 @@ export async function vscodeSkillsetEnvironment(controller: Controller): Promise
 					const store = places.automationStore!
 					if (!enabled) return store.forgetTrust(file)
 					const automation = await store.findByPath(file)
-					if (!automation?.definition) throw new Error(automation?.errors.join(" ") || "This automation file is gone.")
+					if (!automation?.definition)
+						throw new Error((automation && automationErrorText(automation.errors)) || "This automation file is gone.")
 					await store.trustVersion(file, automation.fingerprint)
 				}
 			},
