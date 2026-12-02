@@ -102,8 +102,36 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 		if (scrolledPastUserMessage) onJumpEarlier?.(scrolledPastUserMessage.ts)
 	}, [onJumpEarlier, scrolledPastUserMessage])
 
+	// Prepending rows re-renders the Load row as a new element, so a keyboard user's focus would fall to
+	// the page. Remember it and give it to the new Load row (or the list, once everything is loaded).
+	const refocusLoadRow = useRef(false)
+	useEffect(() => {
+		if (!refocusLoadRow.current) return
+		let frame = 0
+		let waited = 0
+		const check = () => {
+			const active = document.activeElement
+			// The old Load row can stay mounted for a frame or two; wait while it still holds focus.
+			if (active?.closest("[data-load-earlier]") && waited++ < 10) {
+				frame = requestAnimationFrame(check)
+				return
+			}
+			refocusLoadRow.current = false
+			const scroller = scrollContainerRef.current
+			// Only when focus fell to the page; never take it from wherever the user went since.
+			if (!scroller || (active && active !== document.body)) return
+			const button = scroller.querySelector<HTMLButtonElement>("[data-load-earlier] button")
+			const target = button ?? scroller.querySelector<HTMLElement>("[data-virtuoso-scroller]")
+			if (target && !button && !target.hasAttribute("tabindex")) target.setAttribute("tabindex", "-1")
+			target?.focus({ preventScroll: true })
+		}
+		frame = requestAnimationFrame(check)
+		return () => cancelAnimationFrame(frame)
+	}, [earlierCount, scrollContainerRef])
+
 	const loadEarlier = useCallback(() => {
 		if (!transcriptWindow || beforeTs === undefined || epoch === undefined || (loading && !loading.error)) return
+		refocusLoadRow.current = !!document.activeElement?.closest("[data-load-earlier]")
 		disableAutoScrollRef.current = true
 		const page = { taskTs: task.ts, beforeTs }
 		setLoadingPage(page)
@@ -294,10 +322,11 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 
 	return (
 		<div className="overflow-hidden flex flex-col h-full relative">
-			{/* Sticky User Message - positioned absolutely to avoid layout shifts */}
+			{/* Sticky User Message - positioned absolutely to avoid layout shifts. It starts after the
+			    left gutter, where the minimap sits, so the minimap's top stays visible and clickable. */}
 			<div
 				className={cn(
-					"absolute top-0 left-0 right-0 z-10 pl-[15px] pr-[14px] bg-background",
+					"absolute top-0 left-[15px] right-0 z-10 pr-[14px] bg-background",
 					scrolledPastUserMessage && "pb-2",
 				)}>
 				<StickyUserMessage
