@@ -2,6 +2,8 @@ import { type RefObject, useCallback, useEffect, useRef, useState } from "react"
 import type { ListRange } from "react-virtuoso"
 
 const INITIAL_VIEWPORT = { top: 240, bottom: 0 }
+// Keep the tail mounted while the first measurements change the estimated scroll position.
+const INITIAL_OVERSCAN_ITEMS = { top: 10, bottom: 20 }
 const HISTORY_VIEWPORT = { top: 3_000, bottom: 5_000 }
 // Keep the tail mounted while live updates can change its height.
 const STREAMING_VIEWPORT = { top: 3_000, bottom: Number.MAX_SAFE_INTEGER }
@@ -54,7 +56,7 @@ export function useChatListViewport(
 		let cancelIdle: (() => void) | undefined
 		const afterPaint = () => {
 			const list = scrollContainerRef.current?.querySelector<HTMLElement>('[data-testid="virtuoso-item-list"]')
-			// Virtuoso hides the list until its initial scroll finishes.
+			// Keep the render window small until the tail is ready to show.
 			if (current.phase === "first-paint" && list?.style.visibility === "hidden") {
 				frame = requestAnimationFrame(afterPaint)
 				return
@@ -88,13 +90,16 @@ export function useChatListViewport(
 		if (current) pinAfterMeasurement()
 	}, [current, pinAfterMeasurement])
 
+	const opening = !current || current.phase === "first-paint"
 	return {
-		increaseViewportBy: isStreaming
-			? STREAMING_VIEWPORT
-			: rows > 0 || current?.phase === "ready"
-				? HISTORY_VIEWPORT
-				: INITIAL_VIEWPORT,
-		minOverscanItemCount: isStreaming ? 0 : rows,
+		preparing: current?.phase !== "ready",
+		increaseViewportBy:
+			isStreaming && current
+				? STREAMING_VIEWPORT
+				: rows > 0 || current?.phase === "ready"
+					? HISTORY_VIEWPORT
+					: INITIAL_VIEWPORT,
+		minOverscanItemCount: opening ? INITIAL_OVERSCAN_ITEMS : isStreaming ? 0 : rows,
 		rangeChanged,
 		totalListHeightChanged,
 	}

@@ -1,0 +1,93 @@
+import { cleanup, render, screen } from "@testing-library/react"
+import { createRef } from "react"
+import { afterEach, describe, expect, it, vi } from "vitest"
+import { ChatList, ESTIMATED_CHAT_ROW_HEIGHT } from "./ChatList"
+
+afterEach(() => {
+	cleanup()
+	document.body.replaceChildren()
+	vi.restoreAllMocks()
+})
+
+function setup(rowCount = 20) {
+	const scroller = document.createElement("div")
+	scroller.dataset.virtuosoScroller = "true"
+	Object.defineProperties(scroller, {
+		clientHeight: { value: 500 },
+		scrollHeight: { value: 5_000 },
+	})
+	document.body.append(scroller)
+	vi.spyOn(HTMLElement.prototype, "getBoundingClientRect").mockImplementation(function (this: HTMLElement) {
+		return new DOMRect(0, Number(this.dataset.top ?? 0), 327, 500)
+	})
+	const context = { rowCount, disableAutoScrollRef: { current: false }, preparing: true }
+	const measureRef = createRef<HTMLDivElement>()
+	const list = (indexes: number[], firstTop = 0) => (
+		<ChatList context={context} data-testid="virtuoso-item-list" ref={measureRef} style={{ paddingTop: 1 }}>
+			{indexes.map((index, offset) => (
+				<div
+					data-index={index}
+					data-known-size={220}
+					data-testid={`row-${index}`}
+					data-top={firstTop + offset * 220}
+					key={index}
+				/>
+			))}
+		</ChatList>
+	)
+	const view = render(list([]), { container: scroller })
+	return { ...view, list, scroller, measureRef, context }
+}
+
+describe("ChatList", () => {
+	it("seeds the scroll position and reveals a full tail range before paint", () => {
+		const { rerender, list, scroller, measureRef, context } = setup()
+		const element = screen.getByTestId("virtuoso-item-list")
+		expect(measureRef.current).toBe(element)
+		expect(element).toHaveStyle({ visibility: "hidden", minHeight: `${20 * ESTIMATED_CHAT_ROW_HEIGHT}px` })
+		expect(scroller.scrollTop).toBe(scroller.scrollHeight)
+
+		rerender(list([15, 16], -10))
+		expect(element).toHaveStyle({ visibility: "hidden" })
+		rerender(list([18, 19], 220))
+		expect(element).toHaveStyle({ visibility: "hidden" })
+		const tail = screen.getByTestId("row-19")
+
+		rerender(list([17, 18, 19], -10))
+		expect(element.style.visibility).toBe("")
+		expect(element.style.marginTop).toBe("161px")
+		expect(screen.getByTestId("row-19")).toBe(tail)
+
+		rerender(list([]))
+		expect(screen.getByTestId("row-19")).toBe(tail)
+		expect(element.style.visibility).toBe("")
+
+		scroller.scrollTop = 1_000
+		rerender(list([16, 17, 18, 19], -100))
+		expect(scroller.scrollTop).toBe(scroller.scrollHeight)
+
+		context.preparing = false
+		rerender(list([17, 18, 19], -10))
+		expect(element.style.marginTop).toBe("0px")
+		scroller.scrollTop = 1_000
+		rerender(list([17, 18, 19], -10))
+		expect(scroller.scrollTop).toBe(1_000)
+		expect(element.style.visibility).toBe("")
+	})
+
+	it("lets a user scroll take over while the initial range is forming", () => {
+		const { rerender, list, scroller, context } = setup()
+		context.disableAutoScrollRef.current = true
+		scroller.scrollTop = 1_000
+		rerender(list([6, 7, 8], -10))
+		expect(scroller.scrollTop).toBe(1_000)
+		expect(screen.getByTestId("virtuoso-item-list").style.visibility).toBe("")
+	})
+
+	it("leaves the one-row chat in the normal flow", () => {
+		const { rerender, list, scroller } = setup(1)
+		rerender(list([0]))
+		expect(screen.getByTestId("virtuoso-item-list").style.visibility).toBe("")
+		expect(scroller.scrollTop).toBe(0)
+	})
+})

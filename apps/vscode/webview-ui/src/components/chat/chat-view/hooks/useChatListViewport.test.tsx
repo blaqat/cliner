@@ -76,8 +76,10 @@ describe("useChatListViewport", () => {
 		expect(scrollToBottomAuto).toHaveBeenCalledTimes(2)
 	})
 
-	it("uses the full viewport immediately for streaming", () => {
+	it("keeps the tail mounted for streaming once the first range reaches it", () => {
 		const { result } = setup(true)
+		expect(result.current.increaseViewportBy).toEqual({ top: 240, bottom: 0 })
+		act(() => result.current.rangeChanged({ startIndex: 7, endIndex: 9 }))
 		expect(result.current.increaseViewportBy).toEqual({ top: 3_000, bottom: Number.MAX_SAFE_INTEGER })
 	})
 })

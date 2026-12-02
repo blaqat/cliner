@@ -1,6 +1,6 @@
 import { ClineMessage } from "@shared/ExtensionMessage"
 import debounce from "debounce"
-import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { useEvent } from "react-use"
 import { VirtuosoHandle } from "react-virtuoso"
 import { ScrollBehavior } from "../types/chatTypes"
@@ -374,6 +374,15 @@ export function useScrollBehavior(
 			followFrameRef.current = null
 		}
 	}, [])
+
+	const taskTs = messages[0]?.ts
+	useLayoutEffect(() => {
+		// Scroll intent and pending layout work belong to the previous thread.
+		disableAutoScrollRef.current = false
+		lastScrollIntentRef.current = null
+		clearLayoutSettleScrollTimers()
+		jumpSettleCleanupRef.current?.()
+	}, [taskTs, clearLayoutSettleScrollTimers])
 
 	const keepPinnedToBottomAfterLayout = useCallback(() => {
 		if (disableAutoScrollRef.current) {

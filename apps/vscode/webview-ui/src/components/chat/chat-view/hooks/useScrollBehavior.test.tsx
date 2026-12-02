@@ -84,6 +84,18 @@ describe("useScrollBehavior", () => {
 		expect(scrollTo).not.toHaveBeenCalled()
 	})
 
+	it("follows the bottom again when a different thread opens", () => {
+		const { result, rerender } = renderHook(
+			({ ts }) => useScrollBehavior([{ ts, type: "say", say: "task" }], [], [], {}, vi.fn()),
+			{ initialProps: { ts: 1 } },
+		)
+		result.current.disableAutoScrollRef.current = true
+		rerender({ ts: 1 })
+		expect(result.current.disableAutoScrollRef.current).toBe(true)
+		rerender({ ts: 2 })
+		expect(result.current.disableAutoScrollRef.current).toBe(false)
+	})
+
 	it("disables auto-scroll when a user expands a row", () => {
 		const { result } = renderHook(() => useScrollBehavior([], [], [commandMessage as any], {}, vi.fn()))
 

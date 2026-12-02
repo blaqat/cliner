@@ -11,6 +11,7 @@ import { useThinkingLoaderRow } from "../../hooks/useThinkingLoaderRow"
 import type { ChatState, MessageHandlers, ScrollBehavior } from "../../types/chatTypes"
 import { isPendingResponseUnconfirmed } from "../../utils/pendingResponse"
 import { createMessageRenderer } from "../messages/MessageRenderer"
+import { ChatList, ESTIMATED_CHAT_ROW_HEIGHT } from "./ChatList"
 import { MiniMap } from "./MiniMap"
 
 // Sentinel ts for the synthetic "Thinking..." placeholder row. Not a real message; ignored when
@@ -143,7 +144,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 		return [...groupedMessages, WAITING_ROW]
 	}, [groupedMessages, showThinkingLoaderRow, showEmptyListLoader])
 
-	const viewport = useChatListViewport(
+	const { preparing, ...viewport } = useChatListViewport(
 		task.ts,
 		displayedGroupedMessages.length - 1,
 		isStreaming,
@@ -257,8 +258,13 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 	const virtuosoComponents = useMemo(
 		() => ({
 			Footer: () => <div className="min-h-1" />,
+			List: ChatList,
 		}),
 		[],
+	)
+	const virtuosoContext = useMemo(
+		() => ({ rowCount: displayedGroupedMessages.length, disableAutoScrollRef, preparing }),
+		[displayedGroupedMessages.length, disableAutoScrollRef, preparing],
 	)
 
 	return (
@@ -303,13 +309,12 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 				)}
 				<Virtuoso
 					atBottomStateChange={handleAtBottomStateChange}
-					atBottomThreshold={10} // trick to make sure virtuoso re-renders when task changes, and we use initialTopMostItemIndex to start at the bottom
+					atBottomThreshold={10}
 					className="scrollable grow overflow-y-scroll"
 					components={virtuosoComponents}
+					context={virtuosoContext}
 					data={displayedGroupedMessages}
-					// Start with a small window. Measuring a short probe row can mount many costly diffs at once.
-					defaultItemHeight={220}
-					initialTopMostItemIndex={{ index: displayedGroupedMessages.length - 1, align: "end" }}
+					defaultItemHeight={ESTIMATED_CHAT_ROW_HEIGHT}
 					itemContent={itemContent}
 					key={task.ts}
 					ref={virtuosoRef} // anything lower causes issues with followOutput

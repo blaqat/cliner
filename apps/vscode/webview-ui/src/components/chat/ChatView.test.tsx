@@ -11,6 +11,7 @@ const mocks = vi.hoisted(() => ({
 	state: {} as Record<string, unknown>,
 	viewportRows: undefined as number | undefined,
 	virtuosoProps: vi.fn(),
+	rangeChanged: undefined as ((range: { startIndex: number; endIndex: number }) => void) | undefined,
 }))
 
 vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: () => mocks.state }))
@@ -37,10 +38,20 @@ vi.mock("@/services/grpc-client", async (importOriginal) => {
 vi.mock("react-virtuoso", () => ({
 	Virtuoso: forwardRef(
 		(
-			{ data, itemContent, ...props }: { data: unknown[]; itemContent: (index: number, item: unknown) => ReactNode },
+			{
+				data,
+				itemContent,
+				rangeChanged,
+				...props
+			}: {
+				data: unknown[]
+				itemContent: (index: number, item: unknown) => ReactNode
+				rangeChanged: typeof mocks.rangeChanged
+			},
 			_ref,
 		) => {
 			mocks.virtuosoProps(props)
+			mocks.rangeChanged = rangeChanged
 			return (
 				<div data-testid="chat-list">
 					{data.slice(mocks.viewportRows ? -mocks.viewportRows : 0).map((item, index, viewport) => {
@@ -247,9 +258,11 @@ describe("ChatView first message", () => {
 		expect(mocks.virtuosoProps).toHaveBeenLastCalledWith(
 			expect.objectContaining({
 				increaseViewportBy: { top: expect.any(Number), bottom: 0 },
-				initialTopMostItemIndex: { index: 3, align: "end" },
+				context: expect.objectContaining({ rowCount: 4 }),
 			}),
 		)
+		expect(mocks.virtuosoProps.mock.lastCall?.[0]).not.toHaveProperty("initialTopMostItemIndex")
+		act(() => mocks.rangeChanged?.({ startIndex: 0, endIndex: 3 }))
 
 		mocks.state = {
 			...mocks.state,
