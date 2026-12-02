@@ -238,6 +238,7 @@ export async function createSkillDraftTool(context: SkillDraftContext): Promise<
 					(change) =>
 						change.skill?.kind === input.kind &&
 						change.name === named &&
+						(input.kind !== "hook" || existing || change.skill?.draftName === slug) &&
 						(existing
 							? change.skill?.targetPath === existing.path
 							: !change.skill?.targetPath && change.skill?.scope === scope),
@@ -271,7 +272,7 @@ export async function createSkillDraftTool(context: SkillDraftContext): Promise<
 				}
 				const skill: SkillDraftMeta = {
 					kind: input.kind,
-					...(input.kind === "hook" ? { hookType } : {}),
+					...(input.kind === "hook" ? { hookType, ...(existing ? {} : { draftName: slug }) } : {}),
 					scope: existing ? (existing.isGlobal ? "global" : "workspace") : scope,
 					baseFiles,
 					...(files.length ? { files } : {}),

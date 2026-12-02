@@ -126,6 +126,22 @@ describe("skill drafts", () => {
 			expect(await hookFileEnabled(target)).toBe(false)
 		})
 
+		it("keeps two new hooks for the same event as two proposals", async () => {
+			const lint = script.replace("review", "lint")
+			const secrets = script.replace("review", "secrets")
+			await execute({ kind: "hook", name: "lint-guard", hookType: "PreToolUse", content: script })
+			await execute({ kind: "hook", name: "secret-scan", hookType: "PreToolUse", content: secrets })
+			// A revision of the first one still replaces its own proposal.
+			await execute({ kind: "hook", name: "lint-guard", hookType: "PreToolUse", content: lint })
+			const pending = (await store.readPendingReview(SKILL_DRAFTS_ID, "t1"))!.changes
+			expect(pending.map((change) => change.content).sort()).toEqual([lint, secrets].sort())
+			for (const change of pending) await keep(change.slug)
+			const kept = await Promise.all(
+				[hookFileName("PreToolUse"), hookFileName("PreToolUse-2")].map((name) => fs.readFile(file("hook", name), "utf8")),
+			)
+			expect(kept.sort()).toEqual([lint, secrets].sort())
+		})
+
 		it("keeps automation text through the store and validates edited drafts again", async () => {
 			const target = file("automation", "review.md")
 			await execute({ kind: "automation", name: "review", content: automation("Review the diff.") })

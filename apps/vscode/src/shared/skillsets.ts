@@ -133,6 +133,8 @@ export interface SkillDraftMeta {
 	kind: SkillItemKind
 	scope: "global" | "workspace"
 	hookType?: string
+	/** The name Cline gave a new hook. Two new hooks for one event stay separate proposals. */
+	draftName?: string
 	validationError?: string
 	/** Extra files for a skill (scripts, references), relative to the skill folder. */
 	files?: { path: string; content: string }[]
