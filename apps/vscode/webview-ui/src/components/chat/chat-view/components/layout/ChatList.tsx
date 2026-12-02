@@ -12,9 +12,10 @@ import {
 import type { ContextProp, ListProps } from "react-virtuoso"
 
 export const ESTIMATED_CHAT_ROW_HEIGHT = 220
-// Placement normally takes a few frames. If it can't finish (say the panel has no height yet), show the
-// rows anyway rather than leave the thread blank.
+// Placement normally takes a few frames. If it still hasn't finished once the panel has had height this
+// long, show the rows anyway rather than leave the thread blank.
 export const PLACEMENT_FALLBACK_MS = 600
+const HIDDEN_PANEL_POLL_MS = 100
 
 export interface ChatListContext {
 	rowCount: number
@@ -53,7 +54,16 @@ export const ChatList = forwardRef<HTMLDivElement, ListProps & ContextProp<ChatL
 
 	useEffect(() => {
 		if (placed) return
-		const timer = setTimeout(() => setPlaced(true), PLACEMENT_FALLBACK_MS)
+		let timer: ReturnType<typeof setTimeout>
+		const check = (wasHidden: boolean) => {
+			const scroller = listRef.current?.closest<HTMLElement>("[data-virtuoso-scroller]")
+			// A hidden panel has no height, so nobody sees the list, and revealing it unplaced would leave the
+			// thread at the top when the panel comes back. Wait for height, then give placement its full time.
+			if (!scroller?.clientHeight) timer = setTimeout(() => check(true), HIDDEN_PANEL_POLL_MS)
+			else if (wasHidden) timer = setTimeout(() => check(false), PLACEMENT_FALLBACK_MS)
+			else setPlaced(true)
+		}
+		timer = setTimeout(() => check(false), PLACEMENT_FALLBACK_MS)
 		return () => clearTimeout(timer)
 	}, [placed])
 

@@ -10,11 +10,12 @@ afterEach(() => {
 	vi.restoreAllMocks()
 })
 
-function setup(rowCount = 20) {
+function setup(rowCount = 20, initialHeight = 500) {
 	const scroller = document.createElement("div")
 	scroller.dataset.virtuosoScroller = "true"
+	let height = initialHeight
 	Object.defineProperties(scroller, {
-		clientHeight: { value: 500 },
+		clientHeight: { get: () => height },
 		scrollHeight: { value: 5_000 },
 	})
 	document.body.append(scroller)
@@ -37,7 +38,10 @@ function setup(rowCount = 20) {
 		</ChatList>
 	)
 	const view = render(list([]), { container: scroller })
-	return { ...view, list, scroller, measureRef, context }
+	const setHeight = (next: number) => {
+		height = next
+	}
+	return { ...view, list, scroller, measureRef, context, setHeight }
 }
 
 describe("ChatList", () => {
@@ -91,6 +95,33 @@ describe("ChatList", () => {
 		// The tail never arrives in range, as with a panel that has no height yet.
 		rerender(list([3, 4, 5], 220))
 		const element = screen.getByTestId("virtuoso-item-list")
+		expect(element.style.visibility).toBe("hidden")
+		act(() => vi.advanceTimersByTime(PLACEMENT_FALLBACK_MS))
+		expect(element.style.visibility).toBe("")
+	})
+
+	it("waits for a hidden panel, then places the thread at the bottom when it shows", () => {
+		vi.useFakeTimers()
+		const { rerender, list, scroller, setHeight } = setup(20, 0)
+		rerender(list([3, 4, 5], 220))
+		const element = screen.getByTestId("virtuoso-item-list")
+		act(() => vi.advanceTimersByTime(PLACEMENT_FALLBACK_MS * 5))
+		// Revealing it unplaced now would leave the thread at the top once the panel is back.
+		expect(element.style.visibility).toBe("hidden")
+		setHeight(500)
+		rerender(list([17, 18, 19], -10))
+		expect(element.style.visibility).toBe("")
+		expect(scroller.scrollTop).toBe(scroller.scrollHeight)
+	})
+
+	it("after a hidden panel shows, waits the full time before revealing rows it couldn't place", () => {
+		vi.useFakeTimers()
+		const { rerender, list, setHeight } = setup(20, 0)
+		rerender(list([3, 4, 5], 220))
+		const element = screen.getByTestId("virtuoso-item-list")
+		act(() => vi.advanceTimersByTime(PLACEMENT_FALLBACK_MS))
+		setHeight(500)
+		act(() => vi.advanceTimersByTime(PLACEMENT_FALLBACK_MS / 2))
 		expect(element.style.visibility).toBe("hidden")
 		act(() => vi.advanceTimersByTime(PLACEMENT_FALLBACK_MS))
 		expect(element.style.visibility).toBe("")
