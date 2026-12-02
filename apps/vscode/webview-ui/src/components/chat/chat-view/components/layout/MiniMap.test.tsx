@@ -157,6 +157,42 @@ describe("MiniMap", () => {
 		expect(onJump).toHaveBeenLastCalledWith(2)
 	})
 
+	it("sits on the chat's left edge, with strips growing from the left and the preview opening right", () => {
+		setup(THREE_TURNS, false)
+		const column = screen.getByTestId("chat-minimap")
+		// Over the rows' left padding, not a flex slot: the chat text doesn't move when it appears.
+		expect(column.className).toContain("absolute")
+		expect(column.className).toContain("left-0")
+		for (const strip of strips()) {
+			expect(strip.className).toContain("left-0.5")
+			expect(strip.className).toContain("origin-left")
+		}
+		rail().getBoundingClientRect = () => ({ top: 100, height: 20 }) as DOMRect
+		fireEvent.mouseMove(rail(), { clientY: 110 })
+		expect(screen.getByTestId("chat-minimap-preview").className).toContain("left-[calc(100%+6px)]")
+	})
+
+	it("keeps the preview inside a narrow chat", () => {
+		const original = globalThis.ResizeObserver
+		globalThis.ResizeObserver = class {
+			constructor(private readonly callback: ResizeObserverCallback) {}
+			observe() {
+				this.callback([{ contentRect: { width: 300 } } as ResizeObserverEntry], this as never)
+			}
+			disconnect() {}
+			unobserve() {}
+		} as never
+		try {
+			setup(THREE_TURNS, false)
+			rail().getBoundingClientRect = () => ({ top: 100, height: 20 }) as DOMRect
+			fireEvent.mouseMove(rail(), { clientY: 110 })
+			// 300px chat - 22px from the left edge - 8px margin.
+			expect(screen.getByTestId("chat-minimap-preview").style.width).toBe("270px")
+		} finally {
+			globalThis.ResizeObserver = original
+		}
+	})
+
 	it("scrolls the chat with the wheel over the rail", () => {
 		const { scroller } = setup(THREE_TURNS, false)
 		fireEvent.wheel(screen.getByTestId("chat-minimap"), { deltaY: 120 })

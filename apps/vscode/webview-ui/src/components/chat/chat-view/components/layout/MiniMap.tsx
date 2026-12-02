@@ -1,6 +1,6 @@
 // The strip rail, hover preview, fisheye, wheel forwarding and turn navigation follow T3 Code's
 // timeline minimap (apps/web/src/components/chat/MessagesTimeline.tsx, MIT, T3 Tools Inc.),
-// rebuilt for the sidebar: it sits in its own column on the right and uses VS Code's colors.
+// rebuilt for the sidebar: it sits in the chat's left gutter and uses VS Code's colors.
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type React from "react"
 import { memo, useCallback, useEffect, useMemo, useRef, useState } from "react"
@@ -27,6 +27,8 @@ const WIDE_CHAT_WIDTH = 560
 const TOP_INSET = 32
 // Natural spacing between strips; a long thread packs them closer to fit the column.
 const STRIP_SPACING = 8
+// How far the preview starts from the chat's left edge: the 16px column plus a 6px gap.
+const PREVIEW_OFFSET = 22
 
 const ATTENTION_FILL: Record<MinimapAttention, string> = {
 	approval: "bg-warning",
@@ -78,7 +80,7 @@ function visibleRows(scroller: HTMLElement): { first: number; last: number } | u
 }
 
 /**
- * The chat's minimap, after T3 Code's: a thin rail on the right with one strip per turn (your
+ * The chat's minimap, after T3 Code's: a thin rail on the left with one strip per turn (your
  * prompt and the agent's reply). Strips for the turns on screen are bright; hovering magnifies
  * the strips near the pointer and previews that turn (prompt, reply, tools, what it's waiting
  * for); click jumps to the prompt. The wheel over the rail scrolls the chat, the chevrons step
@@ -206,6 +208,8 @@ export const MiniMap = memo(
 		const activeIndex = active !== null && active < turns.length ? active : null
 		const activeTurn = activeIndex === null ? undefined : turns[activeIndex]
 		const activeTop = activeIndex === null ? 0 : minimapTopPercent(activeIndex, turns.length)
+		// The preview opens to the right, over the chat, and never runs past the chat's right edge.
+		const previewWidth = Math.min(320, width - PREVIEW_OFFSET - 8)
 		// The first and last previews hang from their strip instead of centering, so they stay on screen.
 		const previewShift = activeIndex === 0 ? "0%" : activeIndex === turns.length - 1 ? "-100%" : "-50%"
 		const status = activeTurn && minimapTurnStatus(activeTurn)
@@ -219,9 +223,12 @@ export const MiniMap = memo(
 			setActive((index) => Math.max(0, Math.min(turns.length - 1, (index ?? current ?? 0) + delta)))
 
 		return (
+			// The column lies over the rows' 16px left padding instead of taking a flex slot, so the
+			// chat text doesn't move when the minimap appears or hides. Only the rail and buttons take
+			// the pointer; the rest of the gutter passes clicks and the wheel to the chat.
 			<div
 				className={cn(
-					"group/minimap relative flex w-4 shrink-0 flex-col items-center justify-center select-none",
+					"group/minimap pointer-events-none absolute inset-y-0 left-0 flex w-4 flex-col items-center justify-center select-none [&>*]:pointer-events-auto",
 					width < WIDE_CHAT_WIDTH &&
 						"opacity-60 transition-opacity duration-150 focus-within:opacity-100 hover:opacity-100 motion-reduce:transition-none",
 				)}
@@ -260,7 +267,7 @@ export const MiniMap = memo(
 						onMouseLeave={() => setActive(null)}
 						onMouseMove={(event) => setActive(indexFromPointer(event))}
 						type="button">
-						<span aria-hidden className="absolute inset-y-0 right-[7px] w-px bg-minimap-rail" />
+						<span aria-hidden className="absolute inset-y-0 left-[7px] w-px bg-minimap-rail" />
 						{turns.map((turn, index) => {
 							const distance = activeIndex === null ? null : Math.abs(index - activeIndex)
 							const attention = turn.attention && ATTENTION_FILL[turn.attention]
@@ -269,7 +276,7 @@ export const MiniMap = memo(
 								<span
 									aria-hidden
 									className={cn(
-										"absolute right-0.5 h-0.5 w-3 origin-right -translate-y-1/2 rounded-full transition-transform duration-150 motion-reduce:transition-none",
+										"absolute left-0.5 h-0.5 w-3 origin-left -translate-y-1/2 rounded-full transition-transform duration-150 motion-reduce:transition-none",
 										attention ?? "bg-description",
 										!attention && (distance === 0 ? "opacity-80" : "opacity-40"),
 										distance === null || distance === 0
@@ -299,9 +306,9 @@ export const MiniMap = memo(
 					</button>
 					{activeTurn && (
 						<div
-							className="pointer-events-none absolute right-[calc(100%+6px)] z-20 w-[min(20rem,calc(100vw-48px))] rounded-xs border border-solid border-hover-widget-border bg-hover-widget p-2 text-left text-hover-widget-foreground shadow-md"
+							className="pointer-events-none absolute left-[calc(100%+6px)] z-20 rounded-xs border border-solid border-hover-widget-border bg-hover-widget p-2 text-left text-hover-widget-foreground shadow-md"
 							data-testid="chat-minimap-preview"
-							style={{ top: `${activeTop}%`, transform: `translateY(${previewShift})` }}>
+							style={{ top: `${activeTop}%`, transform: `translateY(${previewShift})`, width: previewWidth }}>
 							<div className="truncate text-[12px] font-medium leading-5">
 								{activeTurn.prompt || "Before your first message"}
 							</div>
@@ -348,7 +355,7 @@ function StepButton({
 			<TooltipTrigger asChild>
 				<button
 					aria-label={label}
-					className="my-1 flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-xs border-0 bg-transparent p-0 text-description opacity-0 transition-opacity duration-150 group-hover/minimap:opacity-100 group-focus-within/minimap:opacity-100 hover:bg-toolbar-hover hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder) disabled:cursor-default disabled:opacity-0 motion-reduce:transition-none"
+					className="my-1 flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-xs border-0 bg-transparent p-0 text-description opacity-0 transition-opacity duration-150 group-hover/minimap:opacity-100 group-focus-within/minimap:opacity-100 hover:bg-toolbar-hover hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder) disabled:pointer-events-none disabled:cursor-default disabled:opacity-0 motion-reduce:transition-none"
 					disabled={target === undefined}
 					onClick={onClick}
 					type="button">
@@ -358,7 +365,7 @@ function StepButton({
 					/>
 				</button>
 			</TooltipTrigger>
-			<TooltipContent side="left">{label}</TooltipContent>
+			<TooltipContent side="right">{label}</TooltipContent>
 		</Tooltip>
 	)
 }
