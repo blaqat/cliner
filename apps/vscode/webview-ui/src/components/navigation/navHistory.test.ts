@@ -205,3 +205,44 @@ describe("settings places", () => {
 		expect(canonicalSettingsLocation(bare)).toBe(bare)
 	})
 })
+
+describe("panel pages", () => {
+	const rules: NavLocation = { kind: "panel", panel: "rules" }
+	const doc = (path: string): NavLocation => ({
+		kind: "panelItem",
+		panel: "rules",
+		item: { kind: "doc", target: { path, kind: "workflow", isGlobal: false } },
+	})
+
+	it("puts the panel's page under an item opened straight from the overlay", () => {
+		expect(pushLocation([HOME, thread("a")], doc("/w/deploy.md"))).toEqual([HOME, thread("a"), rules, doc("/w/deploy.md")])
+	})
+
+	it("adds an item on its panel page, and one item replaces another", () => {
+		expect(pushLocation([thread("a"), rules], doc("/w/a.md"))).toEqual([thread("a"), rules, doc("/w/a.md")])
+		expect(pushLocation([thread("a"), rules, doc("/w/a.md")], doc("/w/b.md"))).toEqual([thread("a"), rules, doc("/w/b.md")])
+	})
+
+	it("closing an item from inside it pops back to the panel", () => {
+		expect(pushLocation([thread("a"), rules, doc("/w/a.md")], rules)).toEqual([thread("a"), rules])
+	})
+
+	it("Back walks item → panel → where you were", () => {
+		const entries = [thread("a"), rules, doc("/w/a.md")]
+		expect(popLocation(entries)).toEqual([thread("a"), rules])
+		expect(popLocation([thread("a"), rules])).toEqual([thread("a")])
+	})
+
+	it("names the pages for Back and the history list", () => {
+		expect(describeLocation(rules, [], [])).toEqual({ label: "Rules & workflows", icon: "book" })
+		expect(describeLocation({ kind: "panel", panel: "mcp" }, [], [])).toEqual({ label: "MCP servers", icon: "server" })
+		expect(describeLocation(doc("/w/.clinerules/workflows/deploy.md"), [], [])).toEqual({
+			label: "/deploy",
+			icon: "file",
+			detail: "Rules & workflows",
+		})
+		expect(describeLocation({ kind: "panelItem", panel: "rules", item: { kind: "share" } }, [], []).label).toBe(
+			"Share a skillset",
+		)
+	})
+})

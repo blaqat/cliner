@@ -11,6 +11,8 @@ import SettingsView from "./components/settings/SettingsView"
 import { SkillsetDropLayer } from "./components/skills/SkillsetDropLayer"
 import { ThreadToasts } from "./components/toasts/ThreadToasts"
 import { TopBarPanelOverlay } from "./components/topbar/TopBarPanelOverlay"
+import { TopBarPanelPage } from "./components/topbar/TopBarPanelPage"
+import { useTopBarPage } from "./components/topbar/topBarPanels"
 import WalkthroughView from "./components/walkthrough/WalkthroughView"
 import WorktreesView from "./components/worktrees/WorktreesView"
 import { useClineAuth } from "./context/ClineAuthContext"
@@ -50,6 +52,7 @@ const AppContent = () => {
 	} = useExtensionState()
 
 	const { clineUser, organizations, activeOrganization, accountSwitch, accountSwitchError } = useClineAuth()
+	const panelPage = useTopBarPage()
 	useEffect(() => {
 		if (showWalkthrough && !currentTaskItem) hideWalkthrough()
 	}, [showWalkthrough, currentTaskItem, hideWalkthrough])
@@ -102,37 +105,48 @@ const AppContent = () => {
 						: `Could not confirm account switch: ${accountSwitchError}`}
 				</div>
 			)}
-			{showSettings && <SettingsView navigationRequest={settingsNavigationRequest} onDone={hideSettings} />}
-			{showHistory && <HistoryView onDone={hideHistory} />}
-			{showMarketplace && <MarketplaceView initialType={mcpTab ? "mcp" : undefined} onDone={closeMarketplaceView} />}
-			{showMcp && <McpView initialTab={mcpTab} onDone={closeMcpView} />}
-			{showAccount && (
-				<AccountView
-					activeOrganization={activeOrganization}
-					clineUser={clineUser}
-					onDone={hideAccount}
-					organizations={organizations}
+			{panelPage && <TopBarPanelPage key={panelPage} panel={panelPage} />}
+			{/* Under a full panel page the views stay laid out as they were (the chat keeps its scroll
+			    place), covered and out of reach. "contents" keeps them the column's own children. */}
+			<div className="contents" {...(panelPage ? { inert: "" } : {})}>
+				{showSettings && <SettingsView navigationRequest={settingsNavigationRequest} onDone={hideSettings} />}
+				{showHistory && <HistoryView onDone={hideHistory} />}
+				{showMarketplace && <MarketplaceView initialType={mcpTab ? "mcp" : undefined} onDone={closeMarketplaceView} />}
+				{showMcp && <McpView initialTab={mcpTab} onDone={closeMcpView} />}
+				{showAccount && (
+					<AccountView
+						activeOrganization={activeOrganization}
+						clineUser={clineUser}
+						onDone={hideAccount}
+						organizations={organizations}
+					/>
+				)}
+				{showWorktrees && <WorktreesView onDone={hideWorktrees} />}
+				{/* One view keeps the list beside it: ChatView shows it in the main region instead. */}
+				{showWalkthrough && currentTaskItem && !oneViewEnabled && (
+					<WalkthroughView
+						authoredId={walkthroughAuthoredId}
+						key={`${currentTaskItem.id}:${walkthroughAuthoredId ?? ""}`}
+						onDone={hideWalkthrough}
+						taskId={currentTaskItem.id}
+					/>
+				)}
+				{/* Do not conditionally load ChatView, it's expensive and there's state we don't want to lose (user input, disableInput, askResponse promise, etc.) */}
+				<ChatView
+					hideAnnouncement={hideAnnouncement}
+					isHidden={
+						showSettings ||
+						showHistory ||
+						showMarketplace ||
+						showMcp ||
+						showAccount ||
+						showWorktrees ||
+						showWalkthrough
+					}
+					showAnnouncement={showAnnouncement}
+					showHistoryView={navigateToHistory}
 				/>
-			)}
-			{showWorktrees && <WorktreesView onDone={hideWorktrees} />}
-			{/* One view keeps the list beside it: ChatView shows it in the main region instead. */}
-			{showWalkthrough && currentTaskItem && !oneViewEnabled && (
-				<WalkthroughView
-					authoredId={walkthroughAuthoredId}
-					key={`${currentTaskItem.id}:${walkthroughAuthoredId ?? ""}`}
-					onDone={hideWalkthrough}
-					taskId={currentTaskItem.id}
-				/>
-			)}
-			{/* Do not conditionally load ChatView, it's expensive and there's state we don't want to lose (user input, disableInput, askResponse promise, etc.) */}
-			<ChatView
-				hideAnnouncement={hideAnnouncement}
-				isHidden={
-					showSettings || showHistory || showMarketplace || showMcp || showAccount || showWorktrees || showWalkthrough
-				}
-				showAnnouncement={showAnnouncement}
-				showHistoryView={navigateToHistory}
-			/>
+			</div>
 		</div>
 	)
 }

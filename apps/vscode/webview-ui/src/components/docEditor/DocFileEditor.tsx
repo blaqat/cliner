@@ -51,11 +51,20 @@ function pathsOf(value: unknown): string {
 }
 
 /**
- * A rule, workflow or skill in the doc editor, inside the Rules overlay:
+ * A rule, workflow or skill in the doc editor, inside the Rules overlay or its full page:
  * front matter as fields (never YAML), the body with Preview / Edit. Back
- * returns to the list; the on/off switch stays on the list row.
+ * returns to the list; the on/off switch stays on the list row. `onOpenFullPage`
+ * (in the overlay) opens it as a full page, edits and all.
  */
-export function DocFileEditor({ target, onBack }: { target: DocFileTarget; onBack: () => void }) {
+export function DocFileEditor({
+	target,
+	onBack,
+	onOpenFullPage,
+}: {
+	target: DocFileTarget
+	onBack: () => void
+	onOpenFullPage?: () => void
+}) {
 	const [doc, setDoc] = useState<{ body: string; fields: Record<string, unknown>; revision: string; readOnlyReason: string }>()
 	const [fields, setFields] = useState<Record<string, unknown>>({})
 	// The paths field as typed ("a, b,"), so the caret never jumps while it's parsed into a list.
@@ -99,6 +108,17 @@ export function DocFileEditor({ target, onBack }: { target: DocFileTarget; onBac
 					<span aria-hidden className="codicon codicon-go-to-file text-[11px]!" />
 					Open as file
 				</Button>
+				{onOpenFullPage && (
+					<Button
+						aria-label={`Open ${docTitle(target)} as a full page`}
+						data-testid="doc-file-full-page"
+						onClick={onOpenFullPage}
+						size="xs"
+						title="Open as a full page"
+						variant="ghost">
+						<span aria-hidden className="codicon codicon-screen-full text-[11px]!" />
+					</Button>
+				)}
 			</div>
 			{error && (
 				<InlineNotice

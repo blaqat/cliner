@@ -2,6 +2,8 @@ import type { HistoryItem } from "@shared/HistoryItem"
 import type { TaskGroupSummary } from "@shared/task-groups"
 import { threadTitle } from "@/components/chat/chat-view/utils/threadUtils"
 import { settingsPageForTarget } from "@/components/settings/settingsTargets"
+import { PANEL_TITLES, rulesItemName } from "@/components/topbar/panelHost"
+import type { RulesPanelItem, TopBarPanel } from "@/components/topbar/topBarPanels"
 
 /** A place the sidebar can show. Back walks a stack of these. */
 export type NavLocation =
@@ -16,6 +18,10 @@ export type NavLocation =
 	| { kind: "mcp" }
 	| { kind: "marketplace" }
 	| { kind: "worktrees" }
+	/** A title bar panel (MCP servers, Rules & workflows) as a full page. */
+	| { kind: "panel"; panel: TopBarPanel }
+	/** A rule, workflow or skill (or the share page) open on the Rules full page. */
+	| { kind: "panelItem"; panel: "rules"; item: RulesPanelItem }
 
 export const HOME: NavLocation = { kind: "home" }
 
@@ -57,6 +63,10 @@ export function locationKey(location: NavLocation): string {
 			return `task:${location.id}:${location.page}`
 		case "settings":
 			return `settings:${location.section ?? ""}`
+		case "panel":
+			return `panel:${location.panel}`
+		case "panelItem":
+			return `panel:${location.panel}:${location.item.kind === "doc" ? `doc:${location.item.target.path}` : "share"}`
 		default:
 			return location.kind
 	}
@@ -81,6 +91,8 @@ function resetAtHome(entries: NavLocation[]): NavLocation[] {
  * - Settings' pages count as one place: moving between them replaces the entry,
  *   so Back and Done leave Settings for where you were, with nothing to go Back
  *   to Settings for.
+ * - A panel item's page sits on its panel's page (added if missing); one item
+ *   replaces another.
  */
 export function pushLocation(entries: readonly NavLocation[], location: NavLocation): NavLocation[] {
 	const current = entries[entries.length - 1]
@@ -92,6 +104,16 @@ export function pushLocation(entries: readonly NavLocation[], location: NavLocat
 		if (entries.length === 1) return [location]
 	}
 	if (sameLocation(entries[entries.length - 2], location)) return entries.slice(0, -1)
+	// An item page always has its panel's page under it, so Back from the item reaches the panel's
+	// list (on the tab it was on) before leaving the panel, even when the item went full page
+	// straight from the overlay.
+	if (location.kind === "panelItem") {
+		const panel: NavLocation = { kind: "panel", panel: location.panel }
+		if (current?.kind === "panelItem" && current.panel === location.panel) {
+			return [...entries.slice(0, -1), location]
+		}
+		if (!sameLocation(current, panel)) return [...entries, panel, location].slice(-MAX_NAV_ENTRIES)
+	}
 	return [...entries, location].slice(-MAX_NAV_ENTRIES)
 }
 
@@ -199,5 +221,13 @@ export function describeLocation(
 			return { label: "Marketplace", icon: "extensions" }
 		case "worktrees":
 			return { label: "Worktrees", icon: "git-branch" }
+		case "panel":
+			return { label: PANEL_TITLES[location.panel].title, icon: PANEL_TITLES[location.panel].icon }
+		case "panelItem":
+			return {
+				label: rulesItemName(location.item),
+				icon: location.item.kind === "share" ? "package" : "file",
+				detail: PANEL_TITLES[location.panel].title,
+			}
 	}
 }

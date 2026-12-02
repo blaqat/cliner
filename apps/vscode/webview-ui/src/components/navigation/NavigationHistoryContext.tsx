@@ -6,6 +6,14 @@ import {
 	type SettingsNavigationTarget,
 	settingsPageForTarget,
 } from "@/components/settings/settingsTargets"
+import {
+	closeTopBarPage,
+	openTopBarPage,
+	type RulesPanelItem,
+	type TopBarPanel,
+	useRulesPanelItem,
+	useTopBarPage,
+} from "@/components/topbar/topBarPanels"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import {
 	backTarget,
@@ -14,6 +22,7 @@ import {
 	HOME,
 	jumpToLocation,
 	type LocationLabel,
+	locationKey,
 	type NavLocation,
 	popLocation,
 	pushLocation,
@@ -71,10 +80,16 @@ interface ViewState {
 	taskGroupView: { id: string; page: "home" | "notebook" } | null
 	threadId?: string
 	searchOpen: boolean
+	/** A title bar panel open as a full page, over everything else, with the Rules panel's open item. */
+	panelPage?: { panel: TopBarPanel; rulesItem?: RulesPanelItem }
 }
 
 /** The place on screen, in the order App and ChatView pick what to render. */
 export function deriveLocation(view: ViewState): NavLocation {
+	if (view.panelPage) {
+		const { panel, rulesItem } = view.panelPage
+		return panel === "rules" && rulesItem ? { kind: "panelItem", panel, item: rulesItem } : { kind: "panel", panel }
+	}
 	if (view.showSettings) return { kind: "settings", section: view.settingsSection }
 	if (view.showHistory) return { kind: "history" }
 	if (view.showMarketplace) return { kind: "marketplace" }
@@ -87,6 +102,17 @@ export function deriveLocation(view: ViewState): NavLocation {
 	if (view.threadId) return { kind: "thread", id: view.threadId }
 	if (view.searchOpen) return { kind: "search" }
 	return HOME
+}
+
+const EMPTY_VIEW: ViewState = {
+	showSettings: false,
+	showHistory: false,
+	showMarketplace: false,
+	showMcp: false,
+	showAccount: false,
+	showWorktrees: false,
+	taskGroupView: null,
+	searchOpen: false,
 }
 
 export const NavigationHistoryProvider = ({ children }: { children: React.ReactNode }) => {
@@ -106,6 +132,8 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 		taskHistory,
 		taskGroups,
 	} = state
+	const panelPage = useTopBarPage()
+	const rulesItem = useRulesPanelItem()
 	const [searchOpen, setSearchOpen] = useState(false)
 	const [settingsSection, setSettingsSection] = useState<string>()
 	const searchQueryRef = useRef("")
@@ -116,7 +144,8 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 
 	// Before SettingsView reports its tab, it opens on the requested one (or the first).
 	const section = settingsSection ?? settingsPageForTarget(settingsNavigationRequest?.target) ?? DEFAULT_SETTINGS_PAGE
-	const current = useMemo(
+	// Where you are under a full panel page.
+	const base = useMemo(
 		() =>
 			deriveLocation({
 				showSettings,
@@ -147,6 +176,19 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 			searchOpen,
 		],
 	)
+	const current = useMemo(
+		() => (panelPage ? deriveLocation({ ...EMPTY_VIEW, panelPage: { panel: panelPage, rulesItem } }) : base),
+		[panelPage, rulesItem, base],
+	)
+
+	// Going somewhere else (a title bar button, a thread opening) leaves the full panel page.
+	const baseKey = locationKey(base)
+	const lastBaseKeyRef = useRef(baseKey)
+	useEffect(() => {
+		if (lastBaseKeyRef.current === baseKey) return
+		lastBaseKeyRef.current = baseKey
+		closeTopBarPage()
+	}, [baseKey])
 
 	const [visited, setEntries] = useState<NavLocation[]>([current])
 	const entries = useMemo(() => withoutGoneThreads(visited, taskHistory ?? []), [visited, taskHistory])
@@ -168,6 +210,15 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 		const chat = chatRef.current
 		const threadOpen = !!actions.currentTaskItem
 		pendingRef.current = { location, until: Date.now() + RESTORE_WINDOW_MS }
+		if (location.kind === "panel") {
+			openTopBarPage(location.panel, null)
+			return
+		}
+		if (location.kind === "panelItem") {
+			openTopBarPage(location.panel, location.item)
+			return
+		}
+		closeTopBarPage()
 		switch (location.kind) {
 			case "settings":
 				actions.navigateToSettings(location.section as SettingsNavigationTarget | undefined)

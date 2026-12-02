@@ -12,7 +12,7 @@ import {
 	ToggleWorkflowRequest,
 } from "@shared/proto/cline/file"
 import { VSCodeLink } from "@vscode/webview-ui-toolkit/react"
-import React, { useEffect, useMemo, useState } from "react"
+import React, { useEffect, useLayoutEffect, useMemo, useState } from "react"
 import styled from "styled-components"
 import AutomationsPanel from "@/components/automations/AutomationsPanel"
 import { DocFileEditor, DocFileEditorContext, type DocFileTarget } from "@/components/docEditor/DocFileEditor"
@@ -21,8 +21,10 @@ import { ShareSkillsetPage } from "@/components/skills/ShareSkillsetPage"
 import { SkillsetToolbar } from "@/components/skills/SkillsetToolbar"
 import { type RulesTab, takeSkillsRequest, useSkillsetState } from "@/components/skills/skillsetStore"
 import { useSkillsetLibrary } from "@/components/skills/useSkillsetLibrary"
+import { setRulesPanelItem, useRulesPanelItem } from "@/components/topbar/topBarPanels"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import useRemoteConfigSettings from "@/hooks/useRemoteConfigSettings"
+import { cn } from "@/lib/utils"
 import { FileServiceClient } from "@/services/grpc-client"
 import { isMacOSOrLinux } from "@/utils/platformUtils"
 import HookRow from "./HookRow"
@@ -30,16 +32,22 @@ import NewRuleRow from "./NewRuleRow"
 import RuleRow from "./RuleRow"
 import RulesToggleList from "./RulesToggleList"
 
+const openRulesDoc = (target: DocFileTarget) => setRulesPanelItem({ kind: "doc", target })
+const closeRulesItem = () => setRulesPanelItem(undefined)
+
 /**
  * Rules, hooks, skills, workflows and automations. Shown in the overlay the view title bar's Rules &
- * workflows button opens; it refreshes from disk while mounted, so it should only be rendered
- * while open. `onUseScript` is the Automations tab's Run (starts `/name` in the composer);
- * `onEditAutomation` opens the builder.
+ * workflows button opens, or as a full page; it refreshes from disk while mounted, so it should only
+ * be rendered while shown. `onUseScript` is the Automations tab's Run (starts `/name` in the
+ * composer); `onEditAutomation` opens the builder. `onOpenFullPage` (overlay only) opens the panel,
+ * with its open item, as a full page.
  */
 const ClineRulesPanel: React.FC<{
 	onUseScript?: (name: string) => void
 	onEditAutomation?: (target: { path?: string; describe?: boolean }) => void
-}> = ({ onUseScript, onEditAutomation }) => {
+	presentation?: "overlay" | "page"
+	onOpenFullPage?: () => void
+}> = ({ onUseScript, onEditAutomation, presentation = "overlay", onOpenFullPage }) => {
 	const {
 		globalClineRulesToggles = {},
 		localClineRulesToggles = {},
@@ -71,10 +79,17 @@ const ClineRulesPanel: React.FC<{
 	// A skillset toast's View (or Share…) can ask for a tab before the panel opens; take it once.
 	const [initialRequest] = useState(() => takeSkillsRequest())
 	const [currentView, setCurrentView] = useState<RulesTab>(initialRequest?.tab ?? "rules")
-	// A rule, workflow or skill open in the doc editor, in place of the list (Back returns).
-	const [editing, setEditing] = useState<DocFileTarget>()
-	// The Share a skillset page, in place of the list (Back returns).
-	const [sharing, setSharing] = useState(!!initialRequest?.share)
+	// A rule, workflow or skill open in the doc editor, or the Share a skillset page, in place of the
+	// list (Back returns). Kept outside the panel so navigation history can open and close it.
+	const openItem = useRulesPanelItem()
+	const editing = openItem?.kind === "doc" ? openItem.target : undefined
+	const sharing = openItem?.kind === "share"
+	// biome-ignore lint/correctness/useExhaustiveDependencies: once, for the request the panel opened with
+	useLayoutEffect(() => {
+		if (initialRequest?.share) setRulesPanelItem({ kind: "share" })
+		// A panel opened later starts on its list.
+		return () => setRulesPanelItem(undefined)
+	}, [])
 	// The set a toast's View came from: its New strip comes first and is outlined.
 	const [highlightSetId, setHighlightSetId] = useState(initialRequest?.setId)
 	const pendingRequest = useSkillsetState((state) => state.request)
@@ -82,9 +97,8 @@ const ClineRulesPanel: React.FC<{
 		if (!pendingRequest) return
 		const request = takeSkillsRequest()
 		if (!request) return
-		setEditing(undefined)
+		setRulesPanelItem(request.share ? { kind: "share" } : undefined)
 		setCurrentView(request.tab)
-		setSharing(!!request.share)
 		if (request.setId) setHighlightSetId(request.setId)
 	}, [pendingRequest])
 	const skillsOrWorkflows = currentView === "skills" || currentView === "workflows"
@@ -102,8 +116,7 @@ const ClineRulesPanel: React.FC<{
 		[skillsetLibrary],
 	)
 	const switchTab = (view: RulesTab) => {
-		setEditing(undefined)
-		setSharing(false)
+		setRulesPanelItem(undefined)
 		setCurrentView(view)
 	}
 
@@ -421,10 +434,11 @@ const ClineRulesPanel: React.FC<{
 	}
 
 	return (
-		<DocFileEditorContext.Provider value={setEditing}>
-			<div className="flex min-h-0 flex-1 flex-col" data-testid="rules-panel">
-				{/* Only the tabs stay fixed; the explanation scrolls with the list so a short window still shows content. */}
-				<div className="flex-shrink-0 px-3 pt-2">
+		<DocFileEditorContext.Provider value={openRulesDoc}>
+			<div className="flex min-h-0 flex-1 flex-col" data-presentation={presentation} data-testid="rules-panel">
+				{/* Only the tabs stay fixed; the explanation scrolls with the list so a short window still shows content.
+				    An item open as a full page is the whole page: no tabs. */}
+				<div className={cn("flex-shrink-0 px-3 pt-2", presentation === "page" && openItem && "hidden")}>
 					{/* Tabs container */}
 					<div className="mb-2.5 flex justify-between overflow-hidden">
 						<div className="flex flex-wrap gap-px border-b border-solid border-x-0 border-t-0 border-(--vscode-panel-border)">
@@ -451,8 +465,15 @@ const ClineRulesPanel: React.FC<{
 
 				{/* Scrollable content area */}
 				<div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3" data-testid="rules-panel-scroll">
-					{editing && <DocFileEditor key={editing.path} onBack={() => setEditing(undefined)} target={editing} />}
-					{sharing && !editing && <ShareSkillsetPage onBack={() => setSharing(false)} />}
+					{editing && (
+						<DocFileEditor
+							key={editing.path}
+							onBack={closeRulesItem}
+							onOpenFullPage={onOpenFullPage}
+							target={editing}
+						/>
+					)}
+					{sharing && <ShareSkillsetPage onBack={closeRulesItem} />}
 					<div className={editing || sharing ? "hidden" : undefined}>
 						{/* Remote config banner */}
 						{(currentView === "rules" && hasRemoteRules) ||
@@ -509,7 +530,10 @@ const ClineRulesPanel: React.FC<{
 						</div>
 						{skillsOrWorkflows && (
 							<>
-								<SkillsetToolbar onAdded={setHighlightSetId} onShare={() => setSharing(true)} />
+								<SkillsetToolbar
+									onAdded={setHighlightSetId}
+									onShare={() => setRulesPanelItem({ kind: "share" })}
+								/>
 								<NewSkillsStrip
 									highlightSetId={highlightSetId}
 									onChanged={() => void refreshSkillsetLibrary()}
