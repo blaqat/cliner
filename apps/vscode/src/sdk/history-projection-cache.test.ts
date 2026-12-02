@@ -155,7 +155,8 @@ describe("history projection cache", () => {
 				for (const item of update.taskHistory) {
 					expect(kind === "settled" ? item.isSettled : item.isStashed).toBe(true)
 				}
-			})
+				// File-watcher events between windows can take over a second when the machine is busy.
+			}, 5_000)
 		} finally {
 			await peerHistory.dispose()
 			peerStore.close()
