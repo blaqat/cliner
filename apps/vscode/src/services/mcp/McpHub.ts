@@ -54,6 +54,8 @@ import { augmentMcpTimeoutError, resolveMcpServerTimeoutMs } from "./timeout"
 import type { McpConnection, McpServerConfig, Transport } from "./types"
 
 type McpServerStartReason = "initial" | "restart" | "reconnect" | "config_changed"
+/** Whether an attempt's McpServerStart hook ran, and how many connection retries followed it. */
+type StartHookState = { ran: boolean; retries: number }
 
 function stableJsonStringify(value: unknown): string {
 	if (value === undefined) {
@@ -410,7 +412,7 @@ export class McpHub {
 			return this.connectToServer(name, config, source, "config_changed")
 		}
 		const controller = new AbortController()
-		const attempt = this.connectToServerOnce(name, config, source, controller.signal, reason)
+		const attempt = this.connectAfterStartHook(name, config, source, controller.signal, reason)
 		this.connectingServers.set(name, { config, promise: attempt, controller })
 		try {
 			await attempt
@@ -419,12 +421,53 @@ export class McpHub {
 		}
 	}
 
+	/**
+	 * A McpServerStart hook often launches the server itself, and the server can take a few seconds to
+	 * listen. So once a hook has run, a failed connection is retried after these waits, without running the
+	 * hook again. Servers without a hook fail at once, as before.
+	 */
+	static readonly START_HOOK_RETRY_DELAYS_MS = [1000, 3000, 7000]
+
+	private async connectAfterStartHook(
+		name: string,
+		config: z.infer<typeof ServerConfigSchema>,
+		source: "rpc" | "internal",
+		signal: AbortSignal,
+		reason: McpServerStartReason,
+	): Promise<void> {
+		const delays = McpHub.START_HOOK_RETRY_DELAYS_MS
+		const startHook: StartHookState = { ran: false, retries: 0 }
+		for (;;) {
+			try {
+				return await this.connectToServerOnce(name, config, source, signal, reason, startHook)
+			} catch (error) {
+				if (signal.aborted || McpHub.startHookRetriesLeft(startHook) === 0) throw error
+				const delay = delays[startHook.retries++]
+				Logger.log(
+					`[MCP] "${name}" isn't answering after its McpServerStart hook; retry ${startHook.retries} of ${delays.length} in ${delay / 1000}s`,
+				)
+				await this.waitBeforeStartHookRetry(delay, signal)
+				if (signal.aborted) return
+			}
+		}
+	}
+
+	private static startHookRetriesLeft(startHook: StartHookState): number {
+		return startHook.ran ? McpHub.START_HOOK_RETRY_DELAYS_MS.length - startHook.retries : 0
+	}
+
+	/** Resolves early when the attempt is cancelled (the server was deleted, disabled or edited). */
+	private async waitBeforeStartHookRetry(ms: number, signal: AbortSignal): Promise<void> {
+		await setTimeoutPromise(ms, undefined, { signal }).catch(() => {})
+	}
+
 	private async connectToServerOnce(
 		name: string,
 		config: z.infer<typeof ServerConfigSchema>,
 		source: "rpc" | "internal",
 		signal: AbortSignal,
 		reason: McpServerStartReason,
+		startHook: StartHookState = { ran: false, retries: 0 },
 	): Promise<void> {
 		// Remove existing connection if it exists (should never happen, the connection should be deleted beforehand)
 		this.connections = this.connections.filter((conn) => conn.server.name !== name)
@@ -505,7 +548,7 @@ export class McpHub {
 
 			// Expand environment variables in config before using it
 			const expandedConfig = expandEnvironmentVariables(config)
-			if (getHooksEnabledSafe(StateManager.get().getGlobalSettingsKey("hooksEnabled"))) {
+			if (!startHook.ran && getHooksEnabledSafe(StateManager.get().getGlobalSettingsKey("hooksEnabled"))) {
 				const runner = await new HookFactory().createWithStreaming("McpServerStart", undefined, signal)
 				if (signal.aborted) return
 				if (!runner.isNoOp) {
@@ -536,6 +579,7 @@ export class McpHub {
 						return
 					}
 					this.connections = this.connections.filter((conn) => conn !== pendingConnection)
+					startHook.ran = true
 				}
 			}
 			if (signal.aborted) return
@@ -932,8 +976,22 @@ export class McpHub {
 				}
 				this.connections.push(connection)
 			}
+			if (McpHub.startHookRetriesLeft(startHook) > 0) {
+				// Still starting: the row keeps saying "connecting" through the retries.
+				connection.server.status = "connecting"
+				connection.server.error = ""
+				await this.notifyWebviewOfServerChanges()
+				throw error
+			}
 			connection.server.status = "disconnected"
 			connection.server.error = ""
+			if (startHook.retries > 0) {
+				const waited = McpHub.START_HOOK_RETRY_DELAYS_MS.slice(0, startHook.retries).reduce((sum, ms) => sum + ms, 0)
+				this.appendErrorMessage(
+					connection,
+					`Not reachable after the McpServerStart hook: tried ${startHook.retries + 1} times over ${waited / 1000}s.`,
+				)
+			}
 			const message = error instanceof Error ? error.message : String(error)
 			const tail = HookExecutionError.isHookError(error) ? error.errorInfo.stderr?.slice(-4000).trim() : undefined
 			this.appendErrorMessage(connection, tail ? `${message}\n${tail}` : message)

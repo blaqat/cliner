@@ -178,6 +178,82 @@ describe("McpHub McpServerStart hook", () => {
 		await (hub as any).connectToServer("disabled", { ...config(), disabled: true }, "internal")
 		expect(create.callCount).toBe(0)
 	})
+	describe("retrying after the hook started the server", () => {
+		function recordWaits(hub: McpHub, onWait?: (ms: number) => Promise<void> | void) {
+			const waits: number[] = []
+			const statuses: string[] = []
+			sandbox.stub(hub as any, "waitBeforeStartHookRetry").callsFake(async (ms: unknown) => {
+				waits.push(ms as number)
+				statuses.push(hub.connections.find((conn) => conn.server.name === "test")?.server.status ?? "none")
+				await onWait?.(ms as number)
+			})
+			return { waits, statuses }
+		}
+		it("retries after 1s, then 3s, without running the hook again", async () => {
+			const hub = createHub()
+			const { waits, statuses } = recordWaits(hub)
+			const connect = sandbox.stub(Client.prototype, "connect")
+			connect.onFirstCall().rejects(new Error("fetch failed"))
+			connect.onSecondCall().rejects(new Error("fetch failed"))
+			connect.onThirdCall().resolves()
+			await (hub as any).connectToServer("test", config(), "internal")
+			expect(connect.callCount).toBe(3)
+			expect(run.callCount).toBe(1)
+			expect(waits).toEqual([1000, 3000])
+			// The row says it's still connecting while it waits, not failed.
+			expect(statuses).toEqual(["connecting", "connecting"])
+			expect(hub.connections[0].server).toMatchObject({ status: "connected", error: "" })
+		})
+		it("gives up after 1s, 3s and 7s and says how long it tried", async () => {
+			const hub = createHub()
+			const { waits } = recordWaits(hub)
+			const connect = sandbox.stub(Client.prototype, "connect").rejects(new Error("fetch failed"))
+			await expect((hub as any).connectToServer("test", config(), "internal")).rejects.toThrow("fetch failed")
+			expect(connect.callCount).toBe(4)
+			expect(run.callCount).toBe(1)
+			expect(waits).toEqual([1000, 3000, 7000])
+			expect(hub.connections).toHaveLength(1)
+			expect(hub.connections[0].server.status).toBe("disconnected")
+			expect(hub.connections[0].server.error).toContain("tried 4 times over 11s")
+			expect(hub.connections[0].server.error).toContain("fetch failed")
+		})
+		it("fails at once when no hook ran", async () => {
+			const hub = createHub()
+			const { waits } = recordWaits(hub)
+			create.resolves({ isNoOp: true, run })
+			const connect = sandbox.stub(Client.prototype, "connect").rejects(new Error("fetch failed"))
+			await expect((hub as any).connectToServer("test", config(), "internal")).rejects.toThrow("fetch failed")
+			expect(connect.callCount).toBe(1)
+			expect(waits).toEqual([])
+		})
+		it("doesn't retry when the hook itself failed", async () => {
+			const hub = createHub()
+			const { waits } = recordWaits(hub)
+			run.resolves({ errorMessage: "Refresh failed" })
+			const connect = sandbox.stub(Client.prototype, "connect").resolves()
+			await expect((hub as any).connectToServer("test", config(), "internal")).rejects.toThrow("Refresh failed")
+			expect(connect.callCount).toBe(0)
+			expect(waits).toEqual([])
+		})
+		it("stops retrying when the server is deleted while it waits", async () => {
+			const hub = createHub()
+			recordWaits(hub, () => hub.deleteConnection("test"))
+			const connect = sandbox.stub(Client.prototype, "connect").rejects(new Error("fetch failed"))
+			await (hub as any).connectToServer("test", config(), "internal")
+			expect(connect.callCount).toBe(1)
+			expect(hub.connections).toHaveLength(0)
+		})
+		it("a wait ends early when the attempt is cancelled", async () => {
+			const hub = createHub()
+			const controller = new AbortController()
+			const started = Date.now()
+			const waiting = (hub as any).waitBeforeStartHookRetry(60_000, controller.signal)
+			controller.abort()
+			await waiting
+			expect(Date.now() - started).toBeLessThan(1000)
+			expect(McpHub.START_HOOK_RETRY_DELAYS_MS).toEqual([1000, 3000, 7000])
+		})
+	})
 	it("ignores obsolete startHook keys in flat and nested settings, even malformed ones", () => {
 		for (const transport of [{ command: "server" }, { transport: { type: "stdio", command: "server" } }]) {
 			expect(ServerConfigSchema.parse({ ...transport, startHook: "obsolete" })).not.toHaveProperty("startHook")
