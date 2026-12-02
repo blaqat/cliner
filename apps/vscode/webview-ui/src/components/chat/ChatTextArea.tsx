@@ -1394,16 +1394,17 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		const styledSource = useMemo(
 			() =>
 				new StyledSourceRenderer(
-					makeTokenFinder((name) =>
-						validateSlashCommand(
-							name,
-							localWorkflowToggles,
-							globalWorkflowToggles,
-							remoteWorkflowToggles,
-							remoteConfigSettings?.remoteGlobalWorkflows,
-							undefined,
-							scriptCommands,
-						),
+					makeTokenFinder(
+						(name) =>
+							!!validateSlashCommand(
+								name,
+								localWorkflowToggles,
+								globalWorkflowToggles,
+								remoteWorkflowToggles,
+								remoteConfigSettings?.remoteGlobalWorkflows,
+								undefined,
+								scriptCommands,
+							),
 					),
 				),
 			[localWorkflowToggles, globalWorkflowToggles, remoteWorkflowToggles, remoteConfigSettings, scriptCommands],

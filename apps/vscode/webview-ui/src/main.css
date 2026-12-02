@@ -196,9 +196,11 @@ vscode-dropdown::part(listbox) {
 .composer-ss-input::placeholder {
 	color: var(--vscode-input-placeholderForeground);
 }
-/* Selected text is drawn by the textarea, over the selection color. */
+/* Selected text is drawn by the textarea, so it needs a color that reads on the
+ * selection: the theme's pair (high contrast selects white-on-black as black-on-white). */
 .composer-ss-input::selection {
-	color: var(--vscode-input-foreground);
+	color: var(--vscode-editor-selectionForeground, var(--vscode-input-foreground));
+	background-color: var(--vscode-editor-selectionBackground);
 }
 /* IME: the textarea draws the text being composed; the layer hides its copy. */
 .composer-ss-input[data-composing] {
@@ -216,15 +218,17 @@ vscode-dropdown::part(listbox) {
 .composer-ss-layer .mention-context-textarea-highlight {
 	color: inherit;
 }
+/* Some themes (Light Modern) give descriptions the text color, so thin it out too. */
 .composer-ss-layer .ss-m {
-	color: var(--vscode-descriptionForeground);
+	color: color-mix(in srgb, var(--vscode-descriptionForeground) 60%, transparent);
 }
 .composer-ss-layer .ss-b,
 .composer-ss-layer .ss-h {
 	-webkit-text-stroke: 0.04em currentColor;
 }
+/* No width-neutral italic exists (real italic faces have other advances), so italics are a color. */
 .composer-ss-layer .ss-i {
-	color: var(--vscode-textPreformat-foreground);
+	color: var(--vscode-charts-purple);
 }
 .composer-ss-layer .ss-s {
 	text-decoration: line-through;
