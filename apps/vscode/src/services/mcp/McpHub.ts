@@ -54,8 +54,8 @@ import { augmentMcpTimeoutError, resolveMcpServerTimeoutMs } from "./timeout"
 import type { McpConnection, McpServerConfig, Transport } from "./types"
 
 type McpServerStartReason = "initial" | "restart" | "reconnect" | "config_changed"
-/** Whether an attempt's McpServerStart hook ran, and how many connection retries followed it. */
-type StartHookState = { ran: boolean; retries: number }
+/** Whether an attempt's McpServerStart hook ran, when it finished, and how many connection retries followed it. */
+type StartHookState = { ran: boolean; retries: number; finishedAt?: number }
 
 function stableJsonStringify(value: unknown): string {
 	if (value === undefined) {
@@ -393,6 +393,7 @@ export class McpHub {
 	}
 
 	private connectionRevision = 0
+	private reconcilePass = 0
 	private connectingServers = new Map<
 		string,
 		{ config: McpServerConfig; promise: Promise<void>; controller: AbortController }
@@ -536,6 +537,10 @@ export class McpHub {
 
 		let attemptClient: Client | undefined
 		let attemptTransport: Transport | undefined
+		// Set when this attempt failed and another will follow. Its transport can still close or error late,
+		// and must not mark the next attempt's row by name.
+		let replaced = false
+		const ignoreTransportEvents = () => signal.aborted || replaced
 		const cancelled = async () => {
 			if (!signal.aborted) return false
 			await attemptClient?.close().catch(() => {})
@@ -580,6 +585,7 @@ export class McpHub {
 					}
 					this.connections = this.connections.filter((conn) => conn !== pendingConnection)
 					startHook.ran = true
+					startHook.finishedAt = Date.now()
 				}
 			}
 			if (signal.aborted) return
@@ -622,7 +628,7 @@ export class McpHub {
 					})
 
 					transport.onerror = async (error) => {
-						if (signal.aborted) return
+						if (ignoreTransportEvents()) return
 						Logger.error(`Transport error for "${name}":`, error)
 						const connection = this.findConnection(name, source)
 						if (connection) {
@@ -637,7 +643,7 @@ export class McpHub {
 					}
 
 					transport.onclose = async () => {
-						if (signal.aborted) return
+						if (ignoreTransportEvents()) return
 						const connection = this.findConnection(name, source)
 						if (connection) {
 							connection.server.status = "disconnected"
@@ -654,7 +660,7 @@ export class McpHub {
 					const stderrStream = transport.stderr
 					if (stderrStream) {
 						stderrStream.on("data", async (data: Buffer) => {
-							if (signal.aborted) return
+							if (ignoreTransportEvents()) return
 							const output = data.toString()
 							const isInfoLog = !/\berror\b/i.test(output)
 
@@ -714,7 +720,7 @@ export class McpHub {
 					})
 
 					transport.onerror = async (error) => {
-						if (signal.aborted) return
+						if (ignoreTransportEvents()) return
 						Logger.error(`Transport error for "${name}":`, error)
 						const connection = this.findConnection(name, source)
 						if (connection) {
@@ -788,7 +794,7 @@ export class McpHub {
 					})
 
 					transport.onerror = (error) => {
-						if (signal.aborted) return
+						if (ignoreTransportEvents()) return
 						return reconnectHandler.handleError(error)
 					}
 					break
@@ -977,6 +983,7 @@ export class McpHub {
 				this.connections.push(connection)
 			}
 			if (McpHub.startHookRetriesLeft(startHook) > 0) {
+				replaced = true
 				// Still starting: the row keeps saying "connecting" through the retries.
 				connection.server.status = "connecting"
 				connection.server.error = ""
@@ -986,10 +993,10 @@ export class McpHub {
 			connection.server.status = "disconnected"
 			connection.server.error = ""
 			if (startHook.retries > 0) {
-				const waited = McpHub.START_HOOK_RETRY_DELAYS_MS.slice(0, startHook.retries).reduce((sum, ms) => sum + ms, 0)
+				const seconds = Math.round((Date.now() - (startHook.finishedAt ?? Date.now())) / 1000)
 				this.appendErrorMessage(
 					connection,
-					`Not reachable after the McpServerStart hook: tried ${startHook.retries + 1} times over ${waited / 1000}s.`,
+					`Not reachable after the McpServerStart hook: tried ${startHook.retries + 1} times over ${seconds}s.`,
 				)
 			}
 			const message = error instanceof Error ? error.message : String(error)
@@ -1413,6 +1420,7 @@ export class McpHub {
 
 	async updateServerConnectionsRPC(newServers: Record<string, McpServerConfig>): Promise<void> {
 		this.isConnecting = true
+		const pass = (this.reconcilePass = (this.reconcilePass ?? 0) + 1)
 		this.removeAllFileWatchers()
 		const currentNames = new Set([
 			...this.connections.map((conn) => conn.server.name),
@@ -1430,6 +1438,9 @@ export class McpHub {
 
 		// Update or add servers
 		for (const [name, config] of Object.entries(newServers)) {
+			// A connect can take a while (a start hook, its retries). If newer settings arrived meanwhile, that
+			// pass owns the rest, so a server removed since isn't started from this older list.
+			if (pass !== this.reconcilePass) break
 			const currentConnection = this.connections.find((conn) => conn.server.name === name)
 
 			if (!currentConnection) {
@@ -1487,6 +1498,7 @@ export class McpHub {
 
 	async updateServerConnections(newServers: Record<string, McpServerConfig>): Promise<void> {
 		this.isConnecting = true
+		const pass = (this.reconcilePass = (this.reconcilePass ?? 0) + 1)
 		this.removeAllFileWatchers()
 		const currentNames = new Set([
 			...this.connections.map((conn) => conn.server.name),
@@ -1509,6 +1521,9 @@ export class McpHub {
 
 		// Update or add servers
 		for (const [name, config] of Object.entries(newServers)) {
+			// A connect can take a while (a start hook, its retries). If newer settings arrived meanwhile, that
+			// pass owns the rest, so a server removed since isn't started from this older list.
+			if (pass !== this.reconcilePass) break
 			const currentConnection = this.connections.find((conn) => conn.server.name === name)
 
 			if (!currentConnection) {

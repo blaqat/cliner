@@ -214,7 +214,7 @@ describe("McpHub McpServerStart hook", () => {
 			expect(waits).toEqual([1000, 3000, 7000])
 			expect(hub.connections).toHaveLength(1)
 			expect(hub.connections[0].server.status).toBe("disconnected")
-			expect(hub.connections[0].server.error).toContain("tried 4 times over 11s")
+			expect(hub.connections[0].server.error).toMatch(/tried 4 times over \d+s/)
 			expect(hub.connections[0].server.error).toContain("fetch failed")
 		})
 		it("fails at once when no hook ran", async () => {
@@ -242,6 +242,51 @@ describe("McpHub McpServerStart hook", () => {
 			await (hub as any).connectToServer("test", config(), "internal")
 			expect(connect.callCount).toBe(1)
 			expect(hub.connections).toHaveLength(0)
+		})
+		it("ignores a late error from the failed attempt's transport", async () => {
+			const hub = createHub()
+			const transports: any[] = []
+			recordWaits(hub, () => {
+				transports.push(hub.connections.find((conn) => conn.server.name === "test")?.transport)
+			})
+			const handleError = sandbox.stub(StreamableHttpReconnectHandler.prototype, "handleError").resolves()
+			const connect = sandbox.stub(Client.prototype, "connect")
+			connect.onFirstCall().rejects(new Error("fetch failed"))
+			connect.onSecondCall().resolves()
+			await (hub as any).connectToServer("test", config(), "internal")
+			expect(hub.connections[0].server.status).toBe("connected")
+			expect(transports[0]).toBeDefined()
+			expect(transports[0]).not.toBe(hub.connections[0].transport)
+			await transports[0].onerror?.(new Error("late"))
+			expect(handleError.callCount).toBe(0)
+			expect(hub.connections[0].server.status).toBe("connected")
+		})
+		it("a newer settings pass keeps an older one from starting a server it removed", async () => {
+			const hub = createHub()
+			sandbox.stub(hub as any, "clearOAuthForConnection").resolves()
+			let release!: () => void
+			const held = new Promise<void>((resolve) => {
+				release = resolve
+			})
+			let reachedA!: () => void
+			const atA = new Promise<void>((resolve) => {
+				reachedA = resolve
+			})
+			run.callsFake(async (input: any) => {
+				if (input.mcpServerStart.serverName === "a" && input.mcpServerStart.reason === "initial") {
+					reachedA()
+					await held
+				}
+				return { cancel: false }
+			})
+			sandbox.stub(Client.prototype, "connect").resolves()
+			const first = hub.updateServerConnections({ a: config(), b: config() })
+			await atA
+			await hub.updateServerConnections({ a: config() })
+			release()
+			await first
+			expect(run.getCalls().some((call) => call.args[0].mcpServerStart.serverName === "b")).toBe(false)
+			expect(hub.connections.map((conn) => conn.server.name)).toEqual(["a"])
 		})
 		it("a wait ends early when the attempt is cancelled", async () => {
 			const hub = createHub()
