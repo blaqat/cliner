@@ -40,7 +40,7 @@ import { mergeSideThreadNotes, sideThreadNotes } from "./side-thread-notes"
 import { isAsideThread } from "./task-groups/effective-task-group"
 import { mergeNotebookChangesMessages } from "./task-groups/notebook-changes"
 import { clineMessagesToTranscript, sdkMessagesToTranscript, type TranscriptEntry } from "./task-groups/thread-transcript"
-import { THREAD_TRANSCRIPT_BUDGET, ThreadTranscriptCache, transcriptFileStamp } from "./thread-transcript-cache"
+import { ThreadTranscriptCache, transcriptFileStamp } from "./thread-transcript-cache"
 import { type ProjectTranscript, ThreadTranscriptPrewarmer } from "./thread-transcript-prewarmer"
 import type { TranscriptSource } from "./thread-transcript-worker"
 import type { VscodeSessionHost } from "./vscode-session-host"
@@ -819,22 +819,38 @@ export class SdkTaskHistory {
 		}
 	}
 
+	/** Transcripts that didn't fit when warmed, so later passes don't project them again until there's room. */
+	private readonly warmRejected = new Map<string, { key: string; bytes: number }>()
+
 	async prewarmTranscripts(project: ProjectTranscript, waitForIdle: () => Promise<boolean>): Promise<void> {
-		const records = (await this.listAllLocalHistory()).filter(
-			(record) => !isStashed(record) && !this.isCloudTask(record.sessionId),
-		)
-		this.transcriptCache.retain(new Set(records.map((record) => record.sessionId)))
-		records.sort((a, b) => sessionRecordActivityTs(b) - sessionRecordActivityTs(a))
 		const legacy = new Map(this.readAllLegacyTaskHistory().map(({ item, dataDir }) => [item.id, dataDir]))
-		for (const record of records) {
+		// Keep only what warming needs. Whole records can carry long automation and notebook histories, and
+		// the queue lives across idle waits.
+		const queue = (await this.listAllLocalHistory())
+			.filter((record) => !isStashed(record) && !this.isCloudTask(record.sessionId))
+			.map((record) => {
+				const id = record.sessionId
+				const source: TranscriptSource | undefined =
+					this.transcriptSource(record) ??
+					(legacy.has(id) && !record.messagesPath
+						? { file: uiMessagesPath(id, legacy.get(id)), legacy: true }
+						: undefined)
+				return { id, activity: sessionRecordActivityTs(record), source }
+			})
+		legacy.clear()
+		const eligible = new Set(queue.map((entry) => entry.id))
+		this.transcriptCache.retain(eligible)
+		for (const id of this.warmRejected.keys()) if (!eligible.has(id)) this.warmRejected.delete(id)
+		queue.sort((a, b) => b.activity - a.activity)
+		for (const { id, source } of queue) {
 			if (!(await waitForIdle())) return
-			const id = record.sessionId
-			const source =
-				this.transcriptSource(record) ??
-				(legacy.has(id) && !record.messagesPath ? { file: uiMessagesPath(id, legacy.get(id)), legacy: true } : undefined)
 			if (!source) continue
 			const version = await this.transcriptVersion(source)
-			if (!version || version.bytes > THREAD_TRANSCRIPT_BUDGET || this.transcriptCache.has(id, version.key)) continue
+			if (!version || this.transcriptCache.has(id, version.key)) continue
+			// Rows take at least the file's size. A thread that can't fit is skipped; smaller ones behind it still warm.
+			const free = this.transcriptCache.freeBytes()
+			const rejected = this.warmRejected.get(id)
+			if (version.bytes > free || (rejected?.key === version.key && rejected.bytes > free)) continue
 			const rows = await project(source)
 			if (!rows?.length || !(await waitForIdle())) continue
 			if (this.transcriptCache.has(id, version.key)) continue
@@ -852,7 +868,8 @@ export class SdkTaskHistory {
 				const offset = minter.reserveIds(rows.reduce((max, row) => Math.max(max, row.ts), 0))
 				for (const row of rows) row.ts += offset
 			}
-			if (!this.transcriptCache.store(id, version.key, rows, true)) return
+			if (this.transcriptCache.store(id, version.key, rows, true)) this.warmRejected.delete(id)
+			else this.warmRejected.set(id, { key: version.key, bytes: this.transcriptCache.entryBytes(id, version.key, rows) })
 		}
 	}
 

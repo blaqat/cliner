@@ -337,6 +337,34 @@ describe("thread transcript cache", () => {
 		expect(f.host.readMessages).toHaveBeenCalledTimes(2)
 	})
 
+	it("skips a thread too big to warm, still warms the smaller ones behind it, and doesn't project it again", async () => {
+		const f = await fixture()
+		const budget = 6_000
+		;(f.history as unknown as { transcriptCache: ThreadTranscriptCache }).transcriptCache = new ThreadTranscriptCache(budget)
+		await f.create("small", { lastActivityTs: 100 })
+		const bigFile = await f.create("big", { lastActivityTs: 200 })
+		await writeFile(
+			bigFile,
+			JSON.stringify([
+				{ role: "user", content: "Question for big" },
+				{ role: "assistant", content: "x".repeat(2_900) },
+			]),
+		)
+		// The file fits the budget, but its rows don't.
+		expect((await readFile(bigFile)).length).toBeLessThan(budget)
+		const load = vi.fn(f.project)
+		await f.warm(load)
+		expect(load.mock.calls.map(([request]) => path.basename(request.file))).toEqual([
+			"big.messages.json",
+			"small.messages.json",
+		])
+		await f.coordinator.showTaskWithId("small")
+		expect(f.host.readMessages).not.toHaveBeenCalled()
+		load.mockClear()
+		await f.warm(load)
+		expect(load).not.toHaveBeenCalled()
+	})
+
 	it("keeps the newer click when a cold open is superseded by a warm open", async () => {
 		const f = await fixture()
 		await f.create("warm")

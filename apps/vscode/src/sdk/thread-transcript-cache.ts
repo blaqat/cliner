@@ -58,9 +58,18 @@ export class ThreadTranscriptCache {
 		return this.entries.get(id)?.version === version
 	}
 
+	/** Bytes left before warming would have to evict. */
+	freeBytes(): number {
+		return this.budget - this.bytes
+	}
+
+	entryBytes(id: string, version: string, rows: ClineMessage[]): number {
+		return estimatedBytes(rows) + 256 + id.length * 2 + version.length * 2
+	}
+
 	/** A foreground open may evict old entries. Warming keeps the newest working set. */
 	store(id: string, version: string, rows: ClineMessage[], background = false): boolean {
-		const bytes = estimatedBytes(rows) + 256 + id.length * 2 + version.length * 2
+		const bytes = this.entryBytes(id, version, rows)
 		const previous = this.entries.get(id)
 		if (bytes > this.budget || (background && this.bytes - (previous?.bytes ?? 0) + bytes > this.budget)) return false
 		this.evict(id)
