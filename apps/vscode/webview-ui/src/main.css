@@ -209,6 +209,14 @@ vscode-dropdown::part(listbox) {
 .composer-ss-layer {
 	color: var(--vscode-input-foreground);
 }
+/* index.css gives every element the base text size and line height; inside the
+ * layer each line and run must use the textarea's metrics, or glyphs drift. */
+.composer-ss-layer * {
+	font-family: inherit;
+	font-size: inherit;
+	line-height: inherit;
+	letter-spacing: inherit;
+}
 .composer-ss-layer[data-composing],
 .composer-ss-layer[data-composing] * {
 	color: transparent !important;
