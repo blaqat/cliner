@@ -1,8 +1,18 @@
-// Skillsets: a `name.skillset.zip` of skills and workflows that one person
-// saves and another drops on the Cline panel. Also the staged skill drafts the
-// agent proposes ("make this a skill"), reviewed in the same row as notes.
+export const SKILL_ITEM_KINDS = ["skill", "workflow", "rule", "hook", "automation"] as const
+export type SkillItemKind = (typeof SKILL_ITEM_KINDS)[number]
+export type AdditionalSkillItemKind = "rule" | "hook" | "automation"
 
-export type SkillItemKind = "skill" | "workflow"
+export const SKILL_ITEM_LABELS: Record<SkillItemKind, string> = {
+	skill: "Skill",
+	workflow: "Workflow",
+	rule: "Rule",
+	hook: "Hook",
+	automation: "Automation",
+}
+
+export function isSkillItemKind(value: unknown): value is SkillItemKind {
+	return SKILL_ITEM_KINDS.some((kind) => kind === value)
+}
 
 /** The file name suffix every skillset is saved with; a plain .zip is accepted too. */
 export const SKILLSET_SUFFIX = ".skillset.zip"
@@ -45,6 +55,10 @@ export interface SkillsetItem {
 	setId?: string
 }
 
+export type AdditionalSkillItem = Pick<SkillsetItem, "path" | "name" | "description" | "isGlobal" | "enabled"> & {
+	kind: AdditionalSkillItemKind
+}
+
 /** A set that was added, so "Remove all from this set" works later. */
 export interface InstalledSkillset {
 	id: string
@@ -62,6 +76,11 @@ export interface SkillsetImportResult {
 	fileName: string
 	skills: number
 	workflows: number
+	rules?: number
+	hooks?: number
+	automations?: number
+	/** Items that could not be added, with the reason. */
+	notAdded?: { kind: SkillItemKind; name: string; reason: string }[]
 	/** Identical copies of things the user already had. */
 	alreadyHad: number
 	/** Why nothing arrived (not a skillset, unsafe, too big). */
@@ -74,6 +93,9 @@ export interface SkillsetImportResult {
 export interface SkillsetLibrary {
 	skills: SkillsetItem[]
 	workflows: SkillsetItem[]
+	rules?: SkillsetItem[]
+	hooks?: SkillsetItem[]
+	automations?: SkillsetItem[]
 	sets: InstalledSkillset[]
 	hasWorkspace: boolean
 }
@@ -110,6 +132,8 @@ export interface SkillsetManifest {
 export interface SkillDraftMeta {
 	kind: SkillItemKind
 	scope: "global" | "workspace"
+	hookType?: string
+	validationError?: string
 	/** Extra files for a skill (scripts, references), relative to the skill folder. */
 	files?: { path: string; content: string }[]
 	/** Editing an existing skill or workflow: its SKILL.md / .md path. */

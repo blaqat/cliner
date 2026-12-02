@@ -22,6 +22,7 @@ import {
 import { getAllHooksDirs, getWindowWorkspaceRoots } from "../storage/disk"
 import { HookExecutionError } from "./HookError"
 import { HookProcess } from "./HookProcess"
+import { hookFileEnabled, hookTypeForName, listHookFiles } from "./utils"
 
 // Hook execution timeout (30 seconds)
 const HOOK_EXECUTION_TIMEOUT_MS = 30000
@@ -795,8 +796,7 @@ export class HookFactory {
 		if (!dir) {
 			return []
 		}
-		const script = await HookFactory.findHookInHooksDir(hookName, dir)
-		return script ? [script] : []
+		return HookFactory.findHooksInDir(hookName, dir)
 	}
 
 	/**
@@ -855,7 +855,9 @@ export class HookFactory {
 		const { HookDiscoveryCache } = await import("./HookDiscoveryCache")
 		const cachedScripts = await HookDiscoveryCache.getInstance().get(hookName, hooksDirs)
 		const sessionScripts = await this.findSessionScripts(hookName)
-		const scripts = [...new Set([...cachedScripts, ...sessionScripts])]
+		const candidates = [...new Set([...cachedScripts, ...sessionScripts])]
+		const enabled = await Promise.all(candidates.map(hookFileEnabled))
+		const scripts = candidates.filter((_, index) => enabled[index])
 
 		const sessionDir = this.sessionHooksDir()
 		if (sessionDir && !hooksDirs.includes(sessionDir)) {
@@ -990,9 +992,18 @@ export class HookFactory {
 	 * @throws Error if an unexpected file system error occurs
 	 */
 	static async findHookInHooksDir(hookName: HookName, hooksDir: string): Promise<string | undefined> {
-		return process.platform === "win32"
+		const file = await (process.platform === "win32"
 			? HookFactory.findWindowsHook(hookName, hooksDir)
-			: HookFactory.findUnixHook(hookName, hooksDir)
+			: HookFactory.findUnixHook(hookName, hooksDir))
+		return file && (await hookFileEnabled(file)) ? file : undefined
+	}
+
+	static async findHooksInDir(hookName: HookName, hooksDir: string): Promise<string[]> {
+		const canonical = await HookFactory.findHookInHooksDir(hookName, hooksDir)
+		const copies = (await listHookFiles(hooksDir))
+			.filter((hook) => hook.enabled && hook.name !== hookName && hookTypeForName(hook.name) === hookName)
+			.map((hook) => hook.path)
+		return canonical ? [canonical, ...copies] : copies
 	}
 
 	/**

@@ -1,4 +1,13 @@
-import { looksRunnable, SKILLSET_HOW_TO, type SkillItemKind, type SkillsetManifest, slugifySkillName } from "@shared/skillsets"
+import { hookTypeForName } from "@core/hooks/utils"
+import {
+	looksRunnable,
+	SKILL_ITEM_KINDS,
+	SKILL_ITEM_LABELS,
+	SKILLSET_HOW_TO,
+	type SkillItemKind,
+	type SkillsetManifest,
+	slugifySkillName,
+} from "@shared/skillsets"
 import { fallbackDescription, isPrivateFile, parseSkillMarkdown } from "./skill-files"
 import type { ZipEntry } from "./zip"
 
@@ -27,7 +36,7 @@ function isNoise(entryPath: string): boolean {
 function stripCommonFolder(entries: ZipEntry[]): ZipEntry[] {
 	const first = entries[0]?.path.split("/")[0]
 	if (!first || entries.some((entry) => !entry.path.startsWith(`${first}/`))) return entries
-	if (["skills", "workflows"].includes(first)) return entries
+	if (SKILL_ITEM_KINDS.some((kind) => first === `${kind}s`)) return entries
 	// A single skill zipped as its folder keeps the folder: it names the skill.
 	if (entries.some((entry) => entry.path === `${first}/SKILL.md`)) return entries
 	return entries.map((entry) => ({ ...entry, path: entry.path.slice(first.length + 1) }))
@@ -83,22 +92,31 @@ export function parseSkillset(entries: ZipEntry[], fileName: string): ParsedSkil
 		const parts = entry.path.split("/")
 		if (parts[0] === "skills" && parts.length >= 3) {
 			addTo(parts[1], { path: parts.slice(2).join("/"), data: entry.data, mode: entry.mode })
-		} else if (parts[0] === "workflows" && parts.length === 2 && /\.md$/i.test(parts[1])) {
-			const name = slugifySkillName(parts[1].replace(/\.md$/i, ""))
-			if (!name || isPrivateFile(parts[1])) continue
-			const text = entry.data.toString("utf8")
-			items.push({
-				kind: "workflow",
-				name,
-				description: fallbackDescription(parseSkillMarkdown(text).body, name),
-				files: [{ path: `${name}.md`, data: entry.data, mode: entry.mode }],
-				runsCode: false,
-			})
-		} else if (rootSkill && parts[0] !== "skills" && parts[0] !== "workflows") {
-			if (entry.path === "skillset.json" || entry.path === "README.txt") continue
-			addTo(`\0${baseName}`, { path: entry.path, data: entry.data, mode: entry.mode })
-		} else if (!rootSkill && parts.length >= 2 && parts[0] !== "skills" && parts[0] !== "workflows") {
-			addTo(parts[0], { path: parts.slice(1).join("/"), data: entry.data, mode: entry.mode })
+		} else {
+			const kind = SKILL_ITEM_KINDS.find((kind) => parts[0] === `${kind}s`)
+			if (kind) {
+				if (kind === "skill" || parts.length !== 2 || isPrivateFile(parts[1])) continue
+				const file = parts[1]
+				const hookName = file.replace(/\.ps1$/, "")
+				const name =
+					kind === "hook"
+						? hookTypeForName(hookName) && hookName
+						: /\.md$/i.test(file) && slugifySkillName(file.replace(/\.md$/i, ""))
+				if (!name) continue
+				items.push({
+					kind,
+					name,
+					description:
+						kind === "hook" ? "" : fallbackDescription(parseSkillMarkdown(entry.data.toString("utf8")).body, name),
+					files: [{ path: file, data: entry.data, mode: entry.mode }],
+					runsCode: kind === "hook",
+				})
+			} else if (rootSkill) {
+				if (entry.path === "skillset.json" || entry.path === "README.txt") continue
+				addTo(`\0${baseName}`, { path: entry.path, data: entry.data, mode: entry.mode })
+			} else if (parts.length >= 2) {
+				addTo(parts[0], { path: parts.slice(1).join("/"), data: entry.data, mode: entry.mode })
+			}
 		}
 	}
 	for (const [folder, files] of skillFolders) {
@@ -108,7 +126,7 @@ export function parseSkillset(entries: ZipEntry[], fileName: string): ParsedSkil
 	// Skills first, each kind by name; a name listed twice keeps the first.
 	const seen = new Set<string>()
 	const unique = items
-		.sort((a, b) => (a.kind === b.kind ? a.name.localeCompare(b.name) : a.kind === "skill" ? -1 : 1))
+		.sort((a, b) => SKILL_ITEM_KINDS.indexOf(a.kind) - SKILL_ITEM_KINDS.indexOf(b.kind) || a.name.localeCompare(b.name))
 		.filter((item) => {
 			const key = `${item.kind}:${item.name}`
 			if (seen.has(key)) return false
@@ -124,20 +142,25 @@ export function parseSkillset(entries: ZipEntry[], fileName: string): ParsedSkil
 
 /** The README.txt inside every saved set: what it is and how to add it. */
 export function skillsetReadme(manifest: SkillsetManifest): string {
-	const skills = manifest.items.filter((item) => item.kind === "skill")
-	const workflows = manifest.items.filter((item) => item.kind === "workflow")
 	const lines = [
 		`${manifest.name}: a Cline skillset`,
 		"",
 		...(manifest.description ? [manifest.description, ""] : []),
 		SKILLSET_HOW_TO,
 		"",
-		"New skills and workflows arrive switched off. Turn them on in Rules & workflows › Skills once you've looked inside.",
+		"New items arrive switched off. Review and turn them on in Rules & workflows › Skills.",
 		"",
-		...(skills.length
-			? ["Skills:", ...skills.map((item) => `  - ${item.name}${item.description ? `: ${item.description}` : ""}`), ""]
-			: []),
-		...(workflows.length ? ["Workflows:", ...workflows.map((item) => `  - /${item.name}`), ""] : []),
 	]
+	for (const kind of SKILL_ITEM_KINDS) {
+		const items = manifest.items.filter((item) => item.kind === kind)
+		if (!items.length) continue
+		lines.push(`${SKILL_ITEM_LABELS[kind]}s:`)
+		for (const item of items) {
+			lines.push(
+				`  - ${kind === "workflow" || kind === "automation" ? "/" : ""}${item.name}${item.description ? `: ${item.description}` : ""}`,
+			)
+		}
+		lines.push("")
+	}
 	return `${lines.join("\n").trimEnd()}\n`
 }

@@ -1,6 +1,14 @@
 import { StringRequest } from "@shared/proto/cline/common"
 import { ExportSkillsetRequest } from "@shared/proto/cline/skillset"
-import { SKILLSET_HOW_TO, type SkillsetExportResult, type SkillsetItem, slugifySkillName } from "@shared/skillsets"
+import {
+	SKILL_ITEM_KINDS,
+	SKILL_ITEM_LABELS,
+	SKILLSET_HOW_TO,
+	type SkillItemKind,
+	type SkillsetExportResult,
+	type SkillsetItem,
+	slugifySkillName,
+} from "@shared/skillsets"
 import { useMemo, useState } from "react"
 import { InlineNotice } from "@/components/common/InlineNotice"
 import { Button } from "@/components/ui/button"
@@ -22,10 +30,11 @@ export function revealLabel(): string {
 }
 
 /** The line Copy how-to puts on the clipboard, to paste next to the file. */
-export function howToText(result: SkillsetExportResult, name: string, skills: number, workflows: number): string {
-	const what = [skills ? plural(skills, "skill") : "", workflows ? plural(workflows, "workflow") : ""]
-		.filter(Boolean)
-		.join(" and ")
+export function howToText(result: SkillsetExportResult, name: string, items: SkillsetItem[]): string {
+	const what = SKILL_ITEM_KINDS.flatMap((kind) => {
+		const count = items.filter((item) => item.kind === kind).length
+		return count ? [plural(count, kind)] : []
+	}).join(", ")
 	return `Here's ${name}, ${what} for Cline. ${SKILLSET_HOW_TO.replace("the file", result.fileName ?? "the file")}`
 }
 
@@ -37,7 +46,9 @@ const key = (item: SkillsetItem) => `${item.kind}:${item.path}`
  * line that tells the receiver to hold Shift and drop it on Cline.
  */
 export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
-	const { library, error: loadError } = useSkillsetLibrary({ includeFiles: true })
+	const { library, error: loadError, refresh } = useSkillsetLibrary({ includeFiles: true })
+	const [filter, setFilter] = useState<SkillItemKind | "all">("all")
+	const [search, setSearch] = useState("")
 	const [picked, setPicked] = useState<Set<string>>(new Set())
 	const [name, setName] = useState("")
 	const [nameTouched, setNameTouched] = useState(false)
@@ -47,7 +58,21 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 	const [saved, setSaved] = useState<SkillsetExportResult>()
 	const [copied, setCopied] = useState(false)
 
-	const all = useMemo(() => [...(library?.skills ?? []), ...(library?.workflows ?? [])], [library])
+	const all = useMemo(() => SKILL_ITEM_KINDS.flatMap((kind) => library?.[`${kind}s`] ?? []), [library])
+	const words = search.trim().toLowerCase().split(/\s+/).filter(Boolean)
+	const visible = all.filter((item) => {
+		if (filter !== "all" && filter !== item.kind) return false
+		const haystack = [
+			item.kind,
+			item.name,
+			item.description,
+			item.path,
+			item.isGlobal ? "global all projects" : "this workspace",
+		]
+			.join(" ")
+			.toLowerCase()
+		return words.every((word) => haystack.includes(word))
+	})
 	const chosen = all.filter((item) => picked.has(key(item)))
 	// The name follows the first pick until the user types one.
 	const effectiveName = nameTouched ? name : (chosen[0]?.name ?? "")
@@ -96,8 +121,6 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 	)
 
 	if (saved) {
-		const skills = chosen.filter((item) => item.kind === "skill").length
-		const workflows = chosen.length - skills
 		return (
 			<div data-testid="share-skillset-saved">
 				{header}
@@ -122,12 +145,10 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 						</Button>
 						<Button
 							onClick={() => {
-								void navigator.clipboard
-									.writeText(howToText(saved, effectiveName, skills, workflows))
-									.then(() => {
-										setCopied(true)
-										setTimeout(() => setCopied(false), 1600)
-									})
+								void navigator.clipboard.writeText(howToText(saved, effectiveName, chosen)).then(() => {
+									setCopied(true)
+									setTimeout(() => setCopied(false), 1600)
+								})
 							}}
 							size="xs"
 							variant="secondary">
@@ -135,7 +156,7 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 						</Button>
 					</div>
 					<p className="m-0 mt-2 text-[11px] text-description">
-						Copy how-to copies a line to send with the file: {howToText(saved, effectiveName, skills, workflows)}
+						Copy how-to copies a line to send with the file: {howToText(saved, effectiveName, chosen)}
 					</p>
 					{saved.skipped && saved.skipped.length > 0 && (
 						<p className="m-0 mt-1.5 text-[11px] text-description">Left out: {saved.skipped.join(", ")}</p>
@@ -200,26 +221,55 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 			</label>
 			{loadError && (
 				<InlineNotice className="mb-2" tone="error">
-					Couldn't list your skills: {loadError}
+					Couldn’t list your items. {loadError}{" "}
+					<Button onClick={() => void refresh()} size="xs" variant="secondary">
+						Try again
+					</Button>
 				</InlineNotice>
 			)}
-			{!library && !loadError && <div className="text-[11px] text-description">Loading your skills and workflows…</div>}
+			{!library && !loadError && <div className="text-[11px] text-description">Loading your items…</div>}
 			{library && (
 				<>
-					<PickList
-						empty="No skills yet. Make one with New skill… on the Skills tab, or ask Cline: “can we make this a skill?”"
-						items={library.skills}
-						onToggle={toggle}
-						picked={picked}
-						title="Skills"
+					<input
+						aria-label="Search skillset items"
+						className={cn(FIELD_CLASS, "mb-2")}
+						onChange={(event) => setSearch(event.target.value)}
+						placeholder="Search items"
+						type="search"
+						value={search}
 					/>
-					<PickList
-						empty="No workflows yet."
-						items={library.workflows}
-						onToggle={toggle}
-						picked={picked}
-						title="Workflows"
-					/>
+					<div aria-label="Filter items by kind" className="mb-2 flex flex-wrap gap-1" role="group">
+						{(["all", ...SKILL_ITEM_KINDS] as const).map((kind) => (
+							<Button
+								aria-pressed={filter === kind}
+								className="rounded-full"
+								key={kind}
+								onClick={() => setFilter(kind)}
+								size="xs"
+								variant={filter === kind ? "default" : "secondary"}>
+								{kind === "all" ? "All" : `${SKILL_ITEM_LABELS[kind]}s`}
+							</Button>
+						))}
+					</div>
+					<PickList items={visible} onToggle={toggle} picked={picked} />
+					{!visible.length && (
+						<p className="m-0 mb-2 text-[11px] text-description">
+							{all.length ? "No items match. " : "Create an item in Rules & workflows before sharing. "}
+							<Button
+								onClick={
+									all.length
+										? () => {
+												setSearch("")
+												setFilter("all")
+											}
+										: onBack
+								}
+								size="xs"
+								variant="secondary">
+								{all.length ? "Clear filters" : "Back to Skills"}
+							</Button>
+						</p>
+					)}
 				</>
 			)}
 			<div className="sticky bottom-0 -mx-3 mt-2 border-0 border-t border-solid border-editor-group-border bg-menu px-3 pt-2 pb-1">
@@ -232,7 +282,7 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 							{runsCode > 0 && <RunsCodeChip label={`${runsCode} runs code`} />}
 						</>
 					) : (
-						<span>Pick at least one skill or workflow to save.</span>
+						<span>Pick at least one item to save.</span>
 					)}
 				</div>
 				<div
@@ -241,7 +291,7 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 						overLimit ? "text-(--vscode-editorWarning-foreground)" : "text-description",
 					)}>
 					{fileCount} files · {formatSize(bytes)} · limits: 400 files, 20 MB
-					{overLimit && ". Over the limit. Pick fewer skills or workflows."}
+					{overLimit && ". Over the limit. Pick fewer items."}
 				</div>
 				{skipped.length > 0 && (
 					<div className="mt-1 text-[11px] text-description">
@@ -263,11 +313,7 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 						onClick={() => void save()}
 						size="xs"
 						title={
-							!chosen.length
-								? "Pick at least one skill or workflow"
-								: !effectiveName.trim()
-									? "Name the skillset"
-									: undefined
+							!chosen.length ? "Pick at least one item" : !effectiveName.trim() ? "Name the skillset" : undefined
 						}>
 						{saving ? "Saving…" : "Save skillset…"}
 					</Button>
@@ -278,63 +324,51 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 }
 
 function PickList({
-	title,
 	items,
 	picked,
 	onToggle,
-	empty,
 }: {
-	title: string
 	items: SkillsetItem[]
 	picked: Set<string>
 	onToggle: (item: SkillsetItem) => void
-	empty: string
 }) {
-	const count = items.filter((item) => picked.has(key(item))).length
 	return (
 		<fieldset className="m-0 mb-3 min-w-0 border-0 p-0">
-			<legend className="mb-1 p-0 text-[11px] font-medium text-description">
-				{title}
-				{items.length > 0 && ` · ${count} of ${items.length}`}
-			</legend>
-			{items.length === 0 ? (
-				<p className="m-0 text-[11px] text-description">{empty}</p>
-			) : (
-				<ul className="m-0 flex list-none flex-col gap-px p-0">
-					{items.map((item) => {
-						const checked = picked.has(key(item))
-						return (
-							<li key={key(item)}>
-								<label
-									className={cn(
-										"flex min-w-0 cursor-pointer items-start gap-2 rounded-xs px-2 py-1.5 text-xs hover:bg-list-background-hover",
-										checked && "bg-(--vscode-list-inactiveSelectionBackground)",
-									)}>
-									<input
-										checked={checked}
-										className="m-0 mt-0.5 shrink-0 accent-(--vscode-button-background)"
-										onChange={() => onToggle(item)}
-										type="checkbox"
-									/>
-									<span className="flex min-w-0 flex-1 flex-col">
-										<span className="flex min-w-0 items-center gap-1.5">
-											<span className="min-w-0 truncate">
-												{item.kind === "workflow" ? `/${item.name}` : item.name}
-											</span>
-											{item.runsCode && <RunsCodeChip />}
+			<legend className="sr-only">Items to share</legend>
+			<ul className="m-0 flex list-none flex-col gap-px p-0">
+				{items.map((item) => {
+					const checked = picked.has(key(item))
+					return (
+						<li key={key(item)}>
+							<label
+								className={cn(
+									"flex min-w-0 cursor-pointer items-start gap-2 rounded-xs px-2 py-1.5 text-xs hover:bg-list-background-hover",
+									checked && "bg-(--vscode-list-inactiveSelectionBackground)",
+								)}>
+								<input
+									checked={checked}
+									className="m-0 mt-0.5 shrink-0 accent-(--vscode-button-background)"
+									onChange={() => onToggle(item)}
+									type="checkbox"
+								/>
+								<span className="flex min-w-0 flex-1 flex-col">
+									<span className="flex min-w-0 items-center gap-1.5">
+										<span className="min-w-0 truncate">
+											{item.kind === "workflow" ? `/${item.name}` : item.name}
 										</span>
-										<span className="truncate text-[11px] text-description">
-											{item.isGlobal ? "All projects" : "This workspace"}
-											{item.kind === "skill" && ` · ${plural(item.files.length, "file")}`}
-											{item.description ? ` · ${item.description}` : ""}
-										</span>
+										{item.runsCode && <RunsCodeChip />}
 									</span>
-								</label>
-							</li>
-						)
-					})}
-				</ul>
-			)}
+									<span className="truncate text-[11px] text-description">
+										{SKILL_ITEM_LABELS[item.kind]} · {item.isGlobal ? "All projects" : "This workspace"}
+										{item.kind === "skill" && ` · ${plural(item.files.length, "file")}`}
+										{item.description ? ` · ${item.description}` : ""}
+									</span>
+								</span>
+							</label>
+						</li>
+					)
+				})}
+			</ul>
 		</fieldset>
 	)
 }

@@ -65,9 +65,11 @@ describe("NotebookChangesRow", () => {
 		expect(screen.getByRole("button", { name: /^Plan/ })).toHaveTextContent("+1 −1")
 		expect(screen.queryByTestId("notebook-opened-change")).not.toBeInTheDocument()
 		open()
-		// An update opens on what changed, long unchanged runs folded.
+		// Older rows still carry the full unchanged text.
 		expect(screen.getByTestId("notebook-diff")).toHaveTextContent("old")
-		expect(screen.getByRole("button", { name: "Show 3 unchanged lines" })).toBeInTheDocument()
+		expect(screen.getByText("one")).toBeInTheDocument()
+		expect(screen.getByText("three")).toBeInTheDocument()
+		expect(screen.queryByRole("button", { name: /unchanged lines/ })).not.toBeInTheDocument()
 		// However long the note, it scrolls inside a capped box instead of taking over the chat.
 		expect(screen.getByTestId("notebook-change-body")).toHaveClass("max-h-[50vh]", "overflow-y-auto")
 		// The whole note, with the new line marked, is one click away.
@@ -76,6 +78,27 @@ describe("NotebookChangesRow", () => {
 		expect(screen.queryByTestId("notebook-diff")).not.toBeInTheDocument()
 		fireEvent.click(screen.getByRole("button", { name: "Show changes" }))
 		expect(screen.getByTestId("notebook-diff")).toBeInTheDocument()
+	})
+	it("blocks the row’s Keep for invalid automation and opens the proposal to fix it", () => {
+		const candidate = {
+			...payload,
+			taskGroupId: SKILL_DRAFTS_ID,
+			changes: [
+				{
+					...payload.changes[0],
+					slug: "automation-prep",
+					name: "prep",
+					skill: { kind: "automation", scope: "global", validationError: "Missing YAML frontmatter" },
+				},
+			],
+		}
+		const row = message(10, candidate)
+		mocks.state = { clineMessages: [row] }
+		render(<NotebookChangesRow message={row} />)
+		expect(screen.getByRole("button", { name: /^Keep$/ })).toBeDisabled()
+		fireEvent.click(screen.getByRole("button", { name: "Open prep" }))
+		expect(screen.getByRole("button", { name: "Keep prep" })).toBeDisabled()
+		expect(screen.getByRole("button", { name: "Drop prep" })).toBeEnabled()
 	})
 	it("shows the agent's summary and how many turns the row carries", () => {
 		const withSummary = { ...payload, turns: 2, changes: [{ ...payload.changes[0], summary: "Why the plan changed" }] }

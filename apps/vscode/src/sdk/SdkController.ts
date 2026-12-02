@@ -1,3 +1,4 @@
+import { getHooksEnabledSafe } from "@core/hooks/hooks-utils"
 import { useModelSettings } from "./model-settings/background"
 import { configuredActiveModel } from "./model-settings/legacy-settings"
 import { NextMessageModelSelections } from "./model-settings-resolver"
@@ -68,7 +69,7 @@ import { DeleteAllTaskHistoryCount, type GetTaskHistoryRequest, TaskHistoryArray
 import type { NotebookActionRequest } from "@shared/proto/cline/task_group"
 import type { ThreadWorktreeActionRequest } from "@shared/proto/cline/worktree"
 import { type SideThreadKind, sideThreadOwnMessages, sideThreadTitle } from "@shared/sideThreads"
-import { SKILL_DRAFTS_ID, type SkillItemKind } from "@shared/skillsets"
+import { isSkillItemKind, SKILL_DRAFTS_ID } from "@shared/skillsets"
 import type { Settings } from "@shared/storage/state-keys"
 import { type Mode } from "@shared/storage/types"
 import type { TelemetrySetting } from "@shared/TelemetrySetting"
@@ -6179,6 +6180,15 @@ export class Controller {
 			await this.postStateToWebview()
 			return {}
 		}
+		if (input.action === "skill_keep_hook_on") {
+			const pending = await this.notebookStore.readPendingReview(groupId, threadId)
+			if (groupId !== SKILL_DRAFTS_ID || pending?.changes.find((change) => change.slug === slug)?.skill?.kind !== "hook")
+				throw new Error("This hook is no longer waiting for review.")
+			if (!getHooksEnabledSafe(this.stateManager.getGlobalSettingsKey("hooksEnabled")))
+				throw new Error("Hooks are off. Turn them on in Settings › Tools.")
+			await this.applyNotebookChanges(threadId, groupId, revision, [{ slug, include: true }], true)
+			return {}
+		}
 		if (input.action === "skill_keep_theirs") {
 			const nextRevision = await this.notebookStore.acceptSkillConflict(groupId, threadId, revision, slug)
 			await this.applyNotebookChanges(threadId, groupId, nextRevision, [{ slug, include: true }])
@@ -6195,7 +6205,7 @@ export class Controller {
 				threadId,
 				slug,
 				{
-					kind: input.kind === "workflow" ? "workflow" : input.kind === "skill" ? "skill" : undefined,
+					kind: isSkillItemKind(input.kind) ? input.kind : undefined,
 					scope: input.kind ? (input.isGlobal ? "global" : "workspace") : undefined,
 					name: input.name || undefined,
 					description: input.description,
@@ -6274,27 +6284,31 @@ export class Controller {
 		taskGroupId: string,
 		revision: string,
 		items: { slug: string; include: boolean; editedContent?: string }[],
+		enableHook = false,
 	): Promise<void> {
 		const item = await this.taskHistory.findHistoryItem(threadId)
 		try {
 			if (taskGroupId === ABOUT_YOU_ID) await this.checkAboutYouCapForKeep(threadId, items)
 			const skillDrafts = taskGroupId === SKILL_DRAFTS_ID
 			// The thread's own folder (its worktree, if any), else the open workspace; never the no-workspace fallback.
-			const places = skillDrafts
-				? vscodeSkillDraftPlaces(
-						this.sessions?.getSession(threadId)?.startConfig?.cwd ||
-							(await HostProvider.workspace.getWorkspacePaths({}).catch(() => ({ paths: [] as string[] })))
-								.paths[0],
-					)
+			const workspace = skillDrafts
+				? (await HostProvider.workspace.getWorkspacePaths({}).catch(() => ({ paths: [] as string[] }))).paths[0]
 				: undefined
+			const folder = this.sessions?.getSession(threadId)?.startConfig?.cwd || workspace
+			const places = skillDrafts ? vscodeSkillDraftPlaces(folder, this.automations.store.forWorkspace(folder)) : undefined
 			const applied = await this.notebookStore.applyPendingChanges(taskGroupId, threadId, revision, items, {
 				threadTitle: item?.title ?? item?.task ?? "",
 				// Staged skills and workflows are written to their own folders, switched on.
 				...(places
 					? {
 							apply: (change, editedContent) =>
-								applySkillDraft(change, editedContent, places, (kind, itemPath, isGlobal) =>
-									this.enableKeptSkill(kind, itemPath, isGlobal, places.workspaceRoot),
+								applySkillDraft(
+									change,
+									editedContent,
+									places,
+									(kind, itemPath, isGlobal) =>
+										this.enableKeptSkill(kind, itemPath, isGlobal, places.workspaceRoot),
+									{ enableHook },
 								),
 						}
 					: {}),
@@ -6311,7 +6325,7 @@ export class Controller {
 
 	/** A skill or workflow the user kept from the review row starts switched on. */
 	private async enableKeptSkill(
-		kind: SkillItemKind,
+		kind: "skill" | "workflow",
 		itemPath: string,
 		isGlobal: boolean,
 		workspaceRoot?: string,

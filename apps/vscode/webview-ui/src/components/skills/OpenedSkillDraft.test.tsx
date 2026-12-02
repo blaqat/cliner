@@ -72,12 +72,9 @@ describe("OpenedSkillDraft body", () => {
 		expect(screen.queryByTestId("marked-note")).not.toBeInTheDocument()
 		// Only the words the edit added are highlighted.
 		expect(screen.getByText(", then tag it").tagName).toBe("MARK")
-		// Long unchanged runs fold and open in place.
-		const fold = screen.getByRole("button", { name: "Show 17 unchanged lines" })
-		// The ⋯ sits in the +/− gutter.
-		expect(fold).toHaveTextContent(/^⋯\s*17 unchanged lines$/)
-		fireEvent.click(fold)
+		expect(screen.getByText("1. Check item 1.")).toBeInTheDocument()
 		expect(screen.getByText("40. Check item 40.")).toBeInTheDocument()
+		expect(screen.queryByRole("button", { name: /unchanged lines/ })).not.toBeInTheDocument()
 
 		fireEvent.click(screen.getByRole("button", { name: "Show whole workflow" }))
 		expect(screen.getByTestId("marked-note")).toBeInTheDocument()
@@ -98,5 +95,54 @@ describe("OpenedSkillDraft body", () => {
 		)
 		expect(screen.getByTestId("marked-note")).toBeInTheDocument()
 		expect(screen.queryByRole("button", { name: /Show whole/ })).not.toBeInTheDocument()
+	})
+})
+
+describe("new proposal kinds", () => {
+	it("shows hooks as code and sends a separate action to turn them on", () => {
+		const hook: NotebookChange = {
+			...change,
+			content: "#!/bin/sh\n# Plain text",
+			skill: { scope: "global", kind: "hook", hookType: "TaskStart" },
+		}
+		const onAction = vi.fn()
+		const onKeep = vi.fn()
+		const onHooksSettings = vi.fn()
+		const props = { change: hook, hasWorkspace: true, onAction, onDrop: vi.fn(), onKeep, onHooksSettings, sending: false }
+		const view = render(<OpenedSkillDraft {...props} hooksEnabled={false} />)
+		expect(screen.getByText("Runs code")).toBeInTheDocument()
+		expect(screen.getByTestId("marked-code")).toHaveTextContent("# Plain text")
+		expect(screen.queryByRole("button", { name: "Keep and turn on" })).not.toBeInTheDocument()
+		fireEvent.click(screen.getByRole("button", { name: "Open hook settings" }))
+		expect(onHooksSettings).toHaveBeenCalled()
+		fireEvent.click(screen.getByRole("button", { name: "Keep release-checklist" }))
+		expect(onKeep).toHaveBeenCalled()
+
+		view.rerender(<OpenedSkillDraft {...props} hooksEnabled />)
+		fireEvent.click(screen.getByRole("button", { name: "Keep and turn on" }))
+		expect(onAction).toHaveBeenCalledWith("skill_keep_hook_on")
+	})
+
+	it("shows the parser error and can edit or drop an invalid automation", () => {
+		const onDrop = vi.fn()
+		render(
+			<OpenedSkillDraft
+				change={{
+					...change,
+					content: "oops",
+					skill: { kind: "automation", scope: "global", validationError: "Missing YAML frontmatter" },
+				}}
+				hasWorkspace
+				onAction={vi.fn()}
+				onDrop={onDrop}
+				onKeep={vi.fn()}
+				sending={false}
+			/>,
+		)
+		expect(screen.getByText(/Missing YAML frontmatter/)).toBeInTheDocument()
+		expect(screen.getByRole("button", { name: "Keep release-checklist" })).toBeDisabled()
+		fireEvent.click(screen.getByRole("button", { name: "Edit release-checklist" }))
+		expect(screen.getByRole("textbox", { name: "release-checklist body" })).toHaveValue("oops")
+		expect(screen.queryByRole("toolbar", { name: "Format" })).not.toBeInTheDocument()
 	})
 })

@@ -1,8 +1,27 @@
 import { type AgentTool, createTool } from "@cline/shared"
-import { SKILL_DRAFTS_ID, type SkillDraftMeta, type SkillItemKind, slugifySkillName } from "@shared/skillsets"
+import { HookDiscoveryCache } from "@core/hooks/HookDiscoveryCache"
+import {
+	hookFileName,
+	hookStatePath,
+	hookTypeForName,
+	isValidHookType,
+	setManagedHookEnabled,
+	VALID_HOOK_TYPES,
+} from "@core/hooks/utils"
+import {
+	isSkillItemKind,
+	SKILL_DRAFTS_ID,
+	SKILL_ITEM_KINDS,
+	type SkillDraftMeta,
+	type SkillItemKind,
+	slugifySkillName,
+} from "@shared/skillsets"
 import type { NotebookChange } from "@shared/task-groups"
+import { randomUUID } from "crypto"
 import * as fs from "fs/promises"
 import * as path from "path"
+import { parseAutomationFile } from "../automations/automation-file"
+import { type AutomationStore, automationFingerprint } from "../automations/automation-store"
 import type { NotebookStore } from "../task-groups/notebook-store"
 import {
 	assertSafePath,
@@ -28,6 +47,11 @@ export interface SkillDraftPlaces {
 	workflowsDir(scope: "global" | "workspace"): Promise<string>
 	/** Folders workflows are found in (global, then workspace). */
 	workflowDirs(): Promise<{ path: string; isGlobal: boolean }[]>
+	additionalFiles?: {
+		directories(kind: AdditionalSkillItemKind): Promise<{ path: string; isGlobal: boolean }[]>
+		list(): Promise<AdditionalSkillItem[]>
+	}
+	automationStore?: AutomationStore
 }
 
 export interface SkillDraftContext {
@@ -39,6 +63,8 @@ export interface SkillDraftContext {
 interface SkillDraftInput {
 	kind: SkillItemKind
 	name: string
+	targetPath?: string
+	hookType?: string
 	description?: string
 	content: string
 	files?: { path: string; content: string }[]
@@ -86,8 +112,8 @@ export async function listExistingItems(places: SkillDraftPlaces): Promise<Exist
 		const names = await fs.readdir(dir.path).catch(() => [] as string[])
 		for (const name of names.sort()) {
 			const skillMd = path.join(dir.path, name, "SKILL.md")
-			if (seen.has(`skill:${name}`) || !(await exists(skillMd))) continue
-			seen.add(`skill:${name}`)
+			if (seen.has(skillMd) || !(await exists(skillMd))) continue
+			seen.add(skillMd)
 			items.push({ kind: "skill", name, path: skillMd, isGlobal: dir.isGlobal })
 		}
 	}
@@ -96,12 +122,14 @@ export async function listExistingItems(places: SkillDraftPlaces): Promise<Exist
 		for (const file of names.sort()) {
 			if (!(await shareableWorkflow(path.join(dir.path, file)))) continue
 			const name = file.replace(/\.md$/i, "")
-			if (seen.has(`workflow:${name}`)) continue
-			seen.add(`workflow:${name}`)
-			items.push({ kind: "workflow", name, path: path.join(dir.path, file), isGlobal: dir.isGlobal })
+			const filePath = path.join(dir.path, file)
+			if (seen.has(filePath)) continue
+			seen.add(filePath)
+			items.push({ kind: "workflow", name, path: filePath, isGlobal: dir.isGlobal })
 		}
 	}
-	return items
+	const additional = (await places.additionalFiles?.list()) ?? []
+	return [...items, ...additional]
 }
 
 /**
@@ -114,26 +142,31 @@ export async function createSkillDraftTool(context: SkillDraftContext): Promise<
 	const { store, rootThreadId, places } = context
 	let index = await listExistingItems(places)
 	const baseDescription =
-		"Propose a new skill or workflow, or a change to an existing one, when the user asks you to turn work into a " +
-		'skill or workflow (for example "can we make this a skill"). Always use this tool for that: never write ' +
-		"SKILL.md or workflow files with file-editing tools, so the user can review the proposal first. A skill is instructions Cline loads by itself when a task matches its description (it can " +
-		"carry extra files such as scripts/ and references/). A workflow is steps the user starts by typing /its-name. " +
-		"Pick the one that fits and say why in one line. Nothing is written: the proposal is staged for the user to " +
-		"review when you finish. content is the markdown body only (no front matter); for an edit, pass the full new " +
-		"body. Scope global (all projects, the default) or workspace (this project only)."
+		"Propose a new skill, workflow, rule, hook or automation, or a change to an existing one. " +
+		"Use this when the user asks for one of these files so they can review it before it is written. " +
+		"A skill loads when its description matches a task. A workflow starts with /its-name. " +
+		"A rule is Markdown instructions. For a new rule you may include front matter. " +
+		"For edits to rules, skills and workflows pass the full new body without front matter. " +
+		"A hook runs a script on an event. Specify hookType and pass a complete script in content. " +
+		"For an automation, pass the complete file including YAML front matter and Markdown steps. " +
+		"For updates, read the existing file first and supply its exact targetPath. " +
+		"For new files, scope is global (all projects) or workspace."
+
 	const tool = createTool<SkillDraftInput, string | { error: string }>({
 		name: "skill_draft",
 		description: baseDescription,
 		inputSchema: {
 			type: "object",
 			properties: {
-				kind: { type: "string", enum: ["skill", "workflow"] },
+				kind: { type: "string", enum: [...SKILL_ITEM_KINDS] },
+				targetPath: { type: "string", description: "Exact path from the list, for an update" },
+				hookType: { type: "string", enum: [...VALID_HOOK_TYPES], description: "Required for a new hook" },
 				name: { type: "string", description: "lowercase-with-dashes; an existing name edits that one" },
 				description: {
 					type: "string",
 					description: "Skill: one line saying when to use it (Cline matches tasks against it)",
 				},
-				content: { type: "string", description: "The markdown body, without front matter" },
+				content: { type: "string", description: "Markdown body, complete hook script or complete automation file" },
 				files: {
 					type: "array",
 					description: "Skill only: extra files relative to the skill folder, e.g. scripts/check.sh",
@@ -151,12 +184,12 @@ export async function createSkillDraftTool(context: SkillDraftContext): Promise<
 		retryable: false,
 		execute: async (input) => {
 			try {
-				if (input.kind !== "skill" && input.kind !== "workflow") return { error: "kind must be skill or workflow." }
+				if (!isSkillItemKind(input.kind)) return { error: "Choose a skill, workflow, rule, hook or automation." }
 				const slug = slugifySkillName(input.name ?? "")
 				if (!slug) return { error: "Use a name with letters or numbers, like release-checklist." }
 				if (typeof input.content !== "string" || !input.content.trim()) return { error: "content is required." }
-				if (input.kind === "workflow" && input.files?.length) {
-					return { error: "Workflows are a single file; put scripts in a skill instead." }
+				if (input.kind !== "skill" && input.files?.length) {
+					return { error: "This kind uses a single file. Put the text in content." }
 				}
 				const files: { path: string; content: string }[] = []
 				for (const file of input.files ?? []) {
@@ -180,16 +213,43 @@ export async function createSkillDraftTool(context: SkillDraftContext): Promise<
 					return { error: "No workspace folder is open; use scope global." }
 				}
 				index = await listExistingItems(places)
-				const existing = index.find((item) => item.kind === input.kind && item.name === slug)
+				const existing = index.find(
+					(item) =>
+						item.kind === input.kind &&
+						(input.targetPath
+							? item.path === input.targetPath
+							: slugifySkillName(item.name) === slug && (!input.scope || item.isGlobal === (scope === "global"))),
+				)
+				if (input.targetPath && !existing) return { error: "Choose a path from the existing items list." }
+				const existingHookType = existing && input.kind === "hook" ? hookTypeForName(existing.name) : undefined
+				const hookType = existingHookType ?? input.hookType
+				if (
+					input.kind === "hook" &&
+					(!hookType || !isValidHookType(hookType) || (input.hookType && input.hookType !== hookType))
+				) {
+					return { error: "Choose a hook event. An existing hook keeps its event." }
+				}
 				const pending = (await store.readPending(SKILL_DRAFTS_ID, rootThreadId)) ?? []
-				const draftKey = `${input.kind}-${slug}`
+				const named = input.kind === "hook" ? (existing?.name ?? hookType!) : slug
+				const baseKey = `${input.kind}-${slugifySkillName(named)}`
+				const sameTarget = pending.find(
+					(change) =>
+						change.skill?.kind === input.kind &&
+						change.name === named &&
+						(existing
+							? change.skill?.targetPath === existing.path
+							: !change.skill?.targetPath && change.skill?.scope === scope),
+				)
+				const draftKey =
+					sameTarget?.slug ??
+					(pending.some((change) => change.slug === baseKey) ? `${baseKey}-${randomUUID()}` : baseKey)
 				const staged = pending.find((change) => change.slug === draftKey)
 				let baseContent: string | undefined
 				let description = input.description?.trim() ?? ""
 				if (existing) {
 					const text = await fs.readFile(existing.path, "utf8")
 					const parsed = parseSkillMarkdown(text)
-					baseContent = splitFrontMatter(text).body
+					baseContent = input.kind === "automation" || input.kind === "hook" ? text : splitFrontMatter(text).body
 					description ||= parsed.description ?? ""
 				}
 				if (input.kind === "skill" && !description) {
@@ -209,6 +269,7 @@ export async function createSkillDraftTool(context: SkillDraftContext): Promise<
 				}
 				const skill: SkillDraftMeta = {
 					kind: input.kind,
+					...(input.kind === "hook" ? { hookType } : {}),
 					scope: existing ? (existing.isGlobal ? "global" : "workspace") : scope,
 					baseFiles,
 					...(files.length ? { files } : {}),
@@ -219,13 +280,18 @@ export async function createSkillDraftTool(context: SkillDraftContext): Promise<
 				const change: NotebookChange = {
 					op: existing ? "update" : "create",
 					slug: draftKey,
-					name: slug,
+					name: named,
 					description,
-					content: input.content.replace(/^---\r?\n[\s\S]*?\r?\n---\r?\n?/, ""),
+					content:
+						input.kind === "skill" || input.kind === "workflow" || (input.kind === "rule" && existing)
+							? splitFrontMatter(input.content).body
+							: input.content,
 					...(input.summary?.trim() ? { summary: input.summary.trim().slice(0, 200) } : {}),
 					skill: staged?.skill ? { ...skill, scope: staged.skill.scope, kind: input.kind } : skill,
 				}
 				await store.stageChange(SKILL_DRAFTS_ID, rootThreadId, change)
+				const validation = skillDraftValidation(change)
+				if (validation) return `Staged, but it cannot be kept until fixed. ${validation}`
 				return `Staged; the user reviews the ${input.kind} when you finish.`
 			} catch (error) {
 				return { error: error instanceof Error ? error.message : String(error) }
@@ -234,19 +300,26 @@ export async function createSkillDraftTool(context: SkillDraftContext): Promise<
 	})
 	Object.defineProperty(tool, "description", {
 		get() {
-			const lines = index
-				.slice(0, 40)
-				.map(
-					(item) =>
-						`- ${item.kind === "workflow" ? "/" : ""}${item.name} (${item.kind}, ${item.isGlobal ? "global" : "workspace"}): ${item.path}`,
-				)
-			if (index.length > 40) lines.push(`${index.length - 40} more`)
-			return `${baseDescription}\n\nExisting skills and workflows (read a file before editing it):\n${lines.join("\n") || "None yet."}`
+			const lines = SKILL_ITEM_KINDS.flatMap((kind) => {
+				const items = index.filter((item) => item.kind === kind)
+				const entries = items
+					.slice(0, 40)
+					.map((item) => `- ${item.name} (${kind}, ${item.isGlobal ? "global" : "workspace"}): ${item.path}`)
+				if (items.length > 40) entries.push(`${items.length - 40} more ${kind}s`)
+				return entries
+			})
+			return `${baseDescription}\n\nExisting files (read one before editing it):\n${lines.join("\n") || "None yet."}`
 		},
 		enumerable: true,
 		configurable: true,
 	})
 	return tool as AgentTool
+}
+
+function skillDraftValidation(change: NotebookChange, content = change.content ?? ""): string | undefined {
+	if (change.skill?.kind !== "automation") return undefined
+	const parsed = parseAutomationFile(content, change.name)
+	return parsed.definition ? undefined : parsed.errors.join(" ") || "The automation file has problems."
 }
 
 /** Exact disk bytes, including binary extras. Missing is different from empty. */
@@ -294,18 +367,25 @@ export async function applySkillDraft(
 	change: NotebookChange,
 	editedContent: string | undefined,
 	places: SkillDraftPlaces,
-	setEnabled: (kind: SkillItemKind, itemPath: string, isGlobal: boolean) => Promise<void>,
+	setEnabled: (kind: "skill" | "workflow", itemPath: string, isGlobal: boolean) => Promise<void>,
+	options: { enableHook?: boolean } = {},
 ): Promise<string> {
 	const draft = change.skill
-	if (!draft) throw new Error(`${change.name} isn't a skill or workflow.`)
+	if (!draft) throw new Error("This proposal has no file.")
 	if (change.op === "delete") throw new Error("Skills can't be deleted from the review row.")
 	const body = editedContent ?? change.content ?? ""
+	const validation = skillDraftValidation(change, body)
+	if (validation) throw new Error(validation)
 	const name = slugifySkillName(change.name) || change.slug
 	if (draft.scope === "workspace" && !places.workspaceRoot) {
 		throw new Error(`Open a folder to keep ${name} in this workspace, or switch Where to All projects.`)
 	}
 	const isGlobal = draft.scope === "global"
-	const keepsTarget = !!draft.targetPath && (draft.kind === "skill") === /SKILL\.md$/i.test(draft.targetPath)
+	const keepsTarget =
+		!!draft.targetPath &&
+		(draft.kind === "skill"
+			? path.basename(draft.targetPath) === "SKILL.md"
+			: draft.kind !== "workflow" || path.basename(draft.targetPath) !== "SKILL.md")
 	if (keepsTarget && draft.targetPath) {
 		const root = path.dirname(draft.targetPath)
 		const relatives = [
@@ -349,13 +429,77 @@ export async function applySkillDraft(
 		if (!keepsTarget) await setEnabled("skill", skillMd, isGlobal)
 		return change.slug
 	}
+	if (draft.kind === "automation") {
+		if (!places.automationStore) throw new Error("There is no automation store for this proposal.")
+		const previous = keepsTarget ? draft.targetPath : undefined
+		const base = previous ? draft.baseFiles?.[path.basename(previous)] : undefined
+		const fingerprint =
+			previous && base != null ? automationFingerprint(previous, Buffer.from(base, "base64").toString("utf8")) : undefined
+		await places.automationStore.saveDraft(body, name, draft.scope, previous, fingerprint)
+		return change.slug
+	}
+	const additionalRoot = async (kind: "rule" | "hook") => {
+		const dirs = await places.additionalFiles?.directories(kind)
+		const candidates = dirs?.filter((dir) => dir.isGlobal === isGlobal) ?? []
+		let root: string | undefined
+		for (const candidate of candidates) {
+			const stat = await fs.stat(candidate.path).catch((error: NodeJS.ErrnoException) => {
+				if (error.code === "ENOTDIR") {
+					throw new Error("This workspace uses a single .clinerules file. Switch to All projects to keep this hook.")
+				}
+				if (error.code !== "ENOENT") throw error
+				return undefined
+			})
+			if (stat && !stat.isDirectory()) continue
+			root = candidate.path
+			break
+		}
+		if (!root) throw new Error(`There is no folder for this ${kind}.`)
+		return root
+	}
+	if (draft.kind === "hook") {
+		const type = draft.hookType
+		if (!type || !isValidHookType(type)) throw new Error("Choose a hook event.")
+		const root = keepsTarget && draft.targetPath ? path.dirname(draft.targetPath) : await additionalRoot("hook")
+		let file = keepsTarget && draft.targetPath ? path.basename(draft.targetPath) : hookFileName(type)
+		if (!keepsTarget) {
+			for (let n = 2; (await exists(path.join(root, file))) || (await exists(hookStatePath(path.join(root, file)))); n++) {
+				file = hookFileName(`${type}-${n}`)
+			}
+		}
+		const target = await assertSafePath(root, file)
+		await assertSafePath(root, path.basename(hookStatePath(target)))
+		await fs.mkdir(root, { recursive: true })
+		const temporary = `.hook-${randomUUID()}.tmp`
+		const marker = hookStatePath(target)
+		let createdMarker = false
+		let published = false
+		try {
+			await writeInside(root, temporary, body, process.platform === "win32" ? undefined : 0o755)
+			if (keepsTarget) {
+				await setManagedHookEnabled(target, false)
+				await fs.rename(path.join(root, temporary), target)
+			} else {
+				await fs.writeFile(marker, "off", { flag: "wx" })
+				createdMarker = true
+				await fs.link(path.join(root, temporary), target)
+			}
+			published = true
+			if (options.enableHook) await setManagedHookEnabled(target, true)
+		} finally {
+			if (createdMarker && !published) await fs.rm(marker, { force: true })
+			await fs.rm(path.join(root, temporary), { force: true })
+			await HookDiscoveryCache.getInstance().invalidateAll()
+		}
+		return change.slug
+	}
 	let target: string
 	let current = ""
 	if (keepsTarget && draft.targetPath) {
 		target = draft.targetPath
 		current = await fs.readFile(target, "utf8").catch(() => "")
 	} else {
-		const root = await places.workflowsDir(draft.scope)
+		const root = draft.kind === "rule" ? await additionalRoot("rule") : await places.workflowsDir(draft.scope)
 		let file = name
 		for (let n = 2; await exists(path.join(root, `${file}.md`)); n++) file = `${name}-${n}`
 		target = path.join(root, `${file}.md`)
@@ -363,6 +507,6 @@ export async function applySkillDraft(
 	const { head, body: oldBody } = splitFrontMatter(current)
 	const text = `${head}${bodyLineEndings(body.endsWith("\n") ? body : `${body}\n`, oldBody, current)}`
 	await writeInside(path.dirname(target), path.basename(target), text)
-	if (!keepsTarget) await setEnabled("workflow", target, isGlobal)
+	if (!keepsTarget && draft.kind === "workflow") await setEnabled("workflow", target, isGlobal)
 	return change.slug
 }

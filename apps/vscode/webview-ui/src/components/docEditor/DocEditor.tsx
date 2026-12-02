@@ -134,6 +134,7 @@ export interface DocEditorProps {
 	initialMode?: DocEditorMode
 	/** Tight variant for small boxes (walkthrough notes): fewer format buttons, no footer hints. */
 	compact?: boolean
+	plainText?: boolean
 	className?: string
 }
 
@@ -159,6 +160,7 @@ export function DocEditor({
 	readOnlyReason,
 	initialMode = "preview",
 	compact,
+	plainText,
 	className,
 }: DocEditorProps) {
 	const [mode, setMode] = useState<DocEditorMode>(readOnlyReason ? "preview" : initialMode)
@@ -253,7 +255,7 @@ export function DocEditor({
 				) : (
 					<PreviewEditSwitch mode={mode} onChange={setMode} />
 				)}
-				{mode === "edit" && <FormatBar compact={compact} onFormat={format} />}
+				{mode === "edit" && !plainText && <FormatBar compact={compact} onFormat={format} />}
 			</div>
 			{mode === "edit" ? (
 				<textarea
@@ -271,12 +273,12 @@ export function DocEditor({
 							setMode("preview")
 							return
 						}
-						if (isMod(event) && SHORTCUTS[event.key.toLowerCase()]) {
+						if (!plainText && isMod(event) && SHORTCUTS[event.key.toLowerCase()]) {
 							event.preventDefault()
 							format(SHORTCUTS[event.key.toLowerCase()])
 							return
 						}
-						if (event.key === "Enter" && !event.shiftKey && !event.altKey && !isMod(event)) {
+						if (!plainText && event.key === "Enter" && !event.shiftKey && !event.altKey && !isMod(event)) {
 							const element = event.currentTarget
 							if (element.selectionStart !== element.selectionEnd) return
 							const edit = continueList(body, element.selectionStart)
@@ -287,7 +289,7 @@ export function DocEditor({
 						}
 					}}
 					ref={textarea}
-					spellCheck
+					spellCheck={!plainText}
 					value={body}
 				/>
 			) : (

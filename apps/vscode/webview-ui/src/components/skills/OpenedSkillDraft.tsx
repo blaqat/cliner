@@ -1,14 +1,15 @@
 import type { NotebookActionRequest } from "@shared/proto/cline/task_group"
-import { looksRunnable } from "@shared/skillsets"
+import { looksRunnable, SKILL_ITEM_LABELS } from "@shared/skillsets"
 import type { NotebookChange } from "@shared/task-groups"
 import { useEffect, useState } from "react"
 import { InlineNotice } from "@/components/common/InlineNotice"
 import { LinkButton } from "@/components/common/LinkButton"
 import { DocEditor } from "@/components/docEditor/DocEditor"
-import { MarkedNote } from "@/components/docEditor/MarkedNote"
+import { MarkedCode, MarkedNote } from "@/components/docEditor/MarkedNote"
 import { NotebookDiff, PROPOSAL_BODY_CLASS } from "@/components/taskGroup/NotebookDiff"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
+import { getCurrentPlatform } from "@/utils/platformUtils"
 import { RunsCodeChip } from "./SkillBits"
 
 const FIELD_CLASS =
@@ -58,9 +59,18 @@ export function Segmented<T extends string>({
 /** The files a staged skill will write, scripts flagged. */
 export function draftFiles(change: NotebookChange): { path: string; runsCode: boolean }[] {
 	const kind = change.skill?.kind ?? "skill"
-	const main = kind === "skill" ? "SKILL.md" : `${change.name}.md`
+	const main =
+		kind === "skill"
+			? "SKILL.md"
+			: (change.skill?.targetPath?.split(/[\\/]/).pop() ??
+				(kind === "hook"
+					? `${change.skill?.hookType ?? change.name}${getCurrentPlatform() === "windows" ? ".ps1" : ""}`
+					: `${change.name}.md`))
 	const extra = kind === "skill" ? (change.skill?.files ?? []) : []
-	return [{ path: main, runsCode: false }, ...extra.map((file) => ({ path: file.path, runsCode: looksRunnable(file.path) }))]
+	return [
+		{ path: main, runsCode: kind === "hook" },
+		...extra.map((file) => ({ path: file.path, runsCode: looksRunnable(file.path) })),
+	]
 }
 
 /**
@@ -72,6 +82,8 @@ export function OpenedSkillDraft({
 	change,
 	sending,
 	hasWorkspace,
+	hooksEnabled,
+	onHooksSettings,
 	onKeep,
 	onDrop,
 	onAction,
@@ -79,6 +91,8 @@ export function OpenedSkillDraft({
 	change: NotebookChange
 	sending: boolean
 	hasWorkspace: boolean
+	hooksEnabled?: boolean
+	onHooksSettings?: () => void
 	onKeep: () => void
 	onDrop: () => void
 	onAction: (action: string, extra?: Partial<NotebookActionRequest>) => void
@@ -98,6 +112,15 @@ export function OpenedSkillDraft({
 	const files = draftFiles(change)
 	const scripts = files.filter((file) => file.runsCode).length
 	const editsExisting = change.op === "update" && !!draft?.targetPath
+	const code = kind === "hook" || kind === "automation"
+	const noWorkspace = scope === "workspace" && !hasWorkspace
+	const keepBlocked = !!draft?.conflict || !!draft?.validationError || noWorkspace
+	const preview = (text: string) =>
+		code ? (
+			<MarkedCode content={text} diff={change.diff ?? []} />
+		) : (
+			<MarkedNote content={text} diff={change.op === "create" ? [] : (change.diff ?? [])} />
+		)
 
 	// Every change sends the whole target (proto strings can't say "unchanged").
 	const target = (patch: Partial<NotebookActionRequest>) =>
@@ -119,7 +142,8 @@ export function OpenedSkillDraft({
 	// Keep takes fields the user hasn't left yet with it, in one step.
 	const keep = () => {
 		const trimmedName = name.trim()
-		const nameEdited = !editsExisting && !!trimmedName && trimmedName !== change.name
+		const nameEdited =
+			kind !== "hook" && kind !== "automation" && !editsExisting && !!trimmedName && trimmedName !== change.name
 		const descriptionEdited = kind === "skill" && description.trim() !== change.description
 		if (!nameEdited && !descriptionEdited) return onKeep()
 		onAction("skill_target_keep", {
@@ -140,7 +164,10 @@ export function OpenedSkillDraft({
 						<Button disabled={sending} onClick={onDrop} size="xs" variant="secondary">
 							Keep mine
 						</Button>
-						<Button disabled={sending} onClick={() => onAction("skill_keep_theirs")} size="xs">
+						<Button
+							disabled={sending || !!draft.validationError}
+							onClick={() => onAction("skill_keep_theirs")}
+							size="xs">
 							Keep theirs
 						</Button>
 						<Button onClick={() => setShowBoth((value) => !value)} size="xs" variant="secondary">
@@ -158,7 +185,7 @@ export function OpenedSkillDraft({
 								</pre>
 								<div>Theirs from this turn</div>
 								<pre className="whitespace-pre-wrap break-all">
-									{file === "SKILL.md" || kind === "workflow"
+									{file === "SKILL.md" || kind !== "skill"
 										? content
 										: draft.files?.find((entry) => entry.path === file)?.content}
 								</pre>
@@ -170,22 +197,31 @@ export function OpenedSkillDraft({
 			<div className="grid grid-cols-[auto_minmax(0,1fr)] items-center gap-x-3 gap-y-1.5">
 				<span className="text-[11px] text-description">Kind</span>
 				<div className="flex min-w-0 flex-wrap items-center gap-2">
-					<Segmented
-						disabled={sending}
-						label="Kind"
-						onChange={(value) => target({ kind: value })}
-						options={[
-							{ value: "skill", label: "Skill" },
-							{ value: "workflow", label: "Workflow" },
-						]}
-						value={kind}
-					/>
+					{kind === "skill" || kind === "workflow" ? (
+						<Segmented
+							disabled={sending}
+							label="Kind"
+							onChange={(value) => target({ kind: value })}
+							options={[
+								{ value: "skill", label: "Skill" },
+								{ value: "workflow", label: "Workflow" },
+							]}
+							value={kind}
+						/>
+					) : (
+						<span>
+							{SKILL_ITEM_LABELS[kind]}
+							{kind === "hook" && draft?.hookType ? ` · ${draft.hookType}` : ""}
+						</span>
+					)}
 				</div>
 				<span />
 				<span className="text-[11px] text-description">
-					{kind === "skill"
-						? "Cline loads a skill by itself when a task matches its description."
-						: `A workflow waits for you to type /${change.name}.`}
+					{kind === "skill" && "Cline loads a skill by itself when a task matches its description."}
+					{kind === "workflow" && `A workflow waits for you to type /${change.name}.`}
+					{kind === "hook" && "This script runs when its event happens."}
+					{kind === "rule" && "Cline reads this rule when it works."}
+					{kind === "automation" && "Start this automation from the composer or the Automations tab."}
 				</span>
 				<span className="text-[11px] text-description">Where</span>
 				<div className="flex min-w-0 flex-wrap items-center gap-2">
@@ -212,9 +248,9 @@ export function OpenedSkillDraft({
 					Name
 				</label>
 				<input
-					aria-label="Skill name"
+					aria-label={`${SKILL_ITEM_LABELS[kind]} name`}
 					className={cn(FIELD_CLASS, "font-mono")}
-					disabled={sending || editsExisting}
+					disabled={sending || editsExisting || code}
 					id={`skill-name-${change.slug}`}
 					onBlur={commitName}
 					onChange={(event) => setName(event.target.value)}
@@ -256,25 +292,40 @@ export function OpenedSkillDraft({
 					))}
 				</ul>
 			</div>
+			{draft?.validationError && (
+				<InlineNotice className="mt-2" tone="error">
+					{draft.validationError} Use Edit to fix the file, or Drop to remove the proposal.
+				</InlineNotice>
+			)}
+			{kind === "hook" && hooksEnabled === false && (
+				<p className="m-0 mt-2 text-[11px] text-description">
+					Hooks are off. <LinkButton onClick={onHooksSettings}>Open hook settings</LinkButton>
+				</p>
+			)}
 			<div className="mt-2">
 				{editing ? (
 					<DocEditor
+						className={PROPOSAL_BODY_CLASS}
 						initialMode="edit"
 						label={`${change.name} body`}
 						onSave={async (body) => {
 							onAction("save_pending", { content: body, baseContent: content })
 							setEditing(false)
 						}}
+						plainText={code}
+						renderPreview={code ? (text) => <MarkedCode content={text} diff={[]} /> : undefined}
 						value={content}
 					/>
 				) : (
-					<div className={PROPOSAL_BODY_CLASS} data-testid="skill-draft-body">
+					<div
+						className={PROPOSAL_BODY_CLASS}
+						data-proposal-scroll
+						data-testid="skill-draft-body"
+						key={whole ? "file" : "changes"}>
 						{change.op === "update" && !whole ? (
-							<NotebookDiff lines={change.diff ?? []} />
+							<NotebookDiff jumpToChange lines={change.diff ?? []} />
 						) : (
-							<div className="rounded-xs bg-(--vscode-editor-background) px-1 py-1">
-								<MarkedNote content={content} diff={change.op === "create" ? [] : (change.diff ?? [])} />
-							</div>
+							<div className="rounded-xs bg-(--vscode-editor-background) px-1 py-1">{preview(content)}</div>
 						)}
 					</div>
 				)}
@@ -283,13 +334,23 @@ export function OpenedSkillDraft({
 				<div className="mt-2 flex flex-wrap items-center gap-1.5">
 					<Button
 						aria-label={`Keep ${change.name}`}
-						disabled={sending || !!draft?.conflict}
+						disabled={sending || keepBlocked}
 						onClick={keep}
-						// Don't blur a field on press: the field's own save would race the Keep.
 						onMouseDown={(event) => event.preventDefault()}
-						size="xs">
+						// Don't blur a field on press: the field's own save would race the Keep.
+						size="xs"
+						title={draft?.validationError}>
 						Keep this one
 					</Button>
+					{kind === "hook" && hooksEnabled && (
+						<Button
+							disabled={sending || keepBlocked}
+							onClick={() => onAction("skill_keep_hook_on")}
+							size="xs"
+							variant="secondary">
+							Keep and turn on
+						</Button>
+					)}
 					<Button aria-label={`Drop ${change.name}`} disabled={sending} onClick={onDrop} size="xs" variant="secondary">
 						Drop
 					</Button>
@@ -308,7 +369,7 @@ export function OpenedSkillDraft({
 						</LinkButton>
 					)}
 					<span className="text-[11px] text-description">
-						{scripts ? `${scripts} script${scripts === 1 ? "" : "s"} · ` : ""}on once kept
+						{kind === "hook" ? "Off once kept" : scripts ? `${scripts} script${scripts === 1 ? "" : "s"}` : ""}
 					</span>
 				</div>
 			)}

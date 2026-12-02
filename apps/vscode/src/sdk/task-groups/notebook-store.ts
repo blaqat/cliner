@@ -3,6 +3,7 @@ import { promises as fs } from "node:fs"
 import { join } from "node:path"
 import { setTimeout as delay } from "node:timers/promises"
 import { parseYamlFrontmatter } from "@core/context/instructions/user-instructions/frontmatter"
+import type { SkillItemKind } from "@shared/skillsets"
 import {
 	estimateTokens,
 	type NotebookActivity,
@@ -12,10 +13,11 @@ import {
 } from "@shared/task-groups"
 import * as yaml from "js-yaml"
 import { Logger } from "@/shared/services/Logger"
+import { parseAutomationFile } from "../automations/automation-file"
 import { compactNotebookDiff, notebookDiff } from "./notebook-diff"
 import { taskGroupPaths, taskGroupsRootDir, validateTaskGroupIdentifier, writeFileAtomic } from "./task-group-store"
 
-/** Unchanged lines shown beside each change in a review; longer runs fold. */
+/** Pack unchanged runs together so long proposals stay small on the wire. */
 const REVIEW_DIFF_CONTEXT = 3
 
 export interface PendingNotebookChanges {
@@ -474,6 +476,15 @@ export class NotebookStore {
 				review.changes.map(async (change) => ({
 					...change,
 					...(drafts[change.slug] ? { draft: { ts: drafts[change.slug].ts, reason: drafts[change.slug].reason } } : {}),
+					...(change.skill?.kind === "automation"
+						? {
+								skill: {
+									...change.skill,
+									validationError:
+										parseAutomationFile(change.content ?? "", change.name).errors.join(" ") || undefined,
+								},
+							}
+						: {}),
 					diff: notebookDiff(
 						// A staged skill diffs against the skill it edits, not a note.
 						(change.skill
@@ -817,7 +828,7 @@ export class NotebookStore {
 		groupId: string,
 		threadId: string,
 		slug: string,
-		patch: { kind?: "skill" | "workflow"; scope?: "global" | "workspace"; name?: string; description?: string },
+		patch: { kind?: SkillItemKind; scope?: "global" | "workspace"; name?: string; description?: string },
 		revision?: string,
 	): Promise<string> {
 		validateTaskGroupIdentifier(slug, "slug")
@@ -827,8 +838,15 @@ export class NotebookStore {
 					? await this.readPendingReview(groupId, threadId)
 					: await this.currentPending(groupId, threadId, revision)
 			const change = pending?.changes.find((entry) => entry.slug === slug)
-			if (!pending || !change?.skill) throw new Error("This skill is no longer waiting for review")
-			if (patch.kind) change.skill.kind = patch.kind
+			if (!pending || !change?.skill) throw new Error("This proposal is no longer waiting for review.")
+			if (patch.kind && patch.kind !== change.skill.kind) {
+				const markdownKinds = ["skill", "workflow"]
+				if (!markdownKinds.includes(patch.kind) || !markdownKinds.includes(change.skill.kind))
+					throw new Error("This proposal keeps its file kind.")
+				change.skill.kind = patch.kind
+			}
+			if (change.skill.targetPath && patch.scope !== undefined && patch.scope !== change.skill.scope)
+				throw new Error("This change keeps the existing file’s location.")
 			if (patch.scope) change.skill.scope = patch.scope
 			if (patch.name?.trim()) change.name = patch.name.trim()
 			if (patch.description !== undefined) change.description = patch.description.trim()

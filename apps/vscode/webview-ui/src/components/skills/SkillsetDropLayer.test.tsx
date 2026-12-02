@@ -134,7 +134,7 @@ describe("SkillsetDropLayer", () => {
 			await vi.advanceTimersByTimeAsync(1000)
 		})
 		expect(getSkillsetState().phase).toBe("shake")
-		expect(screen.getByTestId("skillset-toast")).toHaveTextContent("No skills in notes.zip")
+		expect(screen.getByTestId("skillset-toast")).toHaveTextContent("Couldn't add notes.zip")
 		fireEvent.click(screen.getByTestId("skillset-toast-action"))
 		expect(getSkillsetState().request).toEqual({ tab: "skills", setId: undefined })
 	})

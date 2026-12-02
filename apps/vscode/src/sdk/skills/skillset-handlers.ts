@@ -1,3 +1,4 @@
+import { HookDiscoveryCache } from "@core/hooks/HookDiscoveryCache"
 import { SKILLSET_MAX_DROP_BYTES, type SkillItemKind, type SkillsetImportResult } from "@shared/skillsets"
 import { existsSync } from "fs"
 import * as fs from "fs/promises"
@@ -40,6 +41,7 @@ function broadcast(result: SkillsetImportResult): void {
 }
 
 async function afterChange(controller: Controller): Promise<void> {
+	await HookDiscoveryCache.getInstance().invalidateAll()
 	await controller.postStateToWebview()
 }
 
@@ -125,6 +127,11 @@ export async function saveSkillset(
 	})
 	if (!selectedPath) return { cancelled: true }
 	const env = await vscodeSkillsetEnvironment(controller)
+	const { skills, workflows, rules = [], hooks = [], automations = [] } = await listSkillsetLibrary(env)
+	const library = [...skills, ...workflows, ...rules, ...hooks, ...automations]
+	if (input.items.some((item) => !library.some((entry) => entry.kind === item.kind && entry.path === item.path))) {
+		throw new Error("A selected item is no longer available. Open Share a skillset again and reselect it.")
+	}
 	const result = await exportSkillset(
 		input.items,
 		{ name, description: input.description.trim() || undefined, appVersion: env.appVersion },

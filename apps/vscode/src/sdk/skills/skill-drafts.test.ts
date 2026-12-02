@@ -3,8 +3,11 @@ import os from "node:os"
 import path from "node:path"
 import type { AgentToolContext } from "@cline/shared"
 import { readSdkEnabledState } from "@core/context/instructions/user-instructions/frontmatter"
+import { HookFactory } from "@core/hooks/hook-factory"
+import { hookFileEnabled, hookFileName } from "@core/hooks/utils"
 import { SKILL_DRAFTS_ID } from "@shared/skillsets"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { AutomationStore } from "../automations/automation-store"
 import { NotebookStore } from "../task-groups/notebook-store"
 import { applySkillDraft, createSkillDraftTool, type SkillDraftPlaces } from "./skill-drafts"
 import { parseSkillMarkdown } from "./skill-files"
@@ -42,7 +45,7 @@ describe("skill drafts", () => {
 		const tool = await createSkillDraftTool({ rootThreadId: "t1", store, places })
 		return tool.execute(input as never, context)
 	}
-	const keep = async (slug: string) => {
+	const keep = async (slug: string, enableHook = false) => {
 		const pending = (await store.readPendingReview(SKILL_DRAFTS_ID, "t1"))!
 		slug =
 			pending.changes.find((change) => change.slug === slug)?.slug ??
@@ -55,13 +58,142 @@ describe("skill drafts", () => {
 			[{ slug, include: true }],
 			{
 				apply: (change, edited) =>
-					applySkillDraft(change, edited, places, async (_kind, file) => {
-						enabled.push(file)
-					}),
+					applySkillDraft(
+						change,
+						edited,
+						places,
+						async (_kind, file) => {
+							enabled.push(file)
+						},
+						{ enableHook },
+					),
 			},
 		)
 		return applied
 	}
+
+	describe("rules, hooks and automations", () => {
+		let known: Awaited<ReturnType<NonNullable<SkillDraftPlaces["additionalFiles"]>["list"]>>
+		const file = (kind: string, name: string, isGlobal = true) =>
+			path.join(isGlobal ? root : places.workspaceRoot!, kind, name)
+		const automation = (prompt: string) =>
+			`---\nname: review\ndescription: Review a change.\n---\n\n## Review\n- kind: thread\n\n${prompt}\n`
+		const script = process.platform === "win32" ? "Write-Output 'review'\n" : "#!/bin/sh\necho review\n"
+
+		beforeEach(() => {
+			known = []
+			places.additionalFiles = {
+				list: async () => known,
+				directories: async (kind) => [
+					{ path: path.join(root, kind), isGlobal: true },
+					{ path: path.join(places.workspaceRoot!, kind), isGlobal: false },
+				],
+			}
+			places.automationStore = new AutomationStore({
+				getGlobalDir: () => path.join(root, "automation"),
+				getWorkspaceRoot: () => places.workspaceRoot,
+			})
+		})
+
+		it("creates a workspace rule and preserves its exact front matter and CRLF on update", async () => {
+			const head = "\uFEFF---\r\n# keep this comment\r\ndisabled: true\r\n---\r\n\r\n"
+			const target = file("rule", "style.md", false)
+			await execute({ kind: "rule", name: "style", content: `${head}Original.\r\n` })
+			await store.updatePendingSkill(SKILL_DRAFTS_ID, "t1", "rule-style", { scope: "workspace" })
+			await keep("rule-style")
+			expect(await fs.readFile(target, "utf8")).toBe(`${head}Original.\r\n`)
+			known.push({ kind: "rule", name: "style", path: target, description: "", enabled: false, isGlobal: false })
+			await execute({ kind: "rule", name: "style", targetPath: target, content: "New.\nSecond." })
+			await keep("rule-style")
+			expect(await fs.readFile(target, "utf8")).toBe(`${head}New.\r\nSecond.\r\n`)
+		})
+
+		it("keeps a hook off by default, and can explicitly keep an update on", async () => {
+			const target = file("hook", hookFileName("TaskStart"))
+			await execute({ kind: "hook", name: "start", hookType: "TaskStart", content: script })
+			await keep("hook-taskstart")
+			expect(await fs.readFile(target, "utf8")).toBe(script)
+			expect(await hookFileEnabled(target)).toBe(false)
+			expect(await HookFactory.findHooksInDir("TaskStart", path.dirname(target))).toEqual([])
+			if (process.platform !== "win32") expect((await fs.stat(target)).mode & 0o111).toBeTruthy()
+			known.push({ kind: "hook", name: "TaskStart", path: target, description: "", enabled: false, isGlobal: true })
+			await execute({ kind: "hook", name: "start", targetPath: target, content: script.replace("review", "update") })
+			await keep("hook-taskstart", true)
+			expect(await HookFactory.findHooksInDir("TaskStart", path.dirname(target))).toEqual([target])
+			expect(await fs.readFile(target, "utf8")).toContain("update")
+			await execute({ kind: "hook", name: "start", targetPath: target, content: script })
+			await keep("hook-taskstart")
+			expect(await hookFileEnabled(target)).toBe(false)
+		})
+
+		it("keeps automation text through the store and validates edited drafts again", async () => {
+			const target = file("automation", "review.md")
+			await execute({ kind: "automation", name: "review", content: automation("Review the diff.") })
+			await keep("automation-review")
+			expect(await places.automationStore?.findByPath(target)).toMatchObject({
+				trusted: true,
+				content: automation("Review the diff."),
+			})
+			known.push({ kind: "automation", path: target, name: "review", description: "", isGlobal: true, enabled: true })
+			await execute({ kind: "automation", name: "review", targetPath: target, content: "broken" })
+			const pending = (await store.readPendingReview(SKILL_DRAFTS_ID, "t1"))!
+			const review = await store.reviewDiffs(pending)
+			expect(review.changes[0].skill?.validationError).toContain("Missing YAML frontmatter")
+			await expect(keep("automation-review")).rejects.toThrow("Missing YAML frontmatter")
+			expect(await fs.readFile(target, "utf8")).toBe(automation("Review the diff."))
+			await store.editPending(SKILL_DRAFTS_ID, "t1", pending.revision, "automation-review", automation("Review the tests."))
+			const fixed = await store.reviewDiffs((await store.readPendingReview(SKILL_DRAFTS_ID, "t1"))!)
+			expect(fixed.changes[0].skill?.validationError).toBeUndefined()
+			expect(fixed.changes[0].diff?.map((line) => line.text).join("\n")).toContain("name: review")
+			await keep("automation-review")
+			expect(await fs.readFile(target, "utf8")).toBe(automation("Review the tests."))
+		})
+
+		it.each([
+			{ kind: "rule", name: "review", content: "# Review", output: "review.md" },
+			{ kind: "hook", name: "start", hookType: "TaskStart", content: "#!/bin/sh", output: hookFileName("TaskStart") },
+			{ kind: "automation", name: "review", content: automation("Review the diff."), output: "review.md" },
+		])("drops a $kind before any file is written", async ({ output, ...input }) => {
+			await execute(input)
+			const pending = (await store.readPendingReview(SKILL_DRAFTS_ID, "t1"))!
+			await store.discardPendingChanges(SKILL_DRAFTS_ID, "t1", pending.revision, [pending.changes[0].slug])
+			await expect(fs.access(file(input.kind, output))).rejects.toThrow()
+			expect(await store.readPendingReview(SKILL_DRAFTS_ID, "t1")).toBeUndefined()
+		})
+
+		it("lists the real file paths and both scopes", async () => {
+			known.push(
+				{
+					kind: "hook",
+					name: "TaskStart",
+					path: file("hook", "TaskStart"),
+					isGlobal: true,
+					enabled: true,
+					description: "",
+				},
+				{
+					kind: "rule",
+					name: "review",
+					path: file("rule", "review.md", false),
+					isGlobal: false,
+					enabled: true,
+					description: "",
+				},
+				{
+					kind: "automation",
+					name: "review",
+					path: file("automation", "review.md"),
+					isGlobal: true,
+					enabled: true,
+					description: "",
+				},
+			)
+			const tool = await createSkillDraftTool({ rootThreadId: "t1", store, places })
+			for (const item of known) {
+				expect(tool.description).toContain(`(${item.kind}, ${item.isGlobal ? "global" : "workspace"}): ${item.path}`)
+			}
+		})
+	})
 
 	it("stages a new skill with files; nothing is written until it's kept", async () => {
 		expect(

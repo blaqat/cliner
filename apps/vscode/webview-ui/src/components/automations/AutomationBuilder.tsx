@@ -83,12 +83,13 @@ function DescribeBox({ onDraft }: { onDraft: (definition: AutomationDefinition, 
  * shows that file; when the panel is wide it sits beside the editor.
  */
 export function AutomationBuilder({ target }: { target: AutomationBuilderTarget }) {
-	const { automations, loaded, workspaceDir } = useAutomations()
-	const existing = target.path ? automations.find((item) => item.path === target.path) : undefined
-	const [definition, setDefinition] = useState<AutomationDefinition>(() => existing?.definition ?? emptyAutomation())
-	const [baseFingerprint, setBaseFingerprint] = useState(existing?.fingerprint)
-	const [scope, setScope] = useState<"workspace" | "global">(existing?.scope ?? (workspaceDir ? "workspace" : "global"))
+	const { automations, loaded, workspaceDir } = useAutomations({ pollMs: 3000 })
+	const initial = target.path ? automations.find((item) => item.path === target.path) : undefined
+	const [definition, setDefinition] = useState<AutomationDefinition>(() => initial?.definition ?? emptyAutomation())
+	const [baseFingerprint, setBaseFingerprint] = useState(initial?.fingerprint)
+	const [scope, setScope] = useState<"workspace" | "global">(initial?.scope ?? (workspaceDir ? "workspace" : "global"))
 	const [path, setPath] = useState(target.path)
+	const existing = path ? automations.find((item) => item.path === path) : undefined
 	const [showDescribe, setShowDescribe] = useState(!!target.describe)
 	const [guesses, setGuesses] = useState<string[]>([])
 	const [draftedWith, setDraftedWith] = useState("")
@@ -103,15 +104,15 @@ export function AutomationBuilder({ target }: { target: AutomationBuilderTarget 
 	const [dirty, setDirty] = useState(false)
 	const [showPromptEdit, setShowPromptEdit] = useState(!!target.changeWithPrompt)
 
-	// A saved file arrives with the first list after the page opens.
-	const [hydrated, setHydrated] = useState(!!existing?.definition || !target.path)
+	// Follow saved changes while the canvas has no local edits.
+	const [hydrated, setHydrated] = useState(!!initial?.definition || !target.path)
 	useEffect(() => {
-		if (hydrated || !existing?.definition) return
+		if (dirty || saving || !existing?.definition || (hydrated && existing.fingerprint === baseFingerprint)) return
 		setDefinition(existing.definition)
 		setBaseFingerprint(existing.fingerprint)
 		setScope(existing.scope)
 		setHydrated(true)
-	}, [existing, hydrated])
+	}, [baseFingerprint, dirty, existing, hydrated, saving])
 
 	// "Save as an automation" on a task page: its threads become the draft (no model call).
 	useEffect(() => {

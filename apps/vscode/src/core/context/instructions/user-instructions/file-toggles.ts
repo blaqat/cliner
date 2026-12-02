@@ -12,7 +12,7 @@ function updatedToggles(current: Record<string, boolean> | undefined, file: stri
 /** Update one local file's toggle. Without an enabled value, forget a removed file. */
 export async function setInstructionFileToggle(
 	state: StateManager,
-	kind: SkillItemKind,
+	kind: Extract<SkillItemKind, "skill" | "workflow">,
 	file: string,
 	isGlobal: boolean,
 	enabled?: boolean,

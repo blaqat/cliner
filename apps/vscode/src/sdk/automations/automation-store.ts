@@ -84,8 +84,19 @@ export interface AutomationStoreDeps {
 export class AutomationStore {
 	private readonly trust: AutomationTrustStore
 	private writing: Promise<unknown> = Promise.resolve()
-	constructor(private readonly deps: AutomationStoreDeps) {
-		this.trust = new AutomationTrustStore(deps.getTrustFile)
+	constructor(
+		private readonly deps: AutomationStoreDeps,
+		parent?: AutomationStore,
+	) {
+		this.trust = parent?.trust ?? new AutomationTrustStore(deps.getTrustFile)
+		this.writeOwner = parent?.writeOwner ?? this
+	}
+	private readonly writeOwner: AutomationStore
+
+	/** A thread’s worktree may be different from the window’s workspace. */
+	forWorkspace(workspaceRoot: string | undefined): AutomationStore {
+		if (workspaceRoot === this.deps.getWorkspaceRoot()) return this
+		return new AutomationStore({ ...this.deps, getWorkspaceRoot: () => workspaceRoot }, this)
 	}
 
 	dirFor(scope: AutomationScope): string | undefined {
@@ -181,6 +192,23 @@ export class AutomationStore {
 		return this.write(parsed.definition.name, content, current.scope, previousPath, fingerprint)
 	}
 
+	/** Saves a reviewed file without rebuilding its Markdown. */
+	async saveDraft(
+		content: string,
+		name: string,
+		scope: AutomationScope,
+		previousPath?: string,
+		fingerprint?: string,
+	): Promise<LoadedAutomation> {
+		const parsed = parseAutomationFile(content, name)
+		if (!parsed.definition) throw new Error(parsed.errors[0] ?? "The proposed file has problems.")
+		return this.write(parsed.definition.name, content, scope, previousPath, fingerprint, STALE_PROPOSAL, true)
+	}
+
+	async forgetTrust(filePath: string): Promise<void> {
+		await this.trust.set(filePath, undefined)
+	}
+
 	private write(
 		name: string,
 		content: string,
@@ -188,9 +216,12 @@ export class AutomationStore {
 		previousPath?: string,
 		fingerprint?: string,
 		stale = STALE_PROPOSAL,
+		keepPath = false,
 	) {
-		const write = this.writing.then(() => this.writeFile(name, content, scope, previousPath, fingerprint, stale))
-		this.writing = write.catch(() => {})
+		const write = this.writeOwner.writing.then(() =>
+			this.writeFile(name, content, scope, previousPath, fingerprint, stale, keepPath),
+		)
+		this.writeOwner.writing = write.catch(() => {})
 		return write
 	}
 
@@ -215,10 +246,11 @@ export class AutomationStore {
 		previousPath?: string,
 		fingerprint?: string,
 		stale = STALE_PROPOSAL,
+		keepPath = false,
 	) {
 		const dir = this.dirFor(scope)
 		if (!dir) throw new Error("Open a folder to save automations in this workspace.")
-		const filePath = path.join(dir, `${name}.md`)
+		const filePath = keepPath && previousPath ? previousPath : path.join(dir, `${name}.md`)
 		const checkedPath = await this.writablePath(scope, filePath)
 		const entries = await this.list()
 		const clash = entries.find(

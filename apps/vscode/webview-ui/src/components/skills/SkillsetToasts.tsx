@@ -1,4 +1,4 @@
-import type { SkillsetImportResult } from "@shared/skillsets"
+import { SKILL_ITEM_KINDS, type SkillsetImportResult } from "@shared/skillsets"
 import { useState } from "react"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import { LinkButton } from "@/components/common/LinkButton"
@@ -22,24 +22,30 @@ export function skillsetToastCopy(result: SkillsetImportResult): {
 	const setName = result.set?.name ?? result.fileName.replace(/\.skillset\.zip$|\.zip$/i, "")
 	if (result.error) {
 		return {
-			title: result.fileName ? `No skills in ${result.fileName}` : "Couldn't add that skillset",
+			title: result.fileName ? `Couldn't add ${result.fileName}` : "Couldn't add that skillset",
 			detail: result.error,
 			action: "What's a skillset?",
 			tone: "error",
 		}
 	}
 	if (!result.set) {
+		if (result.notAdded?.length && !result.alreadyHad) {
+			return { title: `Couldn't add items from ${setName}`, detail: "", tone: "error" }
+		}
 		return {
 			title: `Nothing new in ${setName}`,
 			detail: `You already had ${result.alreadyHad === 1 ? "it" : `all ${result.alreadyHad}`}.`,
 			tone: "nothing",
 		}
 	}
-	const title = result.skills
-		? `${plural(result.skills, "new skill")} unlocked`
-		: `${plural(result.workflows, "new workflow")} unlocked`
+	const kinds = SKILL_ITEM_KINDS.flatMap((kind) => {
+		const count = result[`${kind}s`] ?? 0
+		return count ? [{ kind, count }] : []
+	})
+	const [first, ...rest] = kinds
+	const title = first ? `${plural(first.count, `new ${first.kind}`)} unlocked` : "Skillset added"
 	const extras = [
-		result.skills && result.workflows ? `+${plural(result.workflows, "workflow")}` : "",
+		...rest.map(({ count, kind }) => `+${plural(count, kind)}`),
 		`from ${setName}`,
 		result.alreadyHad ? `already had ${result.alreadyHad}` : "",
 	].filter(Boolean)
@@ -79,6 +85,15 @@ function SkillsetToastCard({ toast, windowFocused }: { toast: SkillsetToast; win
 					<div className={cn("text-[11px] text-description", copy.tone !== "error" && "truncate")} title={copy.detail}>
 						{copy.detail}
 					</div>
+					{(toast.result.notAdded?.length ?? 0) > 0 && (
+						<ul className="m-0 mt-1 max-h-[35vh] list-none overflow-y-auto p-0 text-[11px] break-words">
+							{toast.result.notAdded?.map((item) => (
+								<li className="mt-0.5" key={`${item.kind}:${item.name}`}>
+									{item.name} wasn't added. {item.reason}
+								</li>
+							))}
+						</ul>
+					)}
 					{copy.action && copy.tone === "error" && (
 						<LinkButton className="mt-0.5 text-[11px]" data-testid="skillset-toast-action" onClick={act}>
 							{copy.action}

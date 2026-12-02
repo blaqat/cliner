@@ -1,6 +1,7 @@
 import { EmptyRequest } from "@shared/proto/cline/common"
 import { ImportSkillsetRequest } from "@shared/proto/cline/skillset"
 import { SKILLSET_MAX_DROP_BYTES, type SkillsetImportResult } from "@shared/skillsets"
+import { refreshAutomations } from "@/hooks/useAutomations"
 import { SkillsetServiceClient } from "@/services/grpc-client"
 import { addSkillsetToast, setEatPhase } from "./skillsetStore"
 
@@ -57,6 +58,7 @@ export async function playSkillsetImport(
 		addSkillsetToast(result)
 		await wait(options.still ? 1200 : SHAKE_MS)
 	} else if (result.set) {
+		if (result.automations) void refreshAutomations()
 		// The toast waits for the sparkle to finish, so it never covers the moment.
 		setEatPhase("spark")
 		await wait(options.still ? 1600 : SPARK_MS)

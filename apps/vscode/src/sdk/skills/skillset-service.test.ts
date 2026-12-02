@@ -1,7 +1,15 @@
 import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
+import {
+	readSdkEnabledState,
+	updateUserInstructionMarkdownDisabledState,
+} from "@core/context/instructions/user-instructions/frontmatter"
+import { HookFactory } from "@core/hooks/hook-factory"
+import { hookFileName, hookStatePath, listHookFiles } from "@core/hooks/utils"
+import type { AdditionalSkillItemKind } from "@shared/skillsets"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { AutomationStore } from "../automations/automation-store"
 import { parseSkillMarkdown } from "./skill-files"
 import {
 	buildSkillsetZip,
@@ -32,6 +40,11 @@ async function tempProfile(root: string) {
 		{ path: clineSkills, isGlobal: true },
 		{ path: globalSkills, isGlobal: true },
 	]
+	const automation = new AutomationStore({
+		getWorkspaceRoot: () => workspace,
+		getGlobalDir: () => path.join(home, "automation"),
+	})
+	const directory = (kind: AdditionalSkillItemKind) => path.join(home, kind)
 	const env: SkillsetEnvironment = {
 		globalSkillsDir: async () => globalSkills,
 		globalWorkflowsDir: async () => globalWorkflows,
@@ -68,7 +81,50 @@ async function tempProfile(root: string) {
 		setWorkflowEnabled: async (file, _isGlobal, enabled) => {
 			toggles[file] = enabled
 		},
-		forgetToggle: async (_kind, file) => {
+		additionalFiles: {
+			directories: async (kind) => [{ path: directory(kind), isGlobal: true }],
+			list: async () => [
+				...(await Promise.all(
+					(
+						await fs.readdir(directory("rule")).catch(() => [])
+					).map(async (entry) => {
+						const file = path.join(directory("rule"), entry)
+						return {
+							kind: "rule" as const,
+							name: path.basename(entry, ".md"),
+							path: file,
+							description: "",
+							isGlobal: true,
+							enabled: readSdkEnabledState(await fs.readFile(file, "utf8")) === true,
+						}
+					}),
+				)),
+				...(await listHookFiles(directory("hook"))).map((item) => ({
+					...item,
+					kind: "hook" as const,
+					description: "",
+					isGlobal: true,
+				})),
+				...(await automation.list()).map((item) => ({
+					kind: "automation" as const,
+					path: item.filePath,
+					name: item.name,
+					isGlobal: true,
+					description: item.description,
+					enabled: item.trusted,
+				})),
+			],
+			setEnabled: async (kind, file, enabled) => {
+				if (kind === "automation") {
+					if (!enabled) return automation.forgetTrust(file)
+					await automation.trustVersion(file, (await automation.findByPath(file))!.fingerprint)
+				}
+				if (kind === "rule")
+					await fs.writeFile(file, updateUserInstructionMarkdownDisabledState(await fs.readFile(file, "utf8"), enabled))
+			},
+		},
+		forgetToggle: async (kind, file) => {
+			if (kind === "automation") await automation.forgetTrust(file)
 			delete toggles[file]
 		},
 	}
@@ -80,7 +136,7 @@ async function tempProfile(root: string) {
 			await fs.writeFile(path.join(dir, name, file), content)
 		}
 	}
-	return { env, toggles, globalSkills, clineSkills, globalWorkflows, workspace, addSkill }
+	return { env, toggles, globalSkills, clineSkills, globalWorkflows, workspace, addSkill, directory, automation }
 }
 
 describe("skillsets", () => {
@@ -156,6 +212,82 @@ describe("skillsets", () => {
 		expect((await listSkillsetLibrary(receiver.env)).sets).toEqual([])
 	})
 
+	it("round-trips rules, hooks and automations, and removes all even after they were enabled", async () => {
+		const sender = await tempProfile(path.join(root, "sender"))
+		const receiver = await tempProfile(path.join(root, "receiver"))
+		const script = process.platform === "win32" ? "Write-Output 'review'\n" : "#!/bin/sh\necho review\n"
+		const entries = [
+			{ kind: "rule", name: "style.md", text: "# Style\nUse clear names.\n" },
+			{ kind: "hook", name: hookFileName("PreToolUse"), text: script },
+			{
+				kind: "automation",
+				name: "review.md",
+				text: "---\nname: review\ndescription: Review a change.\n---\n\n## Review\n- kind: thread\n\nRead the diff.\n",
+			},
+		] as const
+		const inputs = []
+		for (const entry of entries) {
+			const dir = sender.directory(entry.kind)
+			await fs.mkdir(dir, { recursive: true })
+			const file = path.join(dir, entry.name)
+			await fs.writeFile(file, entry.text, { mode: entry.kind === "hook" ? 0o755 : 0o644 })
+			inputs.push({ kind: entry.kind, path: file })
+		}
+		const built = await buildSkillsetZip(inputs, { name: "Extra files" })
+		const manifest = readZip(built.zip).find((file) => file.path === "skillset.json")!
+		expect(JSON.parse(manifest.data.toString()).items.map((item: { kind: string }) => item.kind)).toEqual([
+			"rule",
+			"hook",
+			"automation",
+		])
+		expect(built.runsCode).toBe(1)
+		const result = await importSkillset(receiver.env, built.zip, "extras.skillset.zip")
+		expect(result).toMatchObject({ rules: 1, hooks: 1, automations: 1, alreadyHad: 0 })
+		expect(result.set?.items.every((item) => !item.enabled)).toBe(true)
+		const hook = path.join(receiver.directory("hook"), entries[1].name)
+		const automation = path.join(receiver.directory("automation"), entries[2].name)
+		const rule = path.join(receiver.directory("rule"), entries[0].name)
+		expect(readSdkEnabledState(await fs.readFile(rule, "utf8"))).toBe(false)
+		expect(await fs.readFile(hook, "utf8")).toBe(script)
+		if (process.platform !== "win32") expect((await fs.stat(hook)).mode & 0o111).toBeTruthy()
+		expect(await HookFactory.findHooksInDir("PreToolUse", path.dirname(hook))).toEqual([])
+		expect(await receiver.automation.findByPath(automation)).toMatchObject({ content: entries[2].text, trusted: false })
+		expect((await importSkillset(receiver.env, built.zip, "extras.skillset.zip")).alreadyHad).toBe(3)
+
+		const changed = writeZip([
+			{ path: `hooks/${entries[1].name}`, data: Buffer.from(script.replace("review", "different")), mode: 0o755 },
+		])
+		const clash = await importSkillset(receiver.env, changed, "another.skillset.zip")
+		expect(clash.set?.items[0]).toMatchObject({ name: "PreToolUse-2", clashWith: "PreToolUse", runsCode: true })
+		await updateSkillsetItems(receiver.env, { setId: clash.set!.id, action: "turn_on" })
+		expect(await HookFactory.findHooksInDir("PreToolUse", path.dirname(hook))).toEqual([clash.set!.items[0].path])
+
+		await updateSkillsetItems(receiver.env, { setId: result.set!.id, action: "turn_on" })
+		expect(
+			(await listSkillsetLibrary(receiver.env)).sets
+				.find((item) => item.id === result.set!.id)
+				?.items.every((item) => item.enabled),
+		).toBe(true)
+		await updateSkillsetItems(receiver.env, { setId: result.set!.id, action: "remove" })
+		for (const file of [rule, hook, hookStatePath(hook), automation]) await expect(fs.access(file)).rejects.toThrow()
+		expect(await HookFactory.findHooksInDir("PreToolUse", path.dirname(hook))).toEqual([clash.set!.items[0].path])
+	})
+
+	it("lists invalid automations as not added and still imports other files", async () => {
+		const profile = await tempProfile(root)
+		const zip = writeZip([
+			{ path: "automations/broken.md", data: Buffer.from("oops") },
+			{ path: "rules/style.md", data: Buffer.from("Keep names clear.") },
+		])
+		const result = await importSkillset(profile.env, zip, "review.skillset.zip")
+		expect(result).toMatchObject({
+			rules: 1,
+			automations: 0,
+			notAdded: [{ kind: "automation", name: "broken", reason: expect.stringContaining("Missing YAML frontmatter") }],
+		})
+		expect(await profile.automation.list()).toEqual([])
+	})
+
 	it("keeps both on a name clash in any skill folder, and skips identical copies", async () => {
 		const profile = await tempProfile(root)
 		// The user already has code-review in the workspace's .claude/skills and sql in ~/.cline/skills.
@@ -186,7 +318,9 @@ describe("skillsets", () => {
 		])
 		expect(await importSkillset(profile.env, single, "deploy.zip")).toMatchObject({ skills: 1 })
 		const none = writeZip([{ path: "notes/todo.txt", data: Buffer.from("x") }])
-		expect((await importSkillset(profile.env, none, "notes.zip")).error).toMatch(/No skills or workflows/)
+		expect((await importSkillset(profile.env, none, "notes.zip")).error).toMatch(
+			/No skills, workflows, rules, hooks or automations/,
+		)
 		expect((await importSkillset(profile.env, Buffer.from("nope"), "x.zip")).error).toMatch(/zip/)
 	})
 	it("exports only public markdown workflows and never follows outside links", async () => {

@@ -1,6 +1,6 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { ApplyNotebookChangesRequest, DiscardNotebookChangesRequest, NotebookActionRequest } from "@shared/proto/cline/task_group"
-import { SKILL_DRAFTS_ID } from "@shared/skillsets"
+import { SKILL_DRAFTS_ID, SKILL_ITEM_KINDS } from "@shared/skillsets"
 import { ABOUT_YOU_ID, estimateTokens, type NotebookChange, type NotebookChangesPayload } from "@shared/task-groups"
 import { useMemo, useState } from "react"
 import { InlineNotice } from "@/components/common/InlineNotice"
@@ -9,10 +9,11 @@ import { DocEditor } from "@/components/docEditor/DocEditor"
 import { MarkedNote } from "@/components/docEditor/MarkedNote"
 import { changedSection, diffCounts } from "@/components/docEditor/noteBlocks"
 import { OpenedSkillDraft } from "@/components/skills/OpenedSkillDraft"
-import { openSkills } from "@/components/skills/skillsetStore"
+import { openSkills, type RulesTab } from "@/components/skills/skillsetStore"
 import { NotebookDiff, PROPOSAL_BODY_CLASS } from "@/components/taskGroup/NotebookDiff"
 import { Button } from "@/components/ui/button"
 import { type TaskGroupPage, useExtensionState } from "@/context/ExtensionStateContext"
+import { refreshAutomations } from "@/hooks/useAutomations"
 import { cn } from "@/lib/utils"
 import { TaskGroupServiceClient } from "@/services/grpc-client"
 import { notebookTurnRun } from "./notebookTurnRows"
@@ -84,7 +85,10 @@ export function changeMeta(change: NotebookChange): string {
 	}
 	const { added, removed } = diffCounts(change.diff ?? [])
 	const counts = [added && `+${added}`, removed && `−${removed}`].filter(Boolean).join(" ") || "edited"
-	const section = changedSection(content, change.diff ?? [])
+	const section =
+		change.skill?.kind === "hook" || change.skill?.kind === "automation"
+			? undefined
+			: changedSection(content, change.diff ?? [])
 	return section ? `${counts} in ${section}` : counts
 }
 
@@ -98,13 +102,17 @@ function kindOf(groupId: string): ReviewKind {
 function changeIcon(kind: ReviewKind, change: NotebookChange): string {
 	if (change.op === "delete") return "trash"
 	if (kind === "about") return "account"
-	if (kind === "skills") return change.skill?.kind === "workflow" ? "list-ordered" : "sparkle"
+	if (kind === "skills") {
+		return { skill: "sparkle", workflow: "list-ordered", rule: "book", hook: "terminal", automation: "play" }[
+			change.skill?.kind ?? "skill"
+		]
+	}
 	return "edit"
 }
 
-/** Kept workflows open in the Workflows tab; anything with a skill opens Skills. */
-function draftsTab(changes: NotebookChange[]): "skills" | "workflows" {
-	return changes.length && changes.every((change) => change.skill?.kind === "workflow") ? "workflows" : "skills"
+function draftsTab(changes: NotebookChange[]): RulesTab {
+	const kind = changes[0]?.skill?.kind
+	return kind && changes.every((change) => change.skill?.kind === kind) ? `${kind}s` : "skills"
 }
 
 const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ? "" : "s"}`
@@ -113,9 +121,10 @@ const plural = (count: number, noun: string) => `${count} ${noun}${count === 1 ?
 export function countPhrase(entries: { kind: ReviewKind; change: NotebookChange }[]): string {
 	const notes = entries.filter((entry) => entry.kind === "notes").length
 	const about = entries.filter((entry) => entry.kind === "about").length
-	const skills = entries.filter((entry) => entry.kind === "skills" && entry.change.skill?.kind !== "workflow").length
-	const workflows = entries.filter((entry) => entry.kind === "skills" && entry.change.skill?.kind === "workflow").length
-	const instructions = [skills && plural(skills, "skill"), workflows && plural(workflows, "workflow")]
+	const instructions = SKILL_ITEM_KINDS.map((kind) => {
+		const count = entries.filter((entry) => entry.kind === "skills" && (entry.change.skill?.kind ?? "skill") === kind).length
+		return count ? plural(count, kind) : ""
+	})
 		.filter(Boolean)
 		.join(" and ")
 	return [notes && plural(notes, "note change"), about && plural(about, "About you change"), instructions]
@@ -167,7 +176,8 @@ function TurnReview({
 	entries: { message: ClineMessage; payload: NotebookChangesPayload }[]
 	onOpenTaskGroup?: (taskGroupId: string, page?: TaskGroupPage) => void
 }) {
-	const { clineMessages, navigateToTaskGroup, taskGroups, workspaceRoots } = useExtensionState()
+	const { clineMessages, hooksEnabled, navigateToSettings, navigateToTaskGroup, taskGroups, workspaceRoots } =
+		useExtensionState()
 	const openTaskGroup = onOpenTaskGroup ?? navigateToTaskGroup
 	// Shown right after Keep/Discard succeeds, until the backend rewrites the message status.
 	const [resolved, setResolved] = useState<Record<string, Resolved>>({})
@@ -196,8 +206,10 @@ function TurnReview({
 		<TurnSummary
 			groups={settledGroups.map((group) => ({ ...group, payload: group.settled }))}
 			onOpen={(group, tab) => {
-				if (group.kind === "skills") openSkills({ tab })
-				else
+				if (group.kind === "skills") {
+					if (tab === "hooks" && hooksEnabled === false) navigateToSettings("tools.hooks")
+					else openSkills({ tab })
+				} else
 					openTaskGroup?.(
 						group.payload.taskGroupId,
 						group.kind === "about" || group.payload.autoKept ? "notebook" : undefined,
@@ -213,6 +225,8 @@ function TurnReview({
 				<ReviewCard
 					groups={pending.map((group) => group.payload)}
 					hasWorkspace={(workspaceRoots?.length ?? 0) > 0}
+					hooksEnabled={hooksEnabled}
+					onHooksSettings={() => navigateToSettings("tools.hooks")}
 					onResolved={(groupId, value) => setResolved((current) => ({ ...current, [groupId]: value }))}
 					taskGroupTitle={(groupId) => taskGroups?.find((group) => group.id === groupId)?.title}
 				/>
@@ -235,7 +249,7 @@ function TurnSummary({
 	onOpen,
 }: {
 	groups: { payload: NotebookChangesPayload; status: string; kind: ReviewKind }[]
-	onOpen: (group: { payload: NotebookChangesPayload; kind: ReviewKind }, tab: "skills" | "workflows") => void
+	onOpen: (group: { payload: NotebookChangesPayload; kind: ReviewKind }, tab: RulesTab) => void
 }) {
 	const keptOf = (group: { payload: NotebookChangesPayload; status: string }) =>
 		group.payload.kept ??
@@ -290,7 +304,7 @@ function TurnSummary({
 					{group.kind === "about"
 						? "Open About you"
 						: group.kind === "skills"
-							? `Open in ${tab === "workflows" ? "Workflows" : "Skills"}`
+							? `Open in ${tab[0].toUpperCase()}${tab.slice(1)}`
 							: group.payload.autoKept
 								? "Notebook and history"
 								: "Open task"}
@@ -304,11 +318,15 @@ function ReviewCard({
 	groups,
 	taskGroupTitle,
 	hasWorkspace,
+	hooksEnabled,
+	onHooksSettings,
 	onResolved,
 }: {
 	groups: NotebookChangesPayload[]
 	taskGroupTitle: (groupId: string) => string | undefined
 	hasWorkspace: boolean
+	hooksEnabled?: boolean
+	onHooksSettings: () => void
 	onResolved: (groupId: string, resolved: Resolved) => void
 }) {
 	const [open, setOpen] = useState<string>()
@@ -323,6 +341,9 @@ function ReviewCard({
 		})),
 	)
 	const opened = entries.find((entry) => entry.key === open)
+	const invalid = entries.find(({ change }) => change.skill?.validationError)
+	const blocked = entries.find(({ change }) => change.skill?.conflict || (!hasWorkspace && change.skill?.scope === "workspace"))
+	const keepBlocked = invalid || blocked
 	const address = (payload: NotebookChangesPayload) => ({
 		threadId: payload.threadId,
 		taskGroupId: payload.taskGroupId,
@@ -345,6 +366,9 @@ function ReviewCard({
 		await TaskGroupServiceClient.applyNotebookChanges(
 			ApplyNotebookChangesRequest.create({ ...address(payload), items: slugs.map((slug) => ({ slug, include: true })) }),
 		)
+		if (payload.changes.some((change) => slugs.includes(change.slug) && change.skill?.kind === "automation")) {
+			void refreshAutomations()
+		}
 		if (slugs.length === payload.changes.length)
 			onResolved(payload.taskGroupId, {
 				status: "applied",
@@ -398,13 +422,23 @@ function ReviewCard({
 			setOpen(undefined)
 		}, "Couldn't drop it.")
 	const action = (payload: NotebookChangesPayload, slug: string, name: string, extra: Partial<NotebookActionRequest> = {}) =>
-		run(
-			() =>
-				TaskGroupServiceClient.notebookAction(
-					NotebookActionRequest.create({ ...address(payload), slug, action: name, ...extra }),
-				),
-			"Couldn't update it.",
-		)
+		run(async () => {
+			await TaskGroupServiceClient.notebookAction(
+				NotebookActionRequest.create({ ...address(payload), slug, action: name, ...extra }),
+			)
+			if (["skill_target_keep", "skill_keep_theirs", "skill_keep_hook_on"].includes(name)) {
+				const change = payload.changes.find((entry) => entry.slug === slug)
+				if (change?.skill?.kind === "automation") void refreshAutomations()
+				if (change && payload.changes.length === 1) {
+					onResolved(payload.taskGroupId, {
+						status: "applied",
+						kept: [...(payload.kept ?? []), change],
+						dropped: payload.dropped,
+					})
+				}
+				setOpen(undefined)
+			}
+		}, "Couldn't update it.")
 
 	const turns = Math.max(...groups.map((payload) => payload.turns ?? 1))
 	const when = turns > 1 ? `last ${turns} turns` : "this turn"
@@ -445,10 +479,16 @@ function ReviewCard({
 				<Button disabled={sending} onClick={() => void dropAll()} size="xs" variant="secondary">
 					{many ? "Discard all" : "Discard"}
 				</Button>
-				<Button disabled={sending} onClick={() => void keepAll()} size="xs">
+				<Button disabled={sending || !!keepBlocked} onClick={() => void keepAll()} size="xs">
 					{many ? "Keep all" : "Keep"}
 				</Button>
 			</div>
+			{keepBlocked && open !== keepBlocked.key && (
+				<p className="m-0 mt-1 text-[11px] text-description">
+					{invalid ? invalid.change.skill?.validationError : "Review this proposal before keeping it."}{" "}
+					<LinkButton onClick={() => setOpen(keepBlocked.key)}>Open {keepBlocked.change.name}</LinkButton>
+				</p>
+			)}
 			<div className="mt-1.5 flex flex-wrap gap-1">
 				{entries.map(({ change, kind, key }) => (
 					<button
@@ -490,9 +530,11 @@ function ReviewCard({
 					<OpenedSkillDraft
 						change={opened.change}
 						hasWorkspace={hasWorkspace}
+						hooksEnabled={hooksEnabled}
 						key={opened.key}
 						onAction={(name, extra) => void action(opened.payload, opened.change.slug, name, extra)}
 						onDrop={() => void dropOne(opened.payload, opened.change.slug)}
+						onHooksSettings={onHooksSettings}
 						onKeep={() => void keepOne(opened.payload, opened.change.slug)}
 						sending={sending}
 					/>
@@ -552,9 +594,13 @@ function OpenedChange({
 			) : change.op === "delete" ? (
 				<p className="m-0 text-description">Deletes this note. History keeps its last version.</p>
 			) : (
-				<div className={PROPOSAL_BODY_CLASS} data-testid="notebook-change-body">
+				<div
+					className={PROPOSAL_BODY_CLASS}
+					data-proposal-scroll
+					data-testid="notebook-change-body"
+					key={whole ? "file" : "changes"}>
 					{change.op === "update" && !whole ? (
-						<NotebookDiff lines={change.diff ?? []} />
+						<NotebookDiff jumpToChange lines={change.diff ?? []} />
 					) : (
 						<div className="rounded-xs bg-(--vscode-editor-background) px-1 py-1">
 							<MarkedNote content={content} diff={change.op === "create" ? [] : (change.diff ?? [])} />

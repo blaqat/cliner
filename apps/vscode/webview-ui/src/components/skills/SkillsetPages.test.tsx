@@ -91,18 +91,69 @@ describe("NewSkillsStrip", () => {
 		expect(changed).toHaveBeenCalled()
 	})
 
-	it("renders nothing once nothing is new", () => {
-		const { container } = render(
+	it("can remove an installed set after its items are turned on", async () => {
+		render(
 			<NewSkillsStrip
 				onChanged={() => {}}
-				sets={[{ ...set, items: set.items.map((item) => ({ ...item, isNew: false })) }]}
+				sets={[{ ...set, items: set.items.map((item) => ({ ...item, enabled: true, isNew: false })) }]}
 			/>,
 		)
-		expect(container).toBeEmptyDOMElement()
+		fireEvent.click(screen.getByText("Installed skillsets"))
+		expect(screen.queryByRole("button", { name: "Turn all on" })).not.toBeInTheDocument()
+		fireEvent.click(screen.getByRole("button", { name: "Remove all 2 from this set" }))
+		fireEvent.click(screen.getByRole("button", { name: "Remove" }))
+		await waitFor(() =>
+			expect(mocks.update).toHaveBeenCalledWith(expect.objectContaining({ setId: "s1", action: "remove", paths: [] })),
+		)
 	})
 })
 
 describe("ShareSkillsetPage", () => {
+	it("searches across kinds and keeps selections while filters change", async () => {
+		const rule = {
+			...set.items[0],
+			name: "review-style",
+			kind: "rule",
+			path: "/w/.clinerules/review-style.md",
+			isGlobal: false,
+		}
+		const hook = {
+			...set.items[0],
+			name: "PreToolUse",
+			kind: "hook",
+			path: "/h/Hooks/PreToolUse",
+			description: "Check before review",
+		}
+		const automation = { ...set.items[0], name: "review", kind: "automation", path: "/h/automations/review.md" }
+		mocks.list.mockResolvedValue({
+			json: JSON.stringify({
+				skills: set.items,
+				workflows: [],
+				rules: [rule],
+				hooks: [hook],
+				automations: [automation],
+				hasWorkspace: true,
+			}),
+		})
+		mocks.exportSkillset.mockResolvedValue({ json: "{}" })
+		render(<ShareSkillsetPage onBack={() => {}} />)
+		const search = await screen.findByRole("searchbox", { name: "Search skillset items" })
+		fireEvent.change(search, { target: { value: "review" } })
+		fireEvent.click(screen.getByRole("button", { name: "Rules" }))
+		fireEvent.click(screen.getByRole("checkbox", { name: /review-style.*This workspace/ }))
+		fireEvent.click(screen.getByRole("button", { name: "Hooks" }))
+		fireEvent.click(screen.getByRole("checkbox", { name: /PreToolUse.*All projects/ }))
+		fireEvent.click(screen.getByRole("button", { name: "Automations" }))
+		fireEvent.click(screen.getByRole("checkbox", { name: /review.*All projects/ }))
+		fireEvent.click(screen.getByRole("button", { name: "Save skillset…" }))
+		await waitFor(() =>
+			expect(JSON.parse(mocks.exportSkillset.mock.calls[0][0].itemsJson)).toEqual([
+				{ kind: "rule", path: rule.path },
+				{ kind: "hook", path: hook.path },
+				{ kind: "automation", path: automation.path },
+			]),
+		)
+	})
 	it("picks items, names the set from the first pick, saves, then offers Reveal and Copy how-to", async () => {
 		mocks.exportSkillset.mockResolvedValue({
 			json: JSON.stringify({

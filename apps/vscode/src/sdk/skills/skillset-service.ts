@@ -1,4 +1,11 @@
 import {
+	hasRequestedEnabledState,
+	updateUserInstructionMarkdownDisabledState,
+} from "@core/context/instructions/user-instructions/frontmatter"
+import { hookFileName, hookStatePath, hookTypeForName, setManagedHookEnabled } from "@core/hooks/utils"
+import {
+	type AdditionalSkillItem,
+	type AdditionalSkillItemKind,
 	type InstalledSkillset,
 	SKILLSET_SUFFIX,
 	type SkillItemKind,
@@ -12,19 +19,21 @@ import {
 import { randomUUID } from "crypto"
 import * as fs from "fs/promises"
 import * as path from "path"
+import { parseAutomationFile, serializeAutomation } from "../automations/automation-file"
 import {
 	assertSafePath,
 	buildSkillMarkdown,
 	exists,
 	listSkillFiles,
 	parseSkillMarkdown,
+	shareableSingleFile,
 	shareableWorkflow,
 	writeInside,
 } from "./skill-files"
 import { type ParsedSkillsetItem, parseSkillset, skillsetReadme } from "./skillset-format"
 import { DEFAULT_ZIP_LIMITS, readZip, writeZip, ZipError } from "./zip"
 
-/** Where skills and workflows live, and how their on/off state is kept. Injected so tests use temp folders. */
+/** Where items live and how their on/off state is kept. */
 export interface SkillsetEnvironment {
 	/** Where new global skills go (~/.agents/skills, like New skill…). */
 	globalSkillsDir(): Promise<string>
@@ -42,6 +51,11 @@ export interface SkillsetEnvironment {
 	listWorkflows(): Promise<{ path: string; isGlobal: boolean; enabled: boolean }[]>
 	setSkillEnabled(skillMdPath: string, isGlobal: boolean, enabled: boolean): Promise<void>
 	setWorkflowEnabled(workflowPath: string, isGlobal: boolean, enabled: boolean): Promise<void>
+	additionalFiles?: {
+		list(): Promise<AdditionalSkillItem[]>
+		directories(kind: AdditionalSkillItemKind): Promise<{ path: string; isGlobal: boolean }[]>
+		setEnabled(kind: AdditionalSkillItemKind, file: string, enabled: boolean): Promise<void>
+	}
 	/** Drops a removed item's toggle entry. */
 	forgetToggle(kind: SkillItemKind, itemPath: string, isGlobal: boolean): Promise<void>
 	appVersion?: string
@@ -96,18 +110,29 @@ async function hasCopy(
 	name: string,
 	holders: (name: string) => Promise<string | undefined>,
 	same: (holder: string) => Promise<boolean>,
+	kind: SkillItemKind = "skill",
 ): Promise<boolean> {
 	for (let n = 1; n < 50; n++) {
-		const holder = await holders(n === 1 ? name : `${name}-${n}`)
+		const holder = await holders(n === 1 ? name : copyName(name, n, kind))
 		if (!holder) return false
 		if (holder !== "batch" && (await same(holder))) return true
 	}
 	return false
 }
 
-function nextFreeName(base: string, taken: (name: string) => Promise<boolean>): Promise<string> {
+function copyName(base: string, index: number, kind: SkillItemKind): string {
+	if (kind === "hook") {
+		const type = hookTypeForName(base)!
+		const previous = base === type ? 1 : Number(base.slice(type.length + 1))
+		return `${type}-${previous + index - 1}`
+	}
+	const suffix = `-${index}`
+	return `${base.slice(0, 64 - suffix.length)}${suffix}`
+}
+
+function nextFreeName(base: string, taken: (name: string) => Promise<boolean>, kind: SkillItemKind = "skill"): Promise<string> {
 	const attempt = async (n: number): Promise<string> => {
-		const candidate = `${base}-${n}`
+		const candidate = copyName(base, n, kind)
 		return (await taken(candidate)) ? attempt(n + 1) : candidate
 	}
 	return attempt(2)
@@ -129,7 +154,7 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 	if (!parsed.items.length) {
 		return {
 			...empty,
-			error: "No skills or workflows in it. A skillset has a SKILL.md in each skill folder, or workflows/*.md.",
+			error: "No skills, workflows, rules, hooks or automations in this file.",
 		}
 	}
 
@@ -140,7 +165,10 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 	const setId = randomUUID()
 	const added: SkillsetItem[] = []
 	let alreadyHad = 0
-	const prepared: { source: string; target: string }[] = []
+	const notAdded: NonNullable<SkillsetImportResult["notAdded"]> = []
+	const prepared: { source: string; target: string; hook?: boolean; directory?: boolean }[] = []
+	const hookMarkers: string[] = []
+	const listedFiles = (await env.additionalFiles?.list()) ?? []
 	const temps: string[] = []
 	const moved: string[] = []
 	const registry = await readRegistry(env)
@@ -167,7 +195,7 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 				temps.push(temp)
 				const dir = path.join(temp, name)
 				const finalDir = path.join(skillsDir, name)
-				prepared.push({ source: dir, target: finalDir })
+				prepared.push({ source: dir, target: finalDir, directory: true })
 				for (const file of item.files) {
 					if (file.path === "SKILL.md") {
 						const skill = parseSkillMarkdown(file.data.toString("utf8"))
@@ -201,47 +229,110 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 					...(current ? { clashWith: item.name } : {}),
 				})
 			} else {
+				const kind = item.kind
+				const file = item.files[0]
+				const original = file.data.toString("utf8")
+				let disabledRule: string | undefined
+				let automation: ReturnType<typeof parseAutomationFile> | undefined
+				const reject = (reason: string) => notAdded.push({ kind, name: item.name, reason })
+				if (kind === "hook" && hookFileName(item.name) !== file.path) {
+					reject(
+						"This hook uses a different script format. Windows needs PowerShell hooks. Other platforms need a native script.",
+					)
+					continue
+				}
+				if (kind === "rule") {
+					disabledRule = updateUserInstructionMarkdownDisabledState(original, false)
+					if (!hasRequestedEnabledState(disabledRule, false)) {
+						reject("Fix the rule’s front matter so it can be added switched off.")
+						continue
+					}
+				}
+				if (kind === "automation") {
+					automation = parseAutomationFile(original, item.name)
+					if (!automation.definition) {
+						reject(automation.errors.join(" "))
+						continue
+					}
+				}
+				const directories =
+					kind === "workflow"
+						? workflowDirs
+						: ((await env.additionalFiles?.directories(kind))?.map((dir) => dir.path) ?? [])
+				const destination = directories[0]
+				if (!destination) {
+					reject(`There is no folder for this ${kind}.`)
+					continue
+				}
+				const nameForDisk = (name: string) => (kind === "hook" ? hookFileName(name) : `${name}.md`)
 				const holders = async (name: string) => {
-					for (const dir of workflowDirs)
-						if (await exists(path.join(dir, `${name}.md`))) return path.join(dir, `${name}.md`)
-					return added.some((entry) => entry.kind === "workflow" && entry.name === name) ? "batch" : undefined
+					const known = listedFiles.find(
+						(entry) =>
+							entry.kind === kind &&
+							(kind === "hook" ? entry.name === name : slugifySkillName(entry.name) === name),
+					)
+					if (known) return known.path
+					for (const dir of directories) {
+						const filePath = path.join(dir, nameForDisk(name))
+						if (await exists(filePath)) return filePath
+					}
+					return added.some((entry) => entry.kind === kind && entry.name === name) ? "batch" : undefined
+				}
+				const incomingFor = (name: string) => {
+					if (disabledRule !== undefined) return Buffer.from(disabledRule)
+					if (automation?.definition && name !== automation.name) {
+						return Buffer.from(serializeAutomation({ ...automation.definition, name }))
+					}
+					return file.data
 				}
 				const current = await holders(item.name)
-				const incoming = item.files[0].data
 				if (
 					await hasCopy(
 						item.name,
 						holders,
-						async (holder) =>
-							(
-								await fs
-									.readFile(await assertSafePath(path.dirname(holder), path.basename(holder)))
-									.catch(() => undefined)
-							)?.equals(incoming) ?? false,
+						async (holder) => {
+							const existing = await fs
+								.readFile(await assertSafePath(path.dirname(holder), path.basename(holder)))
+								.catch(() => undefined)
+							if (!existing) return false
+							if (kind === "automation") {
+								const saved = parseAutomationFile(existing.toString("utf8"), path.basename(holder, ".md"))
+								return existing.equals(incomingFor(saved.name))
+							}
+							if (kind === "rule") {
+								return Buffer.from(
+									updateUserInstructionMarkdownDisabledState(existing.toString("utf8"), false),
+								).equals(incomingFor(item.name))
+							}
+							return existing.equals(file.data)
+						},
+						kind,
 					)
 				) {
 					alreadyHad++
 					continue
 				}
 				const name = current
-					? await nextFreeName(item.name, async (candidate) => !!(await holders(candidate)))
+					? await nextFreeName(item.name, async (candidate) => !!(await holders(candidate)), kind)
 					: item.name
-				await assertSafePath(workflowsDir)
-				await fs.mkdir(workflowsDir, { recursive: true })
-				const temp = await fs.mkdtemp(path.join(workflowsDir, ".skillset-"))
+				const fileName = nameForDisk(name)
+				const incoming = incomingFor(name)
+				await assertSafePath(destination)
+				await fs.mkdir(destination, { recursive: true })
+				const temp = await fs.mkdtemp(path.join(destination, ".skillset-"))
 				temps.push(temp)
-				const source = await writeInside(temp, `${name}.md`, incoming)
-				const target = path.join(workflowsDir, `${name}.md`)
-				prepared.push({ source, target })
+				const source = await writeInside(temp, fileName, incoming, kind === "hook" ? file.mode : undefined)
+				const target = path.join(destination, fileName)
+				prepared.push({ source, target, hook: kind === "hook" })
 				added.push({
-					kind: "workflow",
+					kind,
 					name,
-					description: item.description,
+					description: automation?.description ?? item.description,
 					path: target,
 					isGlobal: true,
 					enabled: false,
-					files: [{ path: `${name}.md`, size: incoming.length }],
-					runsCode: false,
+					files: [{ path: fileName, size: incoming.length, ...(item.runsCode ? { runsCode: true } : {}) }],
+					runsCode: item.runsCode,
 					isNew: true,
 					setId,
 					...(current ? { clashWith: item.name } : {}),
@@ -250,8 +341,12 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 		}
 
 		const skills = added.filter((item) => item.kind === "skill").length
-		const workflows = added.length - skills
-		if (!added.length) return { ...empty, alreadyHad }
+		const workflows = added.filter((item) => item.kind === "workflow").length
+		const rules = added.filter((item) => item.kind === "rule").length
+		const hooks = added.filter((item) => item.kind === "hook").length
+		const automations = added.filter((item) => item.kind === "automation").length
+		const skipped = notAdded.length ? { notAdded } : {}
+		if (!added.length) return { ...empty, alreadyHad, ...skipped }
 		const set: InstalledSkillset = {
 			id: setId,
 			name: parsed.name,
@@ -263,22 +358,32 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 		registry.sets.push(set)
 		await writeRegistry(env, registry)
 		registryWritten = true
+		for (const item of added) {
+			if (item.kind === "automation") await env.additionalFiles?.setEnabled("automation", item.path, false)
+		}
 		for (const entry of prepared) {
 			await assertSafePath(path.dirname(entry.target), path.basename(entry.target))
 			if (await exists(entry.target)) throw new Error("A destination changed while adding the set. Try adding it again.")
-			await fs.rename(entry.source, entry.target)
+			if (entry.hook) {
+				const marker = hookStatePath(entry.target)
+				await fs.writeFile(marker, "off", { flag: "wx" })
+				hookMarkers.push(marker)
+			}
+			if (entry.directory) await fs.rename(entry.source, entry.target)
+			else await fs.link(entry.source, entry.target)
 			moved.push(entry.target)
 		}
 		for (const item of added) {
 			if (item.kind === "skill") await env.setSkillEnabled(item.path, true, false)
-			else await env.setWorkflowEnabled(item.path, true, false)
+			else if (item.kind === "workflow") await env.setWorkflowEnabled(item.path, true, false)
 		}
-		return { set, fileName, skills, workflows, alreadyHad }
+		return { set, fileName, skills, workflows, rules, hooks, automations, alreadyHad, ...skipped }
 	} catch (error) {
 		for (const target of moved.reverse()) {
 			await assertSafePath(target)
 			await fs.rm(target, { recursive: true, force: true })
 		}
+		for (const marker of hookMarkers) await fs.rm(marker, { force: true })
 		for (const item of added) await env.forgetToggle(item.kind, item.path, true)
 		if (registryWritten) await writeRegistry(env, { sets: originalSets })
 		return {
@@ -293,7 +398,7 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 }
 
 function workflowName(filePath: string): string {
-	return path.basename(filePath).replace(/\.(md|txt)$/i, "")
+	return path.basename(filePath).replace(/\.(md|markdown|txt)$/i, "")
 }
 
 /**
@@ -353,8 +458,27 @@ export async function listSkillsetLibrary(
 				: {}),
 		})
 	}
+	const additional: SkillsetItem[] = []
+	for (const item of (await env.additionalFiles?.list()) ?? []) {
+		if (
+			!(await shareableSingleFile(item.path, {
+				allowPrivateName: item.kind === "rule" && path.basename(item.path) === ".clinerules",
+			}))
+		)
+			continue
+		const stat = options.includeFiles ? await fs.stat(item.path).catch(() => undefined) : undefined
+		const recorded = fromSet.get(path.resolve(item.path))
+		additional.push({
+			...item,
+			files: stat ? [{ path: path.basename(item.path), size: stat.size, runsCode: item.kind === "hook" }] : [],
+			runsCode: item.kind === "hook",
+			...(recorded
+				? { setId: recorded.setId, isNew: !!recorded.isNew && !item.enabled, clashWith: recorded.clashWith }
+				: {}),
+		})
+	}
 	// A set's items as they are now: removed ones drop out; a set with none left is forgotten.
-	const present = new Map([...skills, ...workflows].map((item) => [path.resolve(item.path), item]))
+	const present = new Map([...skills, ...workflows, ...additional].map((item) => [path.resolve(item.path), item]))
 	const sets = registry.sets
 		.map((set) => ({
 			...set,
@@ -369,7 +493,15 @@ export async function listSkillsetLibrary(
 	}
 	skills.sort((a, b) => a.name.localeCompare(b.name))
 	workflows.sort((a, b) => a.name.localeCompare(b.name))
-	return { skills, workflows, sets, hasWorkspace: env.skillScanDirs().some((dir) => !dir.isGlobal) }
+	return {
+		skills,
+		workflows,
+		sets,
+		rules: additional.filter((item) => item.kind === "rule"),
+		hooks: additional.filter((item) => item.kind === "hook"),
+		automations: additional.filter((item) => item.kind === "automation"),
+		hasWorkspace: env.skillScanDirs().some((dir) => !dir.isGlobal),
+	}
 }
 
 /** Turn on, remove, or mark seen: items of a set (all when `paths` is empty). */
@@ -385,7 +517,11 @@ export async function updateSkillsetItems(
 		if (input.action === "turn_on") {
 			await assertSafePath(path.dirname(item.path), path.basename(item.path))
 			if (item.kind === "skill") await env.setSkillEnabled(item.path, item.isGlobal, true)
-			else await env.setWorkflowEnabled(item.path, item.isGlobal, true)
+			else if (item.kind === "workflow") await env.setWorkflowEnabled(item.path, item.isGlobal, true)
+			else if (item.kind === "hook") {
+				if (process.platform !== "win32") await fs.chmod(item.path, 0o755)
+				await setManagedHookEnabled(item.path, true)
+			} else await env.additionalFiles?.setEnabled(item.kind, item.path, true)
 			item.enabled = true
 			item.isNew = false
 		} else if (input.action === "seen") {
@@ -409,6 +545,7 @@ export async function updateSkillsetItems(
 					dir = path.dirname(dir)
 				}
 			}
+			if (item.kind === "hook") await fs.rm(hookStatePath(item.path), { force: true })
 			await env.forgetToggle(item.kind, item.path, item.isGlobal)
 		}
 	}
@@ -430,7 +567,7 @@ export async function buildSkillsetZip(
 	let runsCode = 0
 	const unique = (kind: SkillItemKind, base: string) => {
 		let name = base
-		for (let n = 2; used.has(`${kind}:${name}`); n++) name = `${base}-${n}`
+		for (let n = 2; used.has(`${kind}:${name}`); n++) name = copyName(base, n, kind)
 		used.add(`${kind}:${name}`)
 		return name
 	}
@@ -466,14 +603,30 @@ export async function buildSkillsetZip(
 				`skills/${name}/… (${listed.files.length} file${listed.files.length === 1 ? "" : "s"}${scripts ? `, ${scripts} script${scripts === 1 ? "" : "s"}` : ""})`,
 			)
 		} else {
-			if (!(await shareableWorkflow(item.path))) {
+			const { kind } = item
+			const shareable =
+				kind === "workflow"
+					? await shareableWorkflow(item.path)
+					: await shareableSingleFile(item.path, {
+							allowPrivateName: kind === "rule" && path.basename(item.path) === ".clinerules",
+						})
+			const hookName = path.basename(item.path).replace(/\.ps1$/, "")
+			if (
+				!shareable ||
+				(kind === "hook" && (!hookTypeForName(hookName) || hookFileName(hookName) !== path.basename(item.path)))
+			) {
 				skipped.push(path.basename(item.path))
 				continue
 			}
-			const name = unique("workflow", slugifySkillName(workflowName(item.path)) || "workflow")
-			files.push({ path: `workflows/${name}.md`, data: await fs.readFile(item.path) })
-			manifestItems.push({ kind: "workflow", name })
-			layout.push(`workflows/${name}.md`)
+			const data = await fs.readFile(item.path)
+			const basename = workflowName(item.path)
+			const base = kind === "automation" ? parseAutomationFile(data.toString("utf8"), basename).name : basename
+			const name = unique(kind, kind === "hook" ? hookName : slugifySkillName(base) || kind)
+			const entry = `${kind}s/${kind === "hook" ? hookFileName(name) : `${name}.md`}`
+			files.push({ path: entry, data, ...(kind === "hook" ? { mode: (await fs.stat(item.path)).mode } : {}) })
+			if (kind === "hook") runsCode++
+			manifestItems.push({ kind, name })
+			layout.push(entry)
 		}
 	}
 	const manifest: SkillsetManifest = {
@@ -487,15 +640,11 @@ export async function buildSkillsetZip(
 		{ path: "skillset.json", data: Buffer.from(`${JSON.stringify(manifest, null, 2)}\n`) },
 		{ path: "README.txt", data: Buffer.from(skillsetReadme(manifest)) },
 	)
-	if (!manifestItems.length)
-		throw new Error(
-			"No shareable skills or workflows remain. Pick a regular markdown workflow or a skill with SKILL.md and try again.",
-		)
+	if (!manifestItems.length) throw new Error("No shareable items remain. Pick a regular file under 2 MB and try again.")
 	const total = files.reduce((sum, file) => sum + file.data.length, 0)
 	if (files.length > DEFAULT_ZIP_LIMITS.maxEntries)
-		throw new Error(`${files.length} files is over the 400-file limit. Pick fewer skills or workflows.`)
-	if (total > DEFAULT_ZIP_LIMITS.maxTotalBytes)
-		throw new Error("This set is over the 20 MB limit. Pick fewer skills or workflows.")
+		throw new Error(`${files.length} files is over the 400-file limit. Pick fewer items.`)
+	if (total > DEFAULT_ZIP_LIMITS.maxTotalBytes) throw new Error("This set is over the 20 MB limit. Pick fewer items.")
 	if (files.some((file) => file.data.length > DEFAULT_ZIP_LIMITS.maxEntryBytes))
 		throw new Error("A file is over the 2 MB limit. Shorten it and try again.")
 	return {
@@ -513,7 +662,7 @@ export async function exportSkillset(
 	meta: { name: string; description?: string; appVersion?: string },
 	target: string,
 ): Promise<SkillsetExportResult> {
-	if (!items.length) throw new Error("Pick at least one skill or workflow.")
+	if (!items.length) throw new Error("Pick at least one item.")
 	const built = await buildSkillsetZip(items, meta)
 	await fs.mkdir(path.dirname(target), { recursive: true })
 	await fs.writeFile(target, built.zip)

@@ -1,5 +1,6 @@
+import { ensureHooksDirectoryExists } from "@core/storage/disk"
+import { constants } from "fs"
 import fs from "fs/promises"
-import os from "os"
 import path from "path"
 import { HostProvider } from "@/hosts/host-provider"
 import { getCwd, getDesktopDir } from "@/utils/path"
@@ -52,7 +53,7 @@ export async function resolveHooksDirectory(
 	globalHooksDirOverride?: string,
 ): Promise<string> {
 	if (isGlobal) {
-		return globalHooksDirOverride || path.join(os.homedir(), "Documents", "Cline", "Hooks")
+		return globalHooksDirOverride || ensureHooksDirectoryExists()
 	}
 
 	// For workspace hooks, find the correct workspace
@@ -111,5 +112,64 @@ async function isRegularFile(filePath: string): Promise<boolean> {
 		return stat.isFile()
 	} catch {
 		return false
+	}
+}
+
+/** A kept-both copy still runs for the original event. */
+export function hookTypeForName(name: string): HookType | undefined {
+	const type = name.replace(/-[1-9]\d{0,5}$/, "")
+	return isValidHookType(type) ? type : undefined
+}
+
+export function hookFileName(name: string): string {
+	return process.platform === "win32" ? `${name}.ps1` : name
+}
+
+/** Kept or imported hooks use a sidecar so an off script keeps its permissions. */
+export function hookStatePath(file: string): string {
+	return `${file}.hook-state`
+}
+
+export async function hookFileEnabled(file: string): Promise<boolean> {
+	const state = await fs.readFile(hookStatePath(file), "utf8").catch((error: NodeJS.ErrnoException) => {
+		if (error.code !== "ENOENT") return "off"
+		return undefined
+	})
+	const name = path.basename(file).replace(/\.ps1$/, "")
+	if (state !== undefined && state !== "on") return false
+	if (state === undefined && !isValidHookType(name)) return false
+	if (process.platform === "win32") return isRegularFile(file)
+	return fs.access(file, fs.constants.X_OK).then(
+		() => true,
+		() => false,
+	)
+}
+
+export async function listHookFiles(dir: string): Promise<{ name: string; path: string; enabled: boolean }[]> {
+	const files = await fs.readdir(dir, { withFileTypes: true }).catch(() => [])
+	return (
+		await Promise.all(
+			files.map(async (file) => {
+				const name = file.name.replace(/\.ps1$/, "")
+				if (!hookTypeForName(name) || hookFileName(name) !== file.name) return undefined
+				const filePath = path.join(dir, file.name)
+				if (!(await isRegularFile(filePath))) return undefined
+				if (!isValidHookType(name) && !(await isRegularFile(hookStatePath(filePath)))) return undefined
+				return { name, path: filePath, enabled: await hookFileEnabled(filePath) }
+			}),
+		)
+	)
+		.filter((file) => file !== undefined)
+		.sort((a, b) => a.name.localeCompare(b.name))
+}
+
+export async function setManagedHookEnabled(file: string, enabled: boolean): Promise<void> {
+	const marker = hookStatePath(file)
+	const flags = constants.O_WRONLY | constants.O_CREAT | constants.O_TRUNC | constants.O_NOFOLLOW
+	const handle = await fs.open(marker, flags, 0o644)
+	try {
+		await handle.writeFile(enabled ? "on" : "off")
+	} finally {
+		await handle.close()
 	}
 }

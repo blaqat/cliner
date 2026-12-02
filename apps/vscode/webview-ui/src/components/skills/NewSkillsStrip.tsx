@@ -6,6 +6,7 @@ import { InlineNotice } from "@/components/common/InlineNotice"
 import { LinkButton } from "@/components/common/LinkButton"
 import { useOpenDocFile } from "@/components/docEditor/DocFileEditor"
 import { Button } from "@/components/ui/button"
+import { refreshAutomations } from "@/hooks/useAutomations"
 import { cn } from "@/lib/utils"
 import { FileServiceClient, SkillsetServiceClient } from "@/services/grpc-client"
 import { NewBadge, RunsCodeChip, SkillFileList } from "./SkillBits"
@@ -36,7 +37,8 @@ export function NewSkillsStrip({
 	onChanged: () => void
 }) {
 	const waiting = setsWithNewItems(sets, highlightSetId)
-	if (!waiting.length) return null
+	const installed = sets.filter((set) => !waiting.some((entry) => entry.id === set.id))
+	if (!sets.length) return null
 	return (
 		<div className="mb-4 flex flex-col gap-2" data-testid="new-skills-strip">
 			{waiting.map((set) => (
@@ -48,6 +50,23 @@ export function NewSkillsStrip({
 					set={set}
 				/>
 			))}
+			{installed.length > 0 && (
+				<details className="text-xs">
+					<summary className="cursor-pointer text-description">Installed skillsets</summary>
+					<div className="mt-1.5 flex flex-col gap-2">
+						{installed.map((set) => (
+							<NewSetCard
+								allItems={set.items}
+								highlighted={false}
+								key={set.id}
+								onChanged={onChanged}
+								reviewing={false}
+								set={set}
+							/>
+						))}
+					</div>
+				</details>
+			)}
 		</div>
 	)
 }
@@ -57,17 +76,19 @@ function NewSetCard({
 	allItems,
 	highlighted,
 	onChanged,
+	reviewing = true,
 }: {
 	set: InstalledSkillset
 	allItems: SkillsetItem[]
 	highlighted: boolean
 	onChanged: () => void
+	reviewing?: boolean
 }) {
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<string>()
 	const [confirmRemove, setConfirmRemove] = useState(false)
 	const [open, setOpen] = useState<string | undefined>(set.items.length === 1 ? set.items[0].path : undefined)
-	const runsCode = set.items.filter((item) => item.runsCode).length
+	const hasHooks = set.items.some((item) => item.kind === "hook")
 	const workflows = set.items.filter((item) => item.kind === "workflow")
 
 	const update = async (action: "turn_on" | "remove" | "seen", paths: string[] = []) => {
@@ -75,6 +96,7 @@ function NewSetCard({
 		setError(undefined)
 		try {
 			await SkillsetServiceClient.updateSkillsetItems(UpdateSkillsetItemsRequest.create({ setId: set.id, action, paths }))
+			if (allItems.some((item) => item.kind === "automation")) void refreshAutomations()
 			onChanged()
 		} catch (error) {
 			setError(error instanceof Error ? error.message : String(error))
@@ -85,7 +107,7 @@ function NewSetCard({
 
 	return (
 		<section
-			aria-label={`New from ${set.name}`}
+			aria-label={reviewing ? `New from ${set.name}` : set.name}
 			className={cn(
 				"rounded-xs border border-solid bg-code px-2.5 py-2 text-xs",
 				highlighted ? "border-(--vscode-focusBorder)" : "border-editor-group-border",
@@ -94,37 +116,43 @@ function NewSetCard({
 			<div className="flex flex-wrap items-center gap-1.5">
 				<span aria-hidden className="codicon codicon-sparkle text-(--vscode-charts-yellow)" />
 				<span className="min-w-0 flex-1 truncate">
-					<span className="font-semibold">{plural(set.items.length, "new item")}</span>
+					<span className="font-semibold">{plural(set.items.length, reviewing ? "new item" : "item")}</span>
 					<span className="text-description"> from {set.name}</span>
 				</span>
-				<Button disabled={busy} onClick={() => void update("turn_on")} size="xs">
-					Turn all on
-				</Button>
+				{reviewing && (
+					<Button disabled={busy} onClick={() => void update("turn_on")} size="xs">
+						Turn all on
+					</Button>
+				)}
 			</div>
-			<p className="m-0 mt-1 text-[11px] text-description">
-				Off until you turn them on. Skills are instructions Cline follows
-				{runsCode ? "; scripts run only when Cline runs them, and your command approvals still apply" : ""}.
-				{set.description ? ` “${set.description}”` : ""}
-			</p>
-			<ul className="m-0 mt-2 flex list-none flex-col gap-1 p-0">
-				{set.items.map((item) => (
-					<NewItemRow
-						busy={busy}
-						item={item}
-						key={item.path}
-						onRemove={() => void update("remove", [item.path])}
-						onToggle={() => setOpen((current) => (current === item.path ? undefined : item.path))}
-						onTurnOn={() => void update("turn_on", [item.path])}
-						open={open === item.path}
-					/>
-				))}
-			</ul>
-			{workflows.length > 0 && (
-				<p className="m-0 mt-1.5 text-[11px] text-description">
-					{workflows.length === 1 ? "The workflow starts" : "Workflows start"} when you type{" "}
-					{workflows.map((item) => `/${item.name}`).join(", ")}, once on. {workflows.length === 1 ? "It's" : "They're"}{" "}
-					on the Workflows tab too.
-				</p>
+			{reviewing && (
+				<>
+					<p className="m-0 mt-1 text-[11px] text-description">
+						Off until you turn them on.
+						{hasHooks && " Hooks can run scripts automatically when their event happens."}
+						{set.description ? ` “${set.description}”` : ""}
+					</p>
+					<ul className="m-0 mt-2 flex list-none flex-col gap-1 p-0">
+						{set.items.map((item) => (
+							<NewItemRow
+								busy={busy}
+								item={item}
+								key={item.path}
+								onRemove={() => void update("remove", [item.path])}
+								onToggle={() => setOpen((current) => (current === item.path ? undefined : item.path))}
+								onTurnOn={() => void update("turn_on", [item.path])}
+								open={open === item.path}
+							/>
+						))}
+					</ul>
+					{workflows.length > 0 && (
+						<p className="m-0 mt-1.5 text-[11px] text-description">
+							{workflows.length === 1 ? "The workflow starts" : "Workflows start"} when you type{" "}
+							{workflows.map((item) => `/${item.name}`).join(", ")}, once on.{" "}
+							{workflows.length === 1 ? "It's" : "They're"} on the Workflows tab too.
+						</p>
+					)}
+				</>
 			)}
 			<div className="mt-2 flex flex-wrap items-center gap-x-2 gap-y-1 text-[11px] text-description">
 				<span>Added to all projects</span>
@@ -144,10 +172,14 @@ function NewSetCard({
 						Remove {allItems.length === 1 ? "it" : `all ${allItems.length} from this set`}
 					</LinkButton>
 				)}
-				<span className="flex-1" />
-				<LinkButton onClick={() => void update("seen")} title="Leave them off and stop marking them new">
-					Hide
-				</LinkButton>
+				{reviewing && (
+					<>
+						<span className="flex-1" />
+						<LinkButton onClick={() => void update("seen")} title="Leave them off and stop marking them new">
+							Hide
+						</LinkButton>
+					</>
+				)}
 			</div>
 			{error && (
 				<InlineNotice className="mt-2" tone="error">
@@ -175,7 +207,7 @@ function NewItemRow({
 }) {
 	const openDocFile = useOpenDocFile()
 	const lookInside = () =>
-		openDocFile
+		openDocFile && (item.kind === "skill" || item.kind === "workflow" || item.kind === "rule")
 			? openDocFile({ path: item.path, kind: item.kind, isGlobal: item.isGlobal })
 			: FileServiceClient.openFile(StringRequest.create({ value: item.path }))
 	const folder = item.path.replace(/[\\/]SKILL\.md$/i, "")
@@ -211,7 +243,7 @@ function NewItemRow({
 					<SkillFileList
 						files={item.files}
 						onOpen={(file) =>
-							file.path === "SKILL.md" || item.kind === "workflow"
+							file.path === "SKILL.md" || item.kind !== "skill"
 								? lookInside()
 								: FileServiceClient.openFile(StringRequest.create({ value: `${folder}/${file.path}` }))
 						}

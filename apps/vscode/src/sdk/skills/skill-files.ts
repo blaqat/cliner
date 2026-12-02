@@ -196,6 +196,11 @@ export async function shareableWorkflow(file: string): Promise<boolean> {
 	for (let i = 0; i < parts.length; i++) if (/^workflows$/i.test(parts[i])) workflowRoot = i
 	const relative = workflowRoot >= 0 ? parts.slice(workflowRoot + 1).join("/") : path.basename(file)
 	if (!/\.md$/i.test(file) || isPrivateFile(relative)) return false
+	return shareableSingleFile(file)
+}
+
+export async function shareableSingleFile(file: string, { allowPrivateName = false } = {}): Promise<boolean> {
+	if (!allowPrivateName && isPrivateFile(path.basename(file))) return false
 	try {
 		await assertSafePath(path.dirname(file), path.basename(file))
 		const stat = await fs.lstat(file)
