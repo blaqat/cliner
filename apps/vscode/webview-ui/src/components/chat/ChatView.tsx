@@ -463,8 +463,8 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	const { openMessageTarget, clearOpenMessageTarget } = useExtensionState()
 	useEffect(() => {
 		if (!openMessageTarget || currentTaskItem?.id !== openMessageTarget.threadId || !task) return
-		jumpToTranscript(openMessageTarget, true)
-		clearOpenMessageTarget()
+		// The thread can still be loading: keep the link and retry on the next messages update.
+		if (jumpToTranscript(openMessageTarget, true)) clearOpenMessageTarget()
 	}, [openMessageTarget, currentTaskItem?.id, task, jumpToTranscript, clearOpenMessageTarget])
 
 	// An automation thread: opening it marks its run seen (a failure there is no longer unseen), and the

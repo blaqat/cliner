@@ -16,18 +16,24 @@ export function useTranscriptJump(messages: ClineMessage[], scroll: ScrollBehavi
 	const generation = useRef(0)
 	const focus = useRef({ threadId, epoch })
 	focus.current = { threadId, epoch }
-	const { scrollToMessage, scrollContainerRef, disableAutoScrollRef } = scroll
+	const { scrollToMessage, scrollToIndex, scrollContainerRef, disableAutoScrollRef } = scroll
 
+	/** False when the target isn't here yet and nothing was asked of the host; the caller can retry. */
 	const jump = useCallback(
-		(target: Target, flash = false) => {
+		(target: Target, flash = false): boolean => {
 			const request = ++generation.current
 			const isRowId = typeof target === "number"
 			const index = isRowId ? messages.findIndex((row) => row.ts === target) : findOpenMessageIndex(messages, target)
 			if (index >= 0 && (start === 1 || (isRowId && index > 0))) {
 				setPending({ threadId, epoch, ts: messages[index].ts, flash, request })
-				return
+				return true
 			}
-			if (!threadId || epoch === undefined || start === 1) return
+			if (isRowId && index === 0) {
+				// The task row sits above the loaded window. Show the top of it rather than load everything.
+				scrollToIndex(0)
+				return true
+			}
+			if (!threadId || epoch === undefined || start === 1) return false
 			disableAutoScrollRef.current = true
 			void TaskServiceClient.loadEarlierMessages(
 				LoadEarlierMessagesRequest.create({
@@ -44,15 +50,21 @@ export function useTranscriptJump(messages: ClineMessage[], scroll: ScrollBehavi
 					if (targetTs !== undefined) setPending({ threadId, epoch, ts: targetTs, flash, request })
 				})
 				.catch((error) => console.error("Failed to load the linked message:", error))
+			return true
 		},
-		[disableAutoScrollRef, epoch, messages, start, threadId],
+		[disableAutoScrollRef, epoch, messages, scrollToIndex, start, threadId],
 	)
 
 	useEffect(() => {
 		if (!pending || pending.threadId !== threadId || pending.epoch !== epoch || pending.request !== generation.current) return
 		const index = messages.findIndex((row) => row.ts === pending.ts)
-		if (index < 0 || (index === 0 && start > 1)) return
+		if (index < 0) return
 		setPending(undefined)
+		if (index === 0 && start > 1) {
+			// A link to the task row while a window is loaded: the top of the window.
+			scrollToIndex(0)
+			return
+		}
 		scrollToMessage(index)
 		if (!pending.flash) return
 		// Virtuoso mounts the destination after the scroll.
@@ -68,7 +80,7 @@ export function useTranscriptJump(messages: ClineMessage[], scroll: ScrollBehavi
 				}
 			}
 		}, 100)
-	}, [epoch, messages, pending, scrollContainerRef, scrollToMessage, start, threadId])
+	}, [epoch, messages, pending, scrollContainerRef, scrollToIndex, scrollToMessage, start, threadId])
 
 	return jump
 }
