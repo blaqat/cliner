@@ -2,7 +2,7 @@ import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { act, fireEvent, render, screen } from "@testing-library/react"
 import { forwardRef, type ReactNode } from "react"
-import { beforeEach, describe, expect, it, vi } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import ChatView from "./ChatView"
 
 const mocks = vi.hoisted(() => ({ state: {} as Record<string, unknown>, showTaskWithId: vi.fn() }))
@@ -98,6 +98,14 @@ const renderChat = async () => {
 	render(<ChatView hideAnnouncement={vi.fn()} isHidden={false} showAnnouncement={false} showHistoryView={vi.fn()} />)
 	await act(async () => {})
 }
+
+// ChatRow's useSize (react-use) measures two animation frames after mounting. Let those timers run while the
+// test window still exists, or they fire after teardown and fail the run with "window is not defined".
+afterEach(async () => {
+	await act(async () => {
+		await new Promise((resolve) => setTimeout(resolve, 100))
+	})
+})
 
 describe("ChatView one view", () => {
 	beforeEach(() => {
