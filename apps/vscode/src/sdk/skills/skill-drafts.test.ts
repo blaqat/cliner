@@ -6,11 +6,22 @@ import { readSdkEnabledState } from "@core/context/instructions/user-instruction
 import { HookFactory } from "@core/hooks/hook-factory"
 import { hookFileEnabled, hookFileName } from "@core/hooks/utils"
 import { SKILL_DRAFTS_ID } from "@shared/skillsets"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AutomationStore } from "../automations/automation-store"
 import { NotebookStore } from "../task-groups/notebook-store"
 import { applySkillDraft, createSkillDraftTool, type SkillDraftPlaces } from "./skill-drafts"
 import { parseSkillMarkdown } from "./skill-files"
+
+// Volumes without hard links: a test can make fs.link fail the way exFAT or a network share does.
+const linkFailure = vi.hoisted(() => ({ code: undefined as string | undefined }))
+vi.mock("fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("fs/promises")>()
+	const link: typeof actual.link = async (existing, target) => {
+		if (linkFailure.code) throw Object.assign(new Error(`link failed: ${linkFailure.code}`), { code: linkFailure.code })
+		return actual.link(existing, target)
+	}
+	return { ...actual, link, default: { ...actual, link } }
+})
 
 describe("skill drafts", () => {
 	let root: string
@@ -124,6 +135,21 @@ describe("skill drafts", () => {
 			await execute({ kind: "hook", name: "start", targetPath: target, content: script })
 			await keep("hook-taskstart")
 			expect(await hookFileEnabled(target)).toBe(false)
+		})
+
+		it("keeps a new hook off on a volume without hard links", async () => {
+			const target = file("hook", hookFileName("TaskStart"))
+			await execute({ kind: "hook", name: "start", hookType: "TaskStart", content: script })
+			linkFailure.code = "EXDEV"
+			try {
+				await keep("hook-taskstart")
+			} finally {
+				linkFailure.code = undefined
+			}
+			expect(await fs.readFile(target, "utf8")).toBe(script)
+			expect(await hookFileEnabled(target)).toBe(false)
+			if (process.platform !== "win32") expect((await fs.stat(target)).mode & 0o111).toBeTruthy()
+			expect((await fs.readdir(path.dirname(target))).filter((name) => name.endsWith(".tmp"))).toEqual([])
 		})
 
 		it("keeps two new hooks for the same event as two proposals", async () => {

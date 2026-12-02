@@ -8,9 +8,9 @@ import {
 import { HookFactory } from "@core/hooks/hook-factory"
 import { hookFileName, hookStatePath, listHookFiles } from "@core/hooks/utils"
 import type { AdditionalSkillItemKind } from "@shared/skillsets"
-import { afterEach, beforeEach, describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { AutomationStore } from "../automations/automation-store"
-import { parseSkillMarkdown } from "./skill-files"
+import { parseSkillMarkdown, publishWithoutReplacing } from "./skill-files"
 import {
 	buildSkillsetZip,
 	importSkillset,
@@ -20,6 +20,17 @@ import {
 	updateSkillsetItems,
 } from "./skillset-service"
 import { readZip, writeZip } from "./zip"
+
+// Volumes without hard links: a test can make fs.link fail the way exFAT or a network share does.
+const linkFailure = vi.hoisted(() => ({ code: undefined as string | undefined }))
+vi.mock("fs/promises", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("fs/promises")>()
+	const link: typeof actual.link = async (existing, target) => {
+		if (linkFailure.code) throw Object.assign(new Error(`link failed: ${linkFailure.code}`), { code: linkFailure.code })
+		return actual.link(existing, target)
+	}
+	return { ...actual, link, default: { ...actual, link } }
+})
 
 /** A profile in a temp folder: global skills and workflows, a workspace, toggles in memory. */
 async function tempProfile(root: string) {
@@ -271,6 +282,54 @@ describe("skillsets", () => {
 		await updateSkillsetItems(receiver.env, { setId: result.set!.id, action: "remove" })
 		for (const file of [rule, hook, hookStatePath(hook), automation]) await expect(fs.access(file)).rejects.toThrow()
 		expect(await HookFactory.findHooksInDir("PreToolUse", path.dirname(hook))).toEqual([clash.set!.items[0].path])
+	})
+
+	it("adds hooks and workflows on a volume without hard links, still refusing to overwrite", async () => {
+		const sender = await tempProfile(path.join(root, "sender"))
+		const receiver = await tempProfile(path.join(root, "receiver"))
+		const script = process.platform === "win32" ? "Write-Output 'review'\n" : "#!/bin/sh\necho review\n"
+		const hookDir = sender.directory("hook")
+		await fs.mkdir(hookDir, { recursive: true })
+		const hookFile = path.join(hookDir, hookFileName("PreToolUse"))
+		await fs.writeFile(hookFile, script, { mode: 0o755 })
+		const workflow = path.join(root, "sender", "home", "Documents", "Cline", "Workflows", "release.md")
+		await fs.writeFile(workflow, "Ship it.\n")
+		const built = await buildSkillsetZip(
+			[
+				{ kind: "hook", path: hookFile },
+				{ kind: "workflow", path: workflow },
+			],
+			{ name: "Links" },
+		)
+		linkFailure.code = "EPERM"
+		try {
+			const result = await importSkillset(receiver.env, built.zip, "links.skillset.zip")
+			expect(result).toMatchObject({ hooks: 1, workflows: 1 })
+			expect(result.error).toBeUndefined()
+			const hook = path.join(receiver.directory("hook"), hookFileName("PreToolUse"))
+			expect(await fs.readFile(hook, "utf8")).toBe(script)
+			if (process.platform !== "win32") expect((await fs.stat(hook)).mode & 0o111).toBeTruthy()
+			expect(await HookFactory.findHooksInDir("PreToolUse", path.dirname(hook))).toEqual([])
+		} finally {
+			linkFailure.code = undefined
+		}
+	})
+
+	it("publishes without a hard link only when nothing is at the target", async () => {
+		const source = path.join(root, "source.sh")
+		const target = path.join(root, "target.sh")
+		await fs.writeFile(source, "new", { mode: 0o755 })
+		linkFailure.code = "ENOTSUP"
+		try {
+			await publishWithoutReplacing(source, target)
+			expect(await fs.readFile(target, "utf8")).toBe("new")
+			if (process.platform !== "win32") expect((await fs.stat(target)).mode & 0o777).toBe(0o755)
+			await fs.writeFile(target, "theirs")
+			await expect(publishWithoutReplacing(source, target)).rejects.toMatchObject({ code: "EEXIST" })
+			expect(await fs.readFile(target, "utf8")).toBe("theirs")
+		} finally {
+			linkFailure.code = undefined
+		}
 	})
 
 	it("lists invalid automations as not added and still imports other files", async () => {

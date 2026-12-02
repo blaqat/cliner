@@ -31,6 +31,7 @@ import {
 	editSkillFrontMatter,
 	exists,
 	parseSkillMarkdown,
+	publishWithoutReplacing,
 	shareableWorkflow,
 	skillMarkdownDisabled,
 	writeInside,
@@ -485,7 +486,7 @@ export async function applySkillDraft(
 			} else {
 				await fs.writeFile(marker, "off", { flag: "wx" })
 				createdMarker = true
-				await fs.link(path.join(root, temporary), target)
+				await publishWithoutReplacing(path.join(root, temporary), target)
 			}
 			published = true
 			if (options.enableHook) await setManagedHookEnabled(target, true)

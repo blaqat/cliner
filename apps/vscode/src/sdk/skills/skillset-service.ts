@@ -26,6 +26,7 @@ import {
 	exists,
 	listSkillFiles,
 	parseSkillMarkdown,
+	publishWithoutReplacing,
 	shareableSingleFile,
 	shareableWorkflow,
 	writeInside,
@@ -370,7 +371,7 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 				hookMarkers.push(marker)
 			}
 			if (entry.directory) await fs.rename(entry.source, entry.target)
-			else await fs.link(entry.source, entry.target)
+			else await publishWithoutReplacing(entry.source, entry.target)
 			moved.push(entry.target)
 		}
 		for (const item of added) {

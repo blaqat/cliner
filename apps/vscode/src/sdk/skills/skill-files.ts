@@ -189,6 +189,28 @@ export async function writeInside(root: string, relative: string, data: Buffer |
 	return target
 }
 
+/**
+ * Puts a finished temp file at `target`, never replacing what's there. A hard link does it in one
+ * step. Volumes without hard links (exFAT, some network and synced folders) get an exclusive-create
+ * copy, which keeps the file's mode, such as a hook's executable bit.
+ */
+export async function publishWithoutReplacing(source: string, target: string): Promise<void> {
+	try {
+		await fs.link(source, target)
+		return
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error
+	}
+	try {
+		await fs.copyFile(source, target, constants.COPYFILE_EXCL)
+		await fs.chmod(target, (await fs.stat(source)).mode & 0o7777)
+	} catch (error) {
+		// Only a file this call created is removed; EEXIST means someone else's file is there.
+		if ((error as NodeJS.ErrnoException).code !== "EEXIST") await fs.rm(target, { force: true })
+		throw error
+	}
+}
+
 /** Share only regular, public markdown workflows, with no linked parent folders. */
 export async function shareableWorkflow(file: string): Promise<boolean> {
 	const parts = path.resolve(file).split(path.sep)
