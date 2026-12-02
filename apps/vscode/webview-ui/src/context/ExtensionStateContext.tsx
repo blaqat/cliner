@@ -1,6 +1,6 @@
 import { DEFAULT_AUTO_APPROVAL_SETTINGS } from "@shared/AutoApprovalSettings"
 import { DEFAULT_BROWSER_SETTINGS } from "@shared/BrowserSettings"
-import { DEFAULT_PLATFORM, type ExtensionState, type ExtensionStateUpdate } from "@shared/ExtensionMessage"
+import { DEFAULT_PLATFORM, type ExtensionState } from "@shared/ExtensionMessage"
 import { DEFAULT_MCP_DISPLAY_MODE } from "@shared/McpDisplayMode"
 import type { UserInfo } from "@shared/proto/cline/account"
 import { EmptyRequest } from "@shared/proto/cline/common"
@@ -9,6 +9,7 @@ import { OnboardingModelGroup, type TerminalProfile } from "@shared/proto/cline/
 import { convertProtoToClineMessage } from "@shared/proto-conversions/cline-message"
 import { convertProtoMcpServersToMcpServers } from "@shared/proto-conversions/mcp/mcp-server-conversion"
 import { fromProtobufModels } from "@shared/proto-conversions/models/typeConversion"
+import { parseWebviewState, type WebviewStatePayload } from "@shared/webview-state-payload"
 import type React from "react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { closeAutomationBuilder } from "@/components/automations/builderNavigation"
@@ -575,10 +576,10 @@ export const ExtensionStateContextProvider: React.FC<{
 	useEffect(() => {
 		// Set up state subscription
 		stateSubscriptionRef.current = StateServiceClient.subscribeToState(EmptyRequest.create({}), {
-			onResponse: (response: any) => {
+			onResponse: (response: WebviewStatePayload) => {
 				if (response.stateJson) {
 					try {
-						const stateData = JSON.parse(response.stateJson) as ExtensionStateUpdate
+						const stateData = parseWebviewState(response)
 						const requested = requestedThreadRef.current
 						if (
 							("version" in stateData && !stateData.currentTaskItem) ||

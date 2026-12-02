@@ -19,6 +19,10 @@ const WAITING_ROW_TS = Number.MIN_SAFE_INTEGER
 // How long after a row first appears it still counts as new (covers its insert animation).
 const ROW_IN_WINDOW_MS = 400
 
+const SETTLED_VIEWPORT = { top: 240, bottom: 0 }
+// Keep the tail mounted during live updates so the existing follow scroll can reach it.
+const STREAMING_VIEWPORT = { top: 3_000, bottom: Number.MAX_SAFE_INTEGER }
+
 // Synthetic placeholder rendered while waiting for the model with no visible rows streaming.
 const WAITING_ROW: ClineMessage = {
 	ts: WAITING_ROW_TS,
@@ -115,6 +119,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 	// (idle/completed/awaiting_*). Let the loader show optimistically so "Thinking..." renders
 	// the moment the send happens instead of popping in after the state post.
 	const forcePendingResponseLoader = isPendingResponseUnconfirmed(chatState.pendingResponse, turnState, clineMessages.length)
+	const isStreaming = turnState?.phase === "streaming" || !!lastRawMessage?.partial || forcePendingResponseLoader
 
 	// Keep loader in the message flow (not footer). Show/hide logic (waiting heuristic,
 	// waiting -> reasoning handoff guard, and anti-flash debounce on turn end) lives in the hook.
@@ -297,16 +302,15 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 					className="scrollable grow overflow-y-scroll"
 					components={virtuosoComponents}
 					data={displayedGroupedMessages}
-					// increasing top by 3_000 to prevent jumping around when user collapses a row
-					increaseViewportBy={{
-						top: 3_000,
-						bottom: Number.MAX_SAFE_INTEGER,
-					}} // hack to make sure the last message is always rendered to get truly perfect scroll to bottom animation when new messages are added (Number.MAX_SAFE_INTEGER is safe for arithmetic operations, which is all virtuoso uses this value for in src/sizeRangeSystem.ts)
-					initialTopMostItemIndex={displayedGroupedMessages.length - 1} // messages is the raw format returned by extension, modifiedMessages is the manipulated structure that combines certain messages of related type, and visibleMessages is the filtered structure that removes messages that should not be rendered
+					// Start with a small window. Measuring a short probe row can mount many costly diffs at once.
+					defaultItemHeight={220}
+					increaseViewportBy={isStreaming ? STREAMING_VIEWPORT : SETTLED_VIEWPORT}
+					initialTopMostItemIndex={{ index: displayedGroupedMessages.length - 1, align: "end" }}
 					itemContent={itemContent}
 					key={task.ts}
 					rangeChanged={handleRangeChanged}
 					ref={virtuosoRef} // anything lower causes issues with followOutput
+					skipAnimationFrameInResizeObserver={!isStreaming}
 					style={{
 						scrollbarWidth: "none", // Firefox
 						msOverflowStyle: "none", // IE/Edge

@@ -7,7 +7,11 @@ import { forwardRef, type ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import ChatView from "./ChatView"
 
-const mocks = vi.hoisted(() => ({ state: {} as Record<string, unknown>, viewportRows: undefined as number | undefined }))
+const mocks = vi.hoisted(() => ({
+	state: {} as Record<string, unknown>,
+	viewportRows: undefined as number | undefined,
+	virtuosoProps: vi.fn(),
+}))
 
 vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: () => mocks.state }))
 // The thread panel has its own tests; here it only passes the chat through.
@@ -32,18 +36,24 @@ vi.mock("@/services/grpc-client", async (importOriginal) => {
 // jsdom has no layout, so Virtuoso would render nothing: render every row.
 vi.mock("react-virtuoso", () => ({
 	Virtuoso: forwardRef(
-		({ data, itemContent }: { data: unknown[]; itemContent: (index: number, item: unknown) => ReactNode }, _ref) => (
-			<div data-testid="chat-list">
-				{data.slice(mocks.viewportRows ? -mocks.viewportRows : 0).map((item, index, viewport) => {
-					const rowIndex = index + data.length - viewport.length
-					return (
-						<div data-index={rowIndex} key={rowIndex}>
-							{itemContent(rowIndex, item)}
-						</div>
-					)
-				})}
-			</div>
-		),
+		(
+			{ data, itemContent, ...props }: { data: unknown[]; itemContent: (index: number, item: unknown) => ReactNode },
+			_ref,
+		) => {
+			mocks.virtuosoProps(props)
+			return (
+				<div data-testid="chat-list">
+					{data.slice(mocks.viewportRows ? -mocks.viewportRows : 0).map((item, index, viewport) => {
+						const rowIndex = index + data.length - viewport.length
+						return (
+							<div data-index={rowIndex} key={rowIndex}>
+								{itemContent(rowIndex, item)}
+							</div>
+						)
+					})}
+				</div>
+			)
+		},
 	),
 }))
 vi.mock("./chat-view", async (importOriginal) => ({
@@ -88,6 +98,7 @@ const userBubbles = () => within(screen.getByTestId("chat-list")).getAllByTitle(
 
 describe("ChatView first message", () => {
 	beforeEach(() => {
+		mocks.virtuosoProps.mockClear()
 		vi.useFakeTimers()
 		vi.stubGlobal(
 			"ResizeObserver",
@@ -227,6 +238,32 @@ describe("ChatView first message", () => {
 		act(() => screen.getByTestId("chat-minimap-rail").focus())
 		fireEvent.keyDown(screen.getByTestId("chat-minimap-rail"), { key: "Home" })
 		expect(screen.getByTestId("chat-minimap-preview")).toHaveTextContent(firstMessage)
+	})
+
+	it("opens settled history at the tail and keeps the stream tail mounted when a turn starts", async () => {
+		const props = { hideAnnouncement: vi.fn(), isHidden: false, showAnnouncement: false, showHistoryView: vi.fn() }
+		const { rerender } = render(<ChatView {...props} />)
+		await act(async () => {})
+		expect(mocks.virtuosoProps).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				increaseViewportBy: { top: expect.any(Number), bottom: 0 },
+				initialTopMostItemIndex: { index: 3, align: "end" },
+			}),
+		)
+
+		mocks.state = {
+			...mocks.state,
+			turnState: { phase: "streaming", seq: 2 },
+			clineMessages: [...messages, say(5, "text", { text: "Streaming reply", partial: true })],
+		}
+		rerender(<ChatView {...props} />)
+		expect(screen.getByText("Streaming reply")).toBeInTheDocument()
+		expect(mocks.virtuosoProps).toHaveBeenLastCalledWith(
+			expect.objectContaining({
+				increaseViewportBy: { top: expect.any(Number), bottom: Number.MAX_SAFE_INTEGER },
+				skipAnimationFrameInResizeObserver: false,
+			}),
+		)
 	})
 
 	it("shows a subagent's prompt as its first bubble under the prompt header, without edit", async () => {
