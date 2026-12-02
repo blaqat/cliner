@@ -223,6 +223,54 @@ describe("ThreadList", () => {
 		expect(within(task).queryByTestId("one-view-row")).toBeNull()
 	})
 
+	it("collapses the open thread's task, keeps it collapsed across threads, and marks the task row current", () => {
+		mocks.state = {
+			...mocks.state,
+			taskHistory: [...(mocks.state.taskHistory as HistoryItem[]), item("second", { title: "Second", taskGroupId: "g1" })],
+		}
+		const handlers = { onOpenThread: vi.fn(), onOpenTaskGroup: vi.fn() }
+		const view = render(<ThreadList currentThreadId="wait" now={NOW} {...handlers} />)
+		const taskRow = () => within(screen.getByTestId("one-view-task")).getByTestId("one-view-task-row")
+		expect(rowFor("wait")).toHaveAttribute("aria-current", "true")
+		expect(taskRow()).not.toHaveAttribute("data-current")
+
+		fireEvent.click(within(taskRow()).getByRole("button", { name: "Collapse Release 3" }))
+		expect(screen.queryByText("Worktree menu rewrite")).toBeNull()
+		// Folded away, the open thread's task row shows it's where you are.
+		expect(taskRow()).toHaveAttribute("data-current", "true")
+
+		// Opening another thread in the task, then coming back, leaves it collapsed.
+		view.rerender(<ThreadList currentThreadId="second" now={NOW} {...handlers} />)
+		expect(screen.queryByText("Second")).toBeNull()
+		expect(taskRow()).toHaveAttribute("data-current", "true")
+		view.rerender(<ThreadList currentThreadId="run" now={NOW} {...handlers} />)
+		expect(taskRow()).not.toHaveAttribute("data-current")
+		view.rerender(<ThreadList currentThreadId="wait" now={NOW} {...handlers} />)
+		expect(screen.queryByText("Worktree menu rewrite")).toBeNull()
+
+		// A fresh list (the panel reopened) remembers the fold.
+		view.unmount()
+		render(<ThreadList currentThreadId="wait" now={NOW} {...handlers} />)
+		expect(screen.queryByText("Worktree menu rewrite")).toBeNull()
+		expect(taskRow()).toHaveAttribute("data-current", "true")
+
+		// Expanding it again moves the mark back to the thread.
+		fireEvent.click(within(taskRow()).getByRole("button", { name: "Expand Release 3" }))
+		expect(rowFor("wait")).toHaveAttribute("aria-current", "true")
+		expect(taskRow()).not.toHaveAttribute("data-current")
+	})
+
+	it("still expands a collapsed task while filtering", () => {
+		renderList({ currentThreadId: "wait" })
+		fireEvent.click(screen.getByRole("button", { name: "Collapse Release 3" }))
+		expect(screen.queryByText("Worktree menu rewrite")).toBeNull()
+		// Title matches show right away.
+		fireEvent.change(screen.getByTestId("one-view-search"), { target: { value: "worktree" } })
+		expect(rowFor("wait")).toBeInTheDocument()
+		fireEvent.change(screen.getByTestId("one-view-search"), { target: { value: "" } })
+		expect(screen.queryByText("Worktree menu rewrite")).toBeNull()
+	})
+
 	it("stashes and settles a whole task from its row", async () => {
 		mocks.state.taskHistory = [
 			...(mocks.state.taskHistory as HistoryItem[]),

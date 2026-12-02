@@ -192,8 +192,9 @@ export const ThreadList = ({
 			return !collapsed
 		})
 
-	const isExpanded = (id: string, sectionDefault: boolean) =>
-		filtering || id === currentGroupId || (taskFolds[id] ?? sectionDefault)
+	// The open thread's task folds like any other: a task the user collapsed stays collapsed when
+	// they open or return to one of its threads. Its row is marked current instead (below).
+	const isExpanded = (id: string, sectionDefault: boolean) => filtering || (taskFolds[id] ?? sectionDefault)
 	const toggleTask = (id: string, expanded: boolean) =>
 		setTaskFolds((current) => {
 			const next = { ...current, [id]: !expanded }
@@ -260,6 +261,10 @@ export const ThreadList = ({
 			const showAll = filtering || showSettledIn.has(group.id)
 			const shown = showAll ? members : members.filter(isActiveMember)
 			const hiddenSettled = members.length - shown.length
+			// The open thread is in this task but not on screen (folded away, or a hidden settled thread):
+			// the task row shows it's where you are.
+			const holdsHiddenCurrent =
+				group.id === currentGroupId && !(expanded && shown.some((member) => member.item.id === currentRowId))
 			return (
 				<TaskGroupBlock
 					expanded={expanded}
@@ -267,7 +272,7 @@ export const ThreadList = ({
 					spine={shown.length > 0 || hiddenSettled > 0}
 					testId="one-view-task">
 					<TaskGroupRow
-						current={group.id === currentTaskGroupId}
+						current={group.id === currentTaskGroupId || holdsHiddenCurrent}
 						expanded={expanded}
 						now={now}
 						onOpen={() => onOpenTaskGroup(group.id)}
