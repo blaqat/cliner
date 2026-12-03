@@ -341,6 +341,13 @@ export class SdkTaskControlCoordinator {
 					Logger.log(`[SdkController] No messages found for task: ${taskId}`)
 				}
 
+				// A newer selection is waiting to run and will post its own state; sending this one would
+				// only delay it.
+				if (isSuperseded()) {
+					timing?.step("superseded")
+					return undefined
+				}
+
 				// The final state update below includes the loaded clineMessages. Avoid pushing
 				// each historical message through the partial-message stream one-by-one; for
 				// long tasks that serial loop can dominate history-open latency.

@@ -1,4 +1,4 @@
-import { readdir, readFile } from "node:fs/promises";
+import { readdir, readFile, stat } from "node:fs/promises";
 import { join } from "node:path";
 import type * as LlmsProviders from "@cline/llms";
 import { formatDisplayUserInput, normalizeUserInput } from "@cline/shared";
@@ -132,50 +132,93 @@ export function manifestToSessionRecord(
 	};
 }
 
+/**
+ * Manifests already read, per sessions folder. Reading every session's manifest on every listing is slow
+ * where file opens are costly (Windows with antivirus: ~500 manifests took 0.5-1.5 s), and listings run on
+ * every thread switch. The folder list is re-read only when the folder's own stamp changes (a session folder
+ * was added or removed), and then the parsed manifests are dropped too.
+ */
+const manifestCache = new Map<
+	string,
+	{ stamp: string; names: string[]; records: Map<string, SessionRecord> }
+>();
+
+async function readManifestRecord(
+	sessionsDir: string,
+	sessionId: string,
+): Promise<SessionRecord | undefined> {
+	const manifestPath = join(sessionsDir, sessionId, `${sessionId}.json`);
+	const raw = await readFile(manifestPath, "utf8").catch(() => undefined);
+	if (!raw) {
+		return undefined;
+	}
+	let parsedJson: unknown;
+	try {
+		parsedJson = JSON.parse(raw) as unknown;
+	} catch {
+		return undefined;
+	}
+	const parsedManifest = SessionManifestSchema.safeParse(parsedJson);
+	return parsedManifest.success
+		? manifestToSessionRecord(parsedManifest.data)
+		: undefined;
+}
+
+/** Sessions that only have a manifest. `known` sessions come from the backend, so their manifests aren't read. */
 async function listManifestHistoryRows(
 	limit: number,
+	known: ReadonlySet<string> = new Set(),
 ): Promise<SessionRecord[]> {
 	const requestedLimit = normalizeHistoryLimit(limit);
 	if (requestedLimit === 0) {
 		return [];
 	}
 	const sessionsDir = resolveSessionDataDir();
-	const entries = await readdir(sessionsDir, { withFileTypes: true }).catch(
-		() => [],
-	);
-	const candidateEntries = entries
-		.filter((entry) => entry.isDirectory())
-		.map((entry) => ({
-			entry,
-			recency: extractSessionRecencyToken(entry.name.trim()),
+	const info = await stat(sessionsDir).catch(() => undefined);
+	if (!info?.isDirectory()) {
+		manifestCache.delete(sessionsDir);
+		return [];
+	}
+	const stamp = `${info.ino}:${info.mtimeMs}`;
+	let cache = manifestCache.get(sessionsDir);
+	if (cache?.stamp !== stamp) {
+		const entries = await readdir(sessionsDir, { withFileTypes: true }).catch(
+			() => [],
+		);
+		cache = {
+			stamp,
+			names: entries
+				.filter((entry) => entry.isDirectory())
+				.map((entry) => entry.name.trim())
+				.filter(Boolean),
+			records: new Map(),
+		};
+		manifestCache.set(sessionsDir, cache);
+	}
+	const records = cache.records;
+	const candidates = cache.names
+		.filter((sessionId) => !known.has(sessionId))
+		.map((sessionId) => ({
+			sessionId,
+			recency: extractSessionRecencyToken(sessionId),
 		}))
 		.sort(
 			(left, right) =>
 				right.recency - left.recency ||
-				right.entry.name.localeCompare(left.entry.name),
+				right.sessionId.localeCompare(left.sessionId),
 		);
 	const rows = await Promise.all(
-		candidateEntries.map(async ({ entry }) => {
-			const sessionId = entry.name.trim();
-			if (!sessionId) {
-				return undefined;
+		candidates.map(async ({ sessionId }) => {
+			const cached = records.get(sessionId);
+			if (cached) {
+				return cached;
 			}
-			const manifestPath = join(sessionsDir, sessionId, `${sessionId}.json`);
-			const raw = await readFile(manifestPath, "utf8").catch(() => undefined);
-			if (!raw) {
-				return undefined;
+			// A missing or unreadable manifest isn't remembered: it may still be being written.
+			const record = await readManifestRecord(sessionsDir, sessionId);
+			if (record) {
+				records.set(sessionId, record);
 			}
-			let parsedJson: unknown;
-			try {
-				parsedJson = JSON.parse(raw) as unknown;
-			} catch {
-				return undefined;
-			}
-			const parsedManifest = SessionManifestSchema.safeParse(parsedJson);
-			if (!parsedManifest.success) {
-				return undefined;
-			}
-			return manifestToSessionRecord(parsedManifest.data);
+			return record;
 		}),
 	);
 
@@ -398,6 +441,9 @@ function shouldProjectLegacyRunningSessionAsIdle(
 	);
 }
 
+/** Each "running" row's answer, keyed by its transcript's stamp, so a listing doesn't re-read whole transcripts. */
+const idleProjections = new Map<string, { key: string; idle: boolean }>();
+
 async function projectLegacyRunningRowsAsIdle(
 	host: Pick<RuntimeHost, "readSessionMessages">,
 	rows: SessionRecord[],
@@ -407,10 +453,23 @@ async function projectLegacyRunningRowsAsIdle(
 			if (row.status !== "running" || row.interactive !== true) {
 				return row;
 			}
-			const messages = await host.readSessionMessages(row.sessionId);
-			return shouldProjectLegacyRunningSessionAsIdle(row, messages)
-				? { ...row, status: "idle" }
-				: row;
+			const messagesPath = row.messagesPath?.trim();
+			const info = messagesPath
+				? await stat(messagesPath).catch(() => undefined)
+				: undefined;
+			const key = info
+				? `${messagesPath}:${info.size}:${info.mtimeMs}:${row.updatedAt}`
+				: undefined;
+			const known = key ? idleProjections.get(row.sessionId) : undefined;
+			let idle: boolean;
+			if (known && known.key === key) {
+				idle = known.idle;
+			} else {
+				const messages = await host.readSessionMessages(row.sessionId);
+				idle = shouldProjectLegacyRunningSessionAsIdle(row, messages);
+				if (key) idleProjections.set(row.sessionId, { key, idle });
+			}
+			return idle ? { ...row, status: "idle" } : row;
 		}),
 	);
 }
@@ -457,7 +516,10 @@ export async function listSessionHistory(
 	});
 	const manifestRows =
 		options.includeManifestFallback === true && backendRows.length < limit
-			? await listManifestHistoryRows(Math.min(Math.max(limit * 2, 100), 500))
+			? await listManifestHistoryRows(
+					Math.min(Math.max(limit * 2, 100), 500),
+					new Set(backendRows.map((row) => row.sessionId)),
+				)
 			: [];
 	const merged = new Map<string, SessionRecord>();
 	for (const row of [...backendRows, ...manifestRows]) {

@@ -237,7 +237,9 @@ export async function exists(filePath: string): Promise<boolean> {
 		await fs.lstat(filePath)
 		return true
 	} catch (error) {
-		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+		// ENOTDIR: a parent is a file, such as .DS_Store or desktop.ini in a skills folder.
+		const code = (error as NodeJS.ErrnoException).code
+		if (code !== "ENOENT" && code !== "ENOTDIR") throw error
 		return false
 	}
 }

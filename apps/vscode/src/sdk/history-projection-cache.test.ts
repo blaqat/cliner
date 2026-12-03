@@ -97,6 +97,40 @@ describe("history projection cache", () => {
 			await f.close()
 		}
 	})
+	it("reuses the list when switching between saved threads", async () => {
+		const f = await fixture()
+		try {
+			f.create("other")
+			const task = (id: string) => ({ taskId: id, messageStateHandler: { getClineMessages: () => [] } })
+			f.controller.task = task("root")
+			const first = await f.controller.getStateToPostToWebview()
+			f.controller.task = task("other")
+			const second = await f.controller.getStateToPostToWebview()
+			f.controller.task = task("root")
+			const third = await f.controller.getStateToPostToWebview()
+			expect(second.taskHistoryVersion).toBe(first.taskHistoryVersion)
+			expect(third.taskHistory).toBe(first.taskHistory)
+			expect(f.list).toHaveBeenCalledTimes(1)
+		} finally {
+			await f.close()
+		}
+	})
+
+	it("lists roots from the cached full list", async () => {
+		const f = await fixture()
+		try {
+			f.create("root__agent", { isSubagent: true, parentSessionId: "root" })
+			const host = (f.history as any).options.sessions.getActiveSession().sdkHost
+			const all = await f.history.listHistory({ hydrate: false, includeSubagents: true })
+			const roots = await f.history.listHistory({ hydrate: false })
+			expect(all.map((record) => record.sessionId).sort()).toEqual(["root", "root__agent"])
+			expect(roots.map((record) => record.sessionId)).toEqual(["root"])
+			expect(host.listHistory).toHaveBeenCalledTimes(1)
+		} finally {
+			await f.close()
+		}
+	})
+
 	it("keeps unchanged history cached after the metadata TTL", async () => {
 		const f = await fixture()
 		try {

@@ -47,7 +47,7 @@ function secretsPath(dataDir?: string): string {
 }
 
 /** Path to taskHistory.json (stored in state/ subdirectory) */
-function taskHistoryPath(dataDir?: string): string {
+export function taskHistoryPath(dataDir?: string): string {
 	return path.join(resolveDataDir(dataDir), "state", "taskHistory.json")
 }
 

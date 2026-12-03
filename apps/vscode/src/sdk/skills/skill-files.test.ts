@@ -2,7 +2,7 @@ import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
 import { afterEach, beforeEach, expect, it } from "vitest"
-import { writeInside } from "./skill-files"
+import { exists, writeInside } from "./skill-files"
 
 let root: string
 beforeEach(async () => {
@@ -24,4 +24,10 @@ it("refuses writes through linked folders, roots, and files without touching the
 	await expect(writeInside(path.join(skills, "scripts"), "keep.md", "theirs")).rejects.toThrow("linked")
 	await expect(writeInside(skills, "keep.md", "theirs")).rejects.toThrow("linked")
 	expect(await fs.readFile(path.join(outside, "keep.md"), "utf8")).toBe("mine")
+})
+
+it("treats a path under a file as missing, such as .DS_Store in a skills folder", async () => {
+	await fs.writeFile(path.join(root, ".DS_Store"), "")
+	await expect(exists(path.join(root, ".DS_Store", "SKILL.md"))).resolves.toBe(false)
+	await expect(exists(path.join(root, ".DS_Store"))).resolves.toBe(true)
 })

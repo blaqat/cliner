@@ -632,4 +632,55 @@ describe("session history", () => {
 		});
 		expect(readSessionMessages).toHaveBeenCalledWith("sess_1700000000000");
 	});
+
+	it("keeps manifest-only sessions across listings and picks up new ones", async () => {
+		tempSessionDataDir = await mkdtemp(join(tmpdir(), "cline-core-history-"));
+		process.env.CLINE_SESSION_DATA_DIR = tempSessionDataDir;
+		await writeManifest("sess_1700000000000", {
+			session_id: "sess_1700000000000",
+			started_at: "2026-04-19T00:00:00.000Z",
+			prompt: "manifest only",
+		});
+		// The backend has this one: its manifest must not replace the backend row.
+		await writeManifest("sess_backend", {
+			session_id: "sess_backend",
+			started_at: "2026-04-18T00:00:00.000Z",
+			prompt: "stale manifest",
+		});
+		const host = {
+			listSessions: vi.fn().mockResolvedValue([
+				createRow({
+					sessionId: "sess_backend",
+					startedAt: "2026-04-21T00:00:00.000Z",
+					prompt: "backend prompt",
+					metadata: { title: "backend title" },
+				}),
+			]),
+			readSessionMessages: vi.fn().mockResolvedValue([]),
+		};
+		const list = () =>
+			listSessionHistory(host, {
+				limit: 10,
+				includeManifestFallback: true,
+				hydrate: false,
+			});
+
+		const first = await list();
+		expect(first.map((row) => [row.sessionId, row.prompt])).toEqual([
+			["sess_backend", "backend prompt"],
+			["sess_1700000000000", "manifest only"],
+		]);
+		expect(await list()).toEqual(first);
+
+		await writeManifest("sess_1750000000000", {
+			session_id: "sess_1750000000000",
+			started_at: "2026-04-19T12:00:00.000Z",
+			prompt: "added later",
+		});
+		expect((await list()).map((row) => row.sessionId)).toEqual([
+			"sess_backend",
+			"sess_1750000000000",
+			"sess_1700000000000",
+		]);
+	});
 });

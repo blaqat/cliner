@@ -445,6 +445,10 @@ export class Controller {
 		revision: number
 		legacy: HistoryItem[]
 		liveKey: string
+		/** Set when the build had to synthesize the open thread's row because it wasn't saved yet. */
+		unsavedFocusKey?: string
+		recordIds: Set<string>
+		fullItems: Map<string, HistoryItem>
 		records: SessionHistoryRecord[]
 		history: HistoryItem[]
 		statuses: ExtensionState["sessionStatuses"]
@@ -6871,17 +6875,37 @@ export class Controller {
 			const revision = this.taskHistory.revision
 			// Only live rows are inspected here; persisted history is keyed by its store revision.
 			// Include values because child previews/usage are updated in place.
+			const cached = this.historyProjectionCache
+			// The list doesn't depend on which thread is open, unless that thread (or its parent) needs a row
+			// the last build compacted or didn't have, such as a just-started thread not saved yet. Switching
+			// between saved recent threads then reuses the list, and the panel isn't sent it again.
+			const focusId = snapshotTask?.taskId
+			const focusSaved = !focusId || !!cached?.recordIds.has(focusId)
+			const focusItem = focusId ? cached?.fullItems.get(focusId) : undefined
+			const focusFull =
+				!focusId ||
+				!focusSaved ||
+				(!!focusItem && (!focusItem.parentTaskId || cached!.fullItems.has(focusItem.parentTaskId)))
+			// An unsaved thread's row is built from its first message.
+			const unsavedFocusKey = (saved: boolean) =>
+				!focusId || saved
+					? undefined
+					: JSON.stringify([
+							focusId,
+							snapshotTask?.messageStateHandler.getClineMessages().find((message) => message.say === "task"),
+						])
 			const liveKey = JSON.stringify([
-				snapshotTask?.taskId,
 				this.cloud?.getCurrentTaskInfo(),
-				snapshotTask?.messageStateHandler.getClineMessages().find((message) => message.say === "task"),
 				Array.from((this.sessions.getSessions?.() ?? new Map()).keys(), (id) => [id, this.liveTaskHistoryItem?.(id)]),
 				Array.from(this.subagentThreads?.values() ?? []),
 			])
 			const legacy = this.stateManager.getGlobalStateKey?.("taskHistory")
-			const cached = this.historyProjectionCache
 			const reuse =
-				revision !== undefined && cached?.revision === revision && cached.legacy === legacy && cached.liveKey === liveKey
+				revision !== undefined &&
+				cached?.revision === revision &&
+				cached.legacy === legacy &&
+				cached.liveKey === liveKey &&
+				(focusSaved ? focusFull : cached.unsavedFocusKey === unsavedFocusKey(false))
 			activeOpenTiming()?.note(
 				reuse
 					? "list reused"
@@ -6988,6 +7012,7 @@ export class Controller {
 						.filter((item) => item.ts && item.task)
 						.sort((a, b) => b.ts - a.ts),
 				)
+				const sortedById = new Map(sortedHistory.map((item) => [item.id, item]))
 				const focusedItem = snapshotTask ? mergedTaskHistoryById.get(snapshotTask.taskId) : undefined
 				processedTaskHistory = buildStateTaskHistory(sortedHistory, [
 					focusedItem?.isSubagent ? undefined : focusedItem?.id,
@@ -7011,6 +7036,14 @@ export class Controller {
 						revision,
 						legacy,
 						liveKey,
+						unsavedFocusKey: unsavedFocusKey(sdkHistoryRecords.some((record) => record.sessionId === focusId)),
+						recordIds: new Set(sdkHistoryRecords.map((record) => record.sessionId)),
+						// Rows sent in full; the rest went out compacted.
+						fullItems: new Map(
+							processedTaskHistory
+								.filter((item) => sortedById.get(item.id) === item)
+								.map((item) => [item.id, item]),
+						),
 						records: sdkHistoryRecords,
 						history: processedTaskHistory,
 						statuses: historyStatuses,

@@ -24,6 +24,7 @@ import {
 	readTaskHistory,
 	readUiMessages,
 	taskDirPath,
+	taskHistoryPath,
 	uiMessagesPath,
 } from "./legacy-state-reader"
 import {
@@ -410,6 +411,11 @@ export function sessionHistoryRecordToHistoryItem(item: SessionHistoryRecord): H
 const METADATA_WRITE_ATTEMPTS = 3
 const METADATA_RETRY_MS = 40
 
+/** A thread the backend lists as a root: not a subagent, and not started from another session. */
+function isRootHistoryRecord(record: SessionHistoryRecord): boolean {
+	return !record.isSubagent && !(typeof record.parentSessionId === "string" && record.parentSessionId.trim())
+}
+
 export class SdkTaskHistory {
 	private readonly transcriptCache = new ThreadTranscriptCache()
 	private readonly transcriptPrewarmer?: ThreadTranscriptPrewarmer
@@ -417,10 +423,12 @@ export class SdkTaskHistory {
 	private cachedHistoryHostPromise?: Promise<VscodeSessionHost>
 	private cachedHistoryHostRefCount = 0
 	private cachedHistoryHostIdleTimer?: NodeJS.Timeout
+	/** Every record, subagents included. A listing without subagents is filtered from it. */
 	private metadataHistoryCache?: {
-		includeSubagents: boolean
 		records: SessionHistoryRecord[]
 		hostLimit: number
+		/** The backend returned as many records as were asked for, so there may be more. */
+		truncated: boolean
 		createdAt: number
 	}
 	private projectionRevision = 0
@@ -482,7 +490,9 @@ export class SdkTaskHistory {
 	private readonly activityWrites = new Map<string, Promise<void>>()
 	private readonly subagentCountWrites = new Map<string, Promise<void>>()
 	private readonly cachedHistoryHostIdleMs = 30_000
-	private readonly metadataHistoryCacheTtlMs = 10_000
+	// Writes in this window and file stamps (other windows) already drop the cache; this only bounds staleness
+	// from anything that slips past both, such as cloud sessions.
+	private readonly metadataHistoryCacheTtlMs = 60_000
 
 	constructor(private readonly options: SdkTaskHistoryOptions) {
 		if (options.canPrewarmTranscripts) {
@@ -507,13 +517,35 @@ export class SdkTaskHistory {
 		return dirs
 	}
 
+	/** The old taskHistory.json files, parsed once per change of their stamps. */
+	private legacyHistoryMemo?: { stamp: string; tasks: { item: HistoryItem; dataDir?: string }[] }
+
 	private readAllLegacyTaskHistory(): {
 		item: HistoryItem
 		dataDir?: string
 	}[] {
+		const dirs = this.getLegacyDataDirs()
+		const stamp = dirs
+			.map((dataDir) => {
+				try {
+					const info = statSync(taskHistoryPath(dataDir), { bigint: true })
+					return `${info.ino}:${info.size}:${info.mtimeNs}:${info.ctimeNs}`
+				} catch {
+					return "-"
+				}
+			})
+			.join("|")
+		if (this.legacyHistoryMemo?.stamp === stamp) return [...this.legacyHistoryMemo.tasks]
+		const tasks = this.readLegacyTaskHistoryFiles(dirs)
+		// Memo only files that exist, so a stamp always changes when one is written.
+		this.legacyHistoryMemo = stamp.split("|").includes("-") ? undefined : { stamp, tasks }
+		return [...tasks]
+	}
+
+	private readLegacyTaskHistoryFiles(dirs: (string | undefined)[]): { item: HistoryItem; dataDir?: string }[] {
 		const seenIds = new Set<string>()
 		const tasks: { item: HistoryItem; dataDir?: string }[] = []
-		for (const dataDir of this.getLegacyDataDirs()) {
+		for (const dataDir of dirs) {
 			for (const item of readTaskHistory(dataDir)) {
 				if (!item.id || seenIds.has(item.id)) {
 					continue
@@ -735,40 +767,43 @@ export class SdkTaskHistory {
 		const limit = Math.max(0, Math.floor(options.limit ?? 10_000))
 		const hostLimit = offset + limit
 		const useCache = this.canUseMetadataHistoryCache(options)
+		const includeSubagents = options.includeSubagents === true
+		// The cache always holds every record. Without subagents, the list is its roots, as the backend
+		// defines them (not a subagent and no parent session).
+		const view = (records: SessionHistoryRecord[]) => (includeSubagents ? records : records.filter(isRootHistoryRecord))
 		const now = Date.now()
 		const cached = useCache ? this.metadataHistoryCache : undefined
-		if (
-			cached &&
-			cached.includeSubagents === (options.includeSubagents === true) &&
-			cached.hostLimit >= hostLimit &&
-			now - cached.createdAt < this.metadataHistoryCacheTtlMs
-		) {
-			const result = cached.records.slice(offset, offset + limit)
-			return result
+		if (cached && cached.hostLimit >= hostLimit && now - cached.createdAt < this.metadataHistoryCacheTtlMs) {
+			const rows = view(cached.records)
+			// A truncated full list can hold fewer roots than were asked for; read roots directly then.
+			if (includeSubagents || !cached.truncated || rows.length >= hostLimit) return rows.slice(offset, offset + limit)
 		}
 		const missStart = Date.now()
 		const missReason = !useCache
 			? "uncached"
 			: !cached
 				? (this.historyCacheDropReason ?? "empty")
-				: cached.includeSubagents !== (options.includeSubagents === true)
-					? "other variant"
-					: cached.hostLimit < hostLimit
-						? "limit"
-						: "expired"
+				: cached.hostLimit < hostLimit
+					? "limit"
+					: now - cached.createdAt >= this.metadataHistoryCacheTtlMs
+						? "expired"
+						: "roots past the list"
+		// Cacheable reads fetch everything, so either kind of listing can reuse it.
+		const fetchSubagents = includeSubagents || (useCache && !cached?.truncated)
 
 		const hostOptions: ClineCoreListHistoryOptions = { ...options }
 		delete (hostOptions as { offset?: number }).offset
 
+		const fetchLimit = hostLimit || 10_000
 		const sdkHistory = await this.withHistoryHost((host) =>
 			host.listHistory({
 				...hostOptions,
-				limit: hostLimit || 10_000,
+				limit: fetchLimit,
 				includeManifestFallback: true,
-				includeSubagents: options.includeSubagents === true,
+				includeSubagents: fetchSubagents,
 			}),
 		)
-		const visibleSdkHistory = options.includeSubagents ? sdkHistory : sdkHistory.filter((item) => !item.isSubagent)
+		const visibleSdkHistory = fetchSubagents ? sdkHistory : sdkHistory.filter((item) => !item.isSubagent)
 		const sdkIds = new Set(visibleSdkHistory.map((item) => item.sessionId))
 		const legacyStart = Date.now()
 		const legacyHistory = this.readAllLegacyTaskHistory()
@@ -793,11 +828,11 @@ export class SdkTaskHistory {
 		const mergedHistory = [...visibleSdkHistory, ...legacyHistory, ...cloudHistory].sort(
 			compareSessionHistoryRecordsByRecencyDesc,
 		)
-		if (useCache) {
+		if (useCache && fetchSubagents) {
 			this.metadataHistoryCache = {
-				includeSubagents: options.includeSubagents === true,
 				records: mergedHistory,
 				hostLimit,
+				truncated: sdkHistory.length >= fetchLimit,
 				createdAt: Date.now(),
 			}
 		}
@@ -814,9 +849,9 @@ export class SdkTaskHistory {
 		)
 
 		activeOpenTiming()?.note(
-			`history read ${Date.now() - missStart} (${missReason}, ${visibleSdkHistory.length}${options.includeSubagents ? " incl. subagents" : ""}, old list ${legacyMs})`,
+			`history read ${Date.now() - missStart} (${missReason}, ${visibleSdkHistory.length}${fetchSubagents ? " incl. subagents" : ""}, old list ${legacyMs})`,
 		)
-		const result = mergedHistory.slice(offset, offset + limit)
+		const result = (fetchSubagents ? view(mergedHistory) : mergedHistory).slice(offset, offset + limit)
 		return result
 	}
 
@@ -928,6 +963,7 @@ export class SdkTaskHistory {
 			historyItem.size ??= item.size
 			const source = record ? this.transcriptSource(record) : legacyTask && this.legacyTranscriptSource(taskId, legacyTask)
 			const version = source && (await this.transcriptVersion(source))?.key
+			if (isSuperseded()) return undefined
 			const rawMessages = await this.readClineMessages(taskId, record, legacyTask)
 			lastRead = {
 				historyItem,
@@ -1209,11 +1245,13 @@ export class SdkTaskHistory {
 
 	async setTaskMode(taskId: string, mode: "plan" | "act"): Promise<void> {
 		await this.serializeMetadataWrite(taskId, async () => {
-			await this.withHistoryHost(async (host) => {
+			const wrote = await this.withHistoryHost(async (host) => {
 				const record = await host.get(taskId)
-				if (record) await host.update(taskId, { metadata: { ...record.metadata, taskMode: mode } })
+				if (!record || record.metadata?.taskMode === mode) return false
+				await host.update(taskId, { metadata: { ...record.metadata, taskMode: mode } })
+				return true
 			})
-			this.invalidateMetadataHistoryCache()
+			if (wrote) this.invalidateMetadataHistoryCache("mode saved")
 		})
 	}
 
@@ -1227,18 +1265,21 @@ export class SdkTaskHistory {
 	setTaskApiSelection(taskId: string, selection: TaskApiSelection): Promise<void> {
 		const captured = structuredClone(selection)
 		return this.serializeMetadataWrite(taskId, async () => {
-			await this.withHistoryHost(async (host) => {
+			const wrote = await this.withHistoryHost(async (host) => {
 				const record = await host.get(taskId)
-				if (record)
-					await host.update(taskId, {
-						metadata: {
-							...record.metadata,
-							apiSelection: captured,
-							...(captured.modelSelectionV1 ? { modelSelectionV1: captured.modelSelectionV1 } : {}),
-						},
-					})
+				if (!record) return false
+				const metadata = {
+					...record.metadata,
+					apiSelection: captured,
+					...(captured.modelSelectionV1 ? { modelSelectionV1: captured.modelSelectionV1 } : {}),
+				}
+				// Opening a thread records its selection; when nothing changed, a write would only make every
+				// window re-read its history.
+				if (isDeepStrictEqual(metadata, record.metadata)) return false
+				await host.update(taskId, { metadata })
+				return true
 			})
-			this.invalidateMetadataHistoryCache()
+			if (wrote) this.invalidateMetadataHistoryCache("model selection saved")
 		})
 	}
 
@@ -1441,6 +1482,7 @@ export class SdkTaskHistory {
 		}
 		if (legacyTask) {
 			deleteLegacyTask(sessionId, legacyTask.dataDir)
+			this.legacyHistoryMemo = undefined
 		}
 		this.transcriptCache.evict(sessionId)
 		this.invalidateMetadataHistoryCache()
