@@ -191,6 +191,92 @@ export interface ChangeWalkthrough {
 	authoredId?: string
 	/** Authored walkthroughs only: where the change lives, e.g. { label: "GitLab MR !128", url }. */
 	origin?: WalkthroughOrigin
+	/** Set once the agent has revised this walkthrough in place (update_walkthrough). */
+	revision?: WalkthroughRevision
+	/** Stops a revision removed, so notes left on them can be offered back instead of dropped. */
+	retiredStops?: Array<{ id: string; title: string }>
+	/** The saved "Round up comments" list for this walkthrough, with the user's edits. */
+	roundup?: WalkthroughRoundup
+}
+
+/** What the latest in-place update changed. Stop ids that survive keep their notes. */
+export interface WalkthroughRevision {
+	/** 1 for the first update, then counts up. */
+	number: number
+	/** The agent's one-line summary of what changed. */
+	summary: string
+	/** Existing stops whose title, prose or hunks changed. */
+	changedStopIds: string[]
+	/** Stops the update added. */
+	addedStopIds: string[]
+	/** Titles of stops the update removed. */
+	removedStopTitles: string[]
+	/** Whether the title or focus changed. */
+	headerChanged: boolean
+	/** Stops moved or chapters were renamed (beyond what added and removed explain). */
+	reordered?: boolean
+	at: number
+}
+
+/**
+ * The id `update_walkthrough` takes: an authored walkthrough's authoredId, or `local:<scope>` for
+ * the page's own changes (saved when the user clicks "Update from chat").
+ */
+export const localWalkthroughId = (scope: Exclude<WalkthroughScope, "authored">) => `local:${scope}`
+export function parseLocalWalkthroughId(id: string | undefined): Exclude<WalkthroughScope, "authored"> | undefined {
+	const scope = id?.startsWith("local:") ? id.slice(6) : undefined
+	return scope === "thread" || scope === "last_turn" || scope === "git" ? scope : undefined
+}
+
+/** Input of the agent's `update_walkthrough` tool: revise an existing walkthrough in place. */
+export interface WalkthroughUpdateInput {
+	walkthroughId: string
+	/** One line: what changed and why, shown to the user above the walkthrough. */
+	summary: string
+	title?: string
+	focus?: string
+	/**
+	 * The full new structure, in order. A stop with an `id` keeps that stop (and the user's notes on it);
+	 * its other fields replace the old ones only when given. Stops left out are removed.
+	 */
+	chapters?: Array<{
+		title: string
+		stops: Array<{
+			id?: string
+			title?: string
+			prose?: string
+			/** Existing hunk aliases ("h3") this stop shows, replacing its old ones. */
+			hunkIds?: string[]
+			/** Authored walkthroughs only: new unified-diff hunks to add to this stop. */
+			hunks?: Array<{ path: string; patch: string }>
+		}>
+	}>
+	/** Replaces Cline's review notes (same shape as present_walkthrough's review). */
+	review?: AuthoredWalkthroughInput["review"]
+}
+
+/** One PR review comment in a round-up. Anchors are file line numbers (new side; old side for removed lines). */
+export interface WalkthroughRoundupComment {
+	id: string
+	body: string
+	path?: string
+	startLine?: number
+	endLine?: number
+	/** The words it came from (notes, Ask why turns, chat), for "Original". */
+	sources: Array<{ kind: "note" | "ask" | "review" | "chat"; label: string; text: string }>
+	/** Dropped by the user: kept so it can be restored, never posted. */
+	dropped?: boolean
+	/** Written or edited by the user. */
+	edited?: boolean
+}
+
+export interface WalkthroughRoundup {
+	comments: WalkthroughRoundupComment[]
+	builtAt: number
+	/** The diff the comments were anchored on; anchors may be off once it moves. */
+	fingerprint: string
+	/** Set when Post sent the comments to the thread. */
+	postedAt?: number
 }
 
 export interface WalkthroughOrigin {
@@ -243,6 +329,8 @@ export interface WalkthroughReadyMessage {
 	/** Cline's review notes, for the card's "8 notes · 1 high". */
 	reviewCount?: number
 	reviewHighCount?: number
+	/** update_walkthrough's card: what the update changed. */
+	updated?: { revision: number; summary: string; changed: number; added: number; removed: number }
 }
 
 export interface WalkthroughNotes {
@@ -271,4 +359,12 @@ export interface WalkthroughRequest {
 	reviewNotes?: boolean
 	/** With scope "authored": which stored walkthrough. */
 	authoredId?: string
+	/** The revision on screen; a newer one on the host rejects notes meant for the old stops. */
+	revision?: number
+	/** Get, local scopes: forget Cline's updates and show the original layout again. */
+	dropUpdates?: boolean
+	/** Update from chat: what the user wants changed (optional). */
+	instruction?: string
+	/** Round up / Post: the comment list. */
+	comments?: WalkthroughRoundupComment[]
 }

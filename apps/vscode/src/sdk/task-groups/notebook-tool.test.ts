@@ -28,11 +28,15 @@ describe("task notebook agent tool", () => {
 
 	it("registers notebook in every thread and exposes it to reader subagents", async () => {
 		const hub = { getServers: () => [] } as never
-		expect((await createVscodeExtraTools(hub)).map((tool) => tool.name)).toEqual(["present_walkthrough", "notebook"])
+		expect((await createVscodeExtraTools(hub)).map((tool) => tool.name)).toEqual([
+			"present_walkthrough",
+			"update_walkthrough",
+			"notebook",
+		])
 		const tools = await createVscodeExtraTools(hub, {
 			notebook: { group, threadId: "root", rootThreadId: "root", store },
 		})
-		expect(tools.map((tool) => tool.name)).toEqual(["present_walkthrough", "notebook"])
+		expect(tools.map((tool) => tool.name)).toEqual(["present_walkthrough", "update_walkthrough", "notebook"])
 		expect(tools.find((tool) => tool.name === "notebook")?.metadata?.subagentAccess).toBe("read")
 	})
 

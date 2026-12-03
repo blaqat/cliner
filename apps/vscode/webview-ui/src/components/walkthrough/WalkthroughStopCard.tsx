@@ -218,6 +218,22 @@ interface WalkthroughStopCardProps {
 	review?: StopReviewNotes
 	/** Bumped to open a folded reviewed stop (a jump from Cline's review). */
 	reveal?: number
+	/** Cline's latest update changed or added this stop. */
+	change?: "updated" | "new"
+}
+
+/** "Updated" or "New" beside a stop's title after Cline revised the walkthrough. */
+function ChangeBadge({ change }: { change: "updated" | "new" }) {
+	return (
+		<span
+			className="inline-flex h-4 shrink-0 items-center rounded-xs border border-solid border-link/40 px-1 text-[10px] font-normal text-link"
+			data-testid="walkthrough-stop-change"
+			title={
+				change === "new" ? "Cline added this stop in the latest update" : "Cline changed this stop in the latest update"
+			}>
+			{change === "new" ? "New" : "Updated"}
+		</span>
+	)
 }
 
 /**
@@ -239,6 +255,7 @@ export function WalkthroughStopCard({
 	onReviewed,
 	review,
 	reveal,
+	change,
 }: WalkthroughStopCardProps) {
 	const [expanded, setExpanded] = useState(false)
 	// A reviewed stop shows only its title until it's opened again.
@@ -260,8 +277,9 @@ export function WalkthroughStopCard({
 			className={cn(
 				"rounded-xs border border-solid transition-colors motion-reduce:transition-none",
 				folded ? "px-3 py-1.5" : "px-3 py-2.5",
-				reviewed ? "border-success/30 bg-success/5" : "border-editor-group-border",
+				reviewed ? "border-success/30 bg-success/5" : change ? "border-link/50" : "border-editor-group-border",
 			)}
+			data-change={change}
 			data-folded={folded ? "true" : undefined}
 			data-stop-id={stop.id}
 			data-testid="walkthrough-stop">
@@ -302,6 +320,7 @@ export function WalkthroughStopCard({
 						title={folded ? "Show this stop again" : "Fold it"}
 						type="button">
 						<h3 className="m-0 min-w-0 flex-1 truncate text-[13px] leading-5 font-semibold">{stop.title}</h3>
+						{change && <ChangeBadge change={change} />}
 						{folded && notes > 0 && (
 							<span className="shrink-0 text-[11px]" data-testid="walkthrough-stop-note-count">
 								{notes} {notes === 1 ? "note" : "notes"}
@@ -321,7 +340,10 @@ export function WalkthroughStopCard({
 						/>
 					</button>
 				) : (
-					<h3 className="m-0 min-w-0 flex-1 truncate text-[13px] leading-5 font-semibold">{stop.title}</h3>
+					<>
+						<h3 className="m-0 min-w-0 flex-1 truncate text-[13px] leading-5 font-semibold">{stop.title}</h3>
+						{change && <ChangeBadge change={change} />}
+					</>
 				)}
 				{!folded && !!review?.stopNotes.length && (
 					<button

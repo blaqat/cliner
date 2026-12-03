@@ -18,6 +18,13 @@ service TaskService {
   rpc openWalkthroughDiff(StringRequest) returns (Empty);
   rpc revertWalkthroughChange(StringRequest) returns (String);
   rpc sendWalkthroughNotes(StringRequest) returns (Empty);
+  // Update from chat: saves the walkthrough and asks the thread to revise it in place.
+  rpc requestWalkthroughUpdate(StringRequest) returns (Empty);
+  // Round up comments: one model call; returns the saved WalkthroughRoundup.
+  rpc roundUpWalkthrough(StringRequest) returns (String);
+  rpc saveWalkthroughRoundup(StringRequest) returns (String);
+  // Sends the thread the exact comments to post to the PR.
+  rpc postWalkthroughRoundup(StringRequest) returns (String);
   // Cancels the currently running task
   rpc cancelTask(EmptyRequest) returns (Empty);
   // Cancels a queued prompt by ID

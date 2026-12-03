@@ -4,6 +4,7 @@ import type { VscodeTerminalManager } from "@/hosts/vscode/terminal/VscodeTermin
 import type { McpHub } from "@/services/mcp/McpHub"
 import { resolveMcpServerTimeoutMs } from "@/services/mcp/timeout"
 import { createPresentWalkthroughTool } from "@/services/walkthrough/authored-tool"
+import { createUpdateWalkthroughTool } from "@/services/walkthrough/update-tool"
 import { Logger } from "@/shared/services/Logger"
 import { type AutomationOutputContext, createAutomationOutputTool } from "./automations/automation-output-tool"
 import { createScriptTool, type ScriptToolContext } from "./scripts/script-tool"
@@ -114,7 +115,11 @@ export async function createVscodeExtraTools(mcpHub: McpHub, options?: VscodeExt
 	// No completion tool is exposed: the agent simply ends its turn with a text
 	// response, and the turn-end inference in message-translator.ts styles that
 	// final text as the completion feedback row.
-	const tools: AgentTool[] = [...mcpTools.flat(), createPresentWalkthroughTool() as AgentTool]
+	const tools: AgentTool[] = [
+		...mcpTools.flat(),
+		createPresentWalkthroughTool() as AgentTool,
+		createUpdateWalkthroughTool() as AgentTool,
+	]
 	tools.push(...createSideThreadTools(options?.sideThread))
 	tools.push(await createNotebookTool(options?.notebook))
 	if (options?.aboutYou) {

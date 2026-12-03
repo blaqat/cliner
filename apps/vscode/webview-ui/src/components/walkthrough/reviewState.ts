@@ -344,3 +344,55 @@ export function notesToSend(
 		count: notes + answers.length,
 	}
 }
+
+/**
+ * Cline's update removed some stops. Notes left on them wait in the "previous layout" banner
+ * (recover into the overall note, or discard) instead of vanishing; their reviewed marks go.
+ */
+export function retireRemovedStopNotes(store: ReviewStore, walk: ChangeWalkthrough): ReviewStore {
+	const titles = new Map((walk.retiredStops ?? []).map((stop) => [stop.id, stop.title]))
+	const record = store[walk.fingerprint]
+	const stops = record?.[walk.source]
+	if (!titles.size || !record || !stops) return store
+	const live = new Set(allStops(walk).map((stop) => stop.id))
+	const gone = (id: string) => !live.has(id) && titles.has(id)
+	const moved = Object.entries(stops.notes)
+		.filter(([id, note]) => gone(id) && note.trim())
+		.map(([id, note]) => [id, `${titles.get(id)}: ${note.trim()}`] as const)
+	const stale = [...Object.keys(stops.notes), ...Object.keys(stops.reviewed)].filter(gone)
+	if (!stale.length) return store
+	const keep = <T>(values: Record<string, T>) => Object.fromEntries(Object.entries(values).filter(([id]) => !gone(id)))
+	const next: ReviewStore = {
+		...store,
+		[walk.fingerprint]: { ...record, [walk.source]: { notes: keep(stops.notes), reviewed: keep(stops.reviewed) } },
+	}
+	if (moved.length) {
+		const pendingKey = previousLayoutKey(walk.fingerprint)
+		const existing = store[pendingKey]?.generated?.notes ?? {}
+		const prefix = Object.keys(existing).length
+		const added = Object.fromEntries(moved.map(([id, note]) => [`${prefix}:${id}`, note]))
+		next[pendingKey] = { generated: { notes: { ...existing, ...added }, reviewed: {} } }
+	}
+	return next
+}
+
+const SEEN_PREFIX = "cline.walkthroughSeenRevision"
+const seenKey = (taskId: string, scope: WalkthroughScope, authoredId?: string) =>
+	`${SEEN_PREFIX}:${taskId}:${scope}${authoredId ? `:${authoredId}` : ""}`
+
+/** The last update the user dismissed the "what changed" marks for. */
+export function loadSeenRevision(taskId: string, scope: WalkthroughScope, authoredId?: string): number {
+	try {
+		return Number(localStorage.getItem(seenKey(taskId, scope, authoredId))) || 0
+	} catch {
+		return 0
+	}
+}
+
+export function saveSeenRevision(taskId: string, scope: WalkthroughScope, authoredId: string | undefined, revision: number) {
+	try {
+		localStorage.setItem(seenKey(taskId, scope, authoredId), String(revision))
+	} catch {
+		// Storage unavailable: the marks come back on the next open.
+	}
+}

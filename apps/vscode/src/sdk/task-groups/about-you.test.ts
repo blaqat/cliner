@@ -24,7 +24,13 @@ describe("About you", () => {
 	it("is offered to every thread, not only threads in a task", async () => {
 		const hub = { getServers: () => [] } as never
 		const tools = await createVscodeExtraTools(hub, { aboutYou: { rootThreadId: "t", store } })
-		expect(tools.map((tool) => tool.name)).toEqual(["present_walkthrough", "notebook", "about_you", "skill_draft"])
+		expect(tools.map((tool) => tool.name)).toEqual([
+			"present_walkthrough",
+			"update_walkthrough",
+			"notebook",
+			"about_you",
+			"skill_draft",
+		])
 	})
 
 	it("routes work notes to a task and offers filing when the thread has no notebook", async () => {

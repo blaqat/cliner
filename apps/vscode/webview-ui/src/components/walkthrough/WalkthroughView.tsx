@@ -2,14 +2,17 @@ import type { ModelPick } from "@shared/model-settings"
 import { StringRequest } from "@shared/proto/cline/common"
 import type {
 	ChangeWalkthrough,
+	WalkthroughRoundup as Roundup,
 	WalkthroughAskThread,
 	WalkthroughHunk,
 	WalkthroughOrigin,
 	WalkthroughRequest,
 	WalkthroughReviewResponse,
+	WalkthroughRoundupComment,
 	WalkthroughScope,
 	WalkthroughStop,
 } from "@shared/Walkthrough"
+import { parseLocalWalkthroughId } from "@shared/Walkthrough"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { latestMessageTs, startSideThread } from "@/components/chat/chat-view/utils/asideUtils"
 import { buildThreadPath } from "@/components/chat/chat-view/utils/threadUtils"
@@ -44,14 +47,17 @@ import {
 	lineNoteEntry,
 	lineNoteKey,
 	loadReviewStore,
+	loadSeenRevision,
 	migrateRegeneratedReview,
 	notesToSend,
 	parseLineNoteKey,
 	type ReviewRecord,
 	type ReviewStore,
 	recoverUnplacedNotes,
+	retireRemovedStopNotes,
 	type StopReview,
 	saveReviewStore,
+	saveSeenRevision,
 	stopReviewFor,
 	summarizeStale,
 	unplacedNotes,
@@ -67,6 +73,7 @@ import {
 } from "./WalkthroughAsk"
 import type { LineNotes } from "./WalkthroughDiff"
 import { ReviewChip, ReviewNoteCard, type ReviewNoteHandlers, ReviewPanel } from "./WalkthroughReviewNotes"
+import { WalkthroughRoundup } from "./WalkthroughRoundup"
 import {
 	InlineCodeProse,
 	NoteEditor,
@@ -137,13 +144,16 @@ const EMPTY_HINT: Record<WalkthroughScope, string> = {
  */
 export default function WalkthroughView({
 	taskId,
-	authoredId,
+	authoredId: openedId,
 	onDone,
 }: {
 	taskId: string
+	/** An authored walkthrough's id, or `local:<scope>` (an updated walkthrough's card) to open that scope. */
 	authoredId?: string
 	onDone: () => void
 }) {
+	const openedScope = parseLocalWalkthroughId(openedId)
+	const authoredId = openedScope ? undefined : openedId
 	const {
 		modelSettings,
 		currentTaskItem,
@@ -158,7 +168,10 @@ export default function WalkthroughView({
 	const navigation = useNavigationHistory()
 	// One view: it sits beside the list, which is home, so no Home crumb and the list toggle leads the header.
 	const oneView = useOneView()
-	const [scope, setScope] = useState<WalkthroughScope>("thread")
+	const [scope, setScope] = useState<WalkthroughScope>(openedScope ?? "thread")
+	useEffect(() => {
+		if (openedScope) setScope(openedScope)
+	}, [openedScope])
 	// An authoredId pins the page to the stored authored doc; the scope switch is not offered.
 	const authored = authoredId !== undefined
 	const activeScope: WalkthroughScope = authored ? "authored" : scope
@@ -196,6 +209,11 @@ export default function WalkthroughView({
 	const [activeReviewId, setActiveReviewId] = useState<string>()
 	const [replyingId, setReplyingId] = useState<string>()
 	const [reveals, setReveals] = useState<Record<string, number>>({})
+	// Update from chat: the optional "what to change" box, open under the header.
+	const [updateOpen, setUpdateOpen] = useState(false)
+	const [updateText, setUpdateText] = useState("")
+	const [seenRevision, setSeenRevision] = useState(() => loadSeenRevision(taskId, activeScope, authoredId))
+	const [roundingUp, setRoundingUp] = useState(false)
 	const scroller = useRef<HTMLDivElement>(null)
 	// The stop J/K last moved to; cleared when the user scrolls, so keys follow what's on screen.
 	const keyedStop = useRef<string>()
@@ -221,17 +239,31 @@ export default function WalkthroughView({
 		},
 		[taskId, activeScope, authoredId],
 	)
+	/** Notes on stops Cline's update removed wait in the banner instead of disappearing. */
+	const settleRetired = (next: ChangeWalkthrough) => {
+		const settled = retireRemovedStopNotes(storeRef.current, next)
+		if (settled !== storeRef.current) persist(settled)
+	}
 
 	// Each scope (and each authored doc) has its own walkthrough and review state.
+	// biome-ignore lint/correctness/useExhaustiveDependencies: settleRetired follows the same store
 	useEffect(() => {
 		const id = ++sequence.current
 		setWalk(undefined)
 		setMoved(false)
 		setError("")
 		setLoading(true)
-		setStore(loadReviewStore(taskId, activeScope, authoredId))
+		const loaded = loadReviewStore(taskId, activeScope, authoredId)
+		storeRef.current = loaded
+		setStore(loaded)
+		setSeenRevision(loadSeenRevision(taskId, activeScope, authoredId))
+		setUpdateOpen(false)
 		fetchFree(activeScope)
-			.then((next) => id === sequence.current && setWalk(next))
+			.then((next) => {
+				if (id !== sequence.current) return
+				settleRetired(next)
+				setWalk(next)
+			})
 			.catch((err) => id === sequence.current && setError(message(err)))
 			.finally(() => id === sequence.current && setLoading(false))
 		return () => {
@@ -239,12 +271,19 @@ export default function WalkthroughView({
 		}
 	}, [taskId, activeScope, authoredId, fetchFree])
 
+	// biome-ignore lint/correctness/useExhaustiveDependencies: settleRetired reads the live store
 	const checkMoved = useCallback(async () => {
 		if (!walk) return
 		const id = sequence.current
 		try {
 			const next = await fetchFree(activeScope)
-			if (id === sequence.current && next.fingerprint !== walk.fingerprint) setMoved(true)
+			if (id !== sequence.current) return
+			if (next.fingerprint !== walk.fingerprint) setMoved(true)
+			else if ((next.revision?.number ?? 0) !== (walk.revision?.number ?? 0)) {
+				// Cline updated this walkthrough in place: its stops keep their notes, so show it now.
+				settleRetired(next)
+				setWalk(next)
+			}
 		} catch {
 			// A failed background check changes nothing on screen.
 		}
@@ -286,7 +325,27 @@ export default function WalkthroughView({
 			if (id !== sequence.current) return
 			setWalk(next)
 			setMoved(false)
-			persist(dropStale(store, next.fingerprint))
+			persist(retireRemovedStopNotes(dropStale(storeRef.current, next.fingerprint), next))
+		})
+
+	/** Local scopes: forget Cline's updates. Notes on stops that don't come back wait in the banner. */
+	const dropUpdates = () =>
+		run(async () => {
+			if (!walk) return
+			const id = ++sequence.current
+			const next = parse(
+				await TaskServiceClient.getChangeWalkthrough(request({ taskId, scope: activeScope, dropUpdates: true })),
+			)
+			if (id !== sequence.current) return
+			const before = [...walk.chapters.flatMap((chapter) => chapter.stops), ...walk.support]
+			persist(
+				retireRemovedStopNotes(dropStale(storeRef.current, next.fingerprint), {
+					...next,
+					retiredStops: before.map((stop) => ({ id: stop.id, title: stop.title })),
+				}),
+			)
+			setWalk(next)
+			setMoved(false)
 		})
 
 	const generate = async () => {
@@ -423,7 +482,9 @@ export default function WalkthroughView({
 	const collapseAll = () => walk && setFolds(() => foldAll(walk))
 	const expandAll = () => setFolds(unfoldAll)
 
-	const input = walk ? { taskId, scope: activeScope, fingerprint: walk.fingerprint, authoredId } : undefined
+	const input = walk
+		? { taskId, scope: activeScope, fingerprint: walk.fingerprint, authoredId, revision: walk.revision?.number ?? 0 }
+		: undefined
 	const actions = {
 		busy: busy || generating || moved,
 		hunkOpen: (hunk: WalkthroughHunk) => !folds.collapsedHunks[hunk.fingerprint],
@@ -602,6 +663,63 @@ export default function WalkthroughView({
 			onDone()
 		})
 
+	/** Update from chat: Cline revises this walkthrough in place from the thread's discussion. */
+	const requestUpdate = () =>
+		run(async () => {
+			if (!input) return
+			await TaskServiceClient.requestWalkthroughUpdate(request({ ...input, instruction: updateText.trim() || undefined }))
+			setUpdateOpen(false)
+			setUpdateText("")
+			onDone()
+		})
+
+	/** Round up comments: one model call; the saved list comes back with the walkthrough later. */
+	const roundUp = async () => {
+		if (!input || !walk) return
+		const id = sequence.current
+		setRoundingUp(true)
+		setError("")
+		try {
+			const roundup = JSON.parse(
+				(
+					await TaskServiceClient.roundUpWalkthrough(
+						request({
+							...input,
+							stopNotes: sending.stopNotes,
+							lineNotes: sending.lineNotes,
+							overallNote: sending.overallNote,
+							...(sending.reviewResponses ? { reviewResponses: sending.reviewResponses } : {}),
+						}),
+					)
+				).value,
+			) as Roundup
+			if (id === sequence.current) setWalk((current) => current && { ...current, roundup })
+		} catch (err) {
+			setError(message(err))
+		} finally {
+			setRoundingUp(false)
+		}
+	}
+	const roundupRequest = () => ({ taskId, scope: activeScope, authoredId, fingerprint: walk?.fingerprint })
+	const saveRoundup = (comments: WalkthroughRoundupComment[]) =>
+		TaskServiceClient.saveWalkthroughRoundup(request({ ...roundupRequest(), comments })).catch((err) =>
+			setError(`Couldn't save the PR comments: ${message(err)}`),
+		)
+	const postRoundup = (comments: WalkthroughRoundupComment[]) =>
+		run(async () => {
+			const roundup = JSON.parse(
+				(await TaskServiceClient.postWalkthroughRoundup(request({ ...roundupRequest(), comments }))).value,
+			) as Roundup
+			setWalk((current) => current && { ...current, roundup })
+			onDone()
+		})
+	const scrollToRoundup = () =>
+		requestAnimationFrame(() =>
+			scroller.current
+				?.querySelector('[data-testid="walkthrough-roundup"]')
+				?.scrollIntoView?.({ block: "start", behavior: "smooth" }),
+		)
+
 	const crumbs = useMemo((): Crumb[] => {
 		const path = buildThreadPath(currentTaskItem, taskHistory ?? [])
 		const thread = path.threads[path.threads.length - 1]
@@ -644,6 +762,25 @@ export default function WalkthroughView({
 	}, [currentTaskItem, taskHistory, taskGroups, taskId, authoredId, navigation, navigateToTaskGroup, onDone, oneView.enabled])
 
 	const mainStops = walk?.chapters.flatMap((chapter) => chapter.stops) ?? []
+	// What Cline's latest update changed, until the user dismisses it.
+	const revision = walk?.revision && walk.revision.number > seenRevision ? walk.revision : undefined
+	const changeOf = (stop: WalkthroughStop): "updated" | "new" | undefined =>
+		revision?.addedStopIds.includes(stop.id) ? "new" : revision?.changedStopIds.includes(stop.id) ? "updated" : undefined
+	const dismissRevision = () => {
+		if (!walk?.revision) return
+		saveSeenRevision(taskId, activeScope, authoredId, walk.revision.number)
+		setSeenRevision(walk.revision.number)
+	}
+	const jumpToChange = () => {
+		const first = mainStops.find((stop) => changeOf(stop))
+		if (!first) return
+		const chapter = walk?.chapters.find((c) => c.stops.some((stop) => stop.id === first.id))
+		if (chapter && folds.collapsedChapters[chapter.id]) toggleChapter(chapter.id)
+		setReveals((current) => ({ ...current, [first.id]: (current[first.id] ?? 0) + 1 }))
+		scrollToStop(first.id)
+	}
+	// Why Update from chat and Round up can't run right now (the page shows it).
+	const actionBlocked = moved ? "Changes moved. Refresh the walkthrough first." : undefined
 	// Why Send is off: dismissed and untouched review notes stay out of it.
 	const nothingToSend = placed.length ? "Fix, reply or add a note to send" : "Add a note to send"
 	const reviewedCount = mainStops.filter((stop) => review.reviewed[stop.id]).length
@@ -772,6 +909,7 @@ export default function WalkthroughView({
 	const renderStop = (stop: WalkthroughStop, numbered: boolean) => (
 		<WalkthroughStopCard
 			actions={actions}
+			change={changeOf(stop)}
 			editing={editingStopId === stop.id}
 			key={stop.id}
 			lineNoteCount={lineNoteCount(stop)}
@@ -895,6 +1033,14 @@ export default function WalkthroughView({
 										() => updateRecord(() => ({})),
 										!walk || (!reviewedCount && !sending.count),
 									)}
+									{!authored &&
+										!!walk?.revision &&
+										menuItem(
+											"discard",
+											"Back to the original layout",
+											() => void dropUpdates(),
+											busy || loading,
+										)}
 									{menuItem("comment-discussion", "Back to thread", onDone)}
 								</div>
 							</PopoverContent>
@@ -1063,7 +1209,111 @@ export default function WalkthroughView({
 								<ReviewChip all={placed} filter={reviewFilter} highOpen={highOpen} onFilter={setReviewFilter} />
 							)}
 						</div>
+						<div className="mt-2 flex flex-wrap items-center gap-1.5" data-testid="walkthrough-actions">
+							<Button
+								aria-expanded={updateOpen}
+								className="h-6 gap-1 px-2"
+								disabled={!!actionBlocked || busy || generating}
+								onClick={() => setUpdateOpen(!updateOpen)}
+								size="xs"
+								title={actionBlocked ?? "Cline revises this walkthrough from what you discussed in the thread"}
+								variant="secondary">
+								<span aria-hidden className="codicon codicon-sync text-[12px]!" />
+								Update from chat
+							</Button>
+							<Button
+								className="h-6 gap-1 px-2"
+								disabled={roundingUp || busy || (!walk?.roundup && !!actionBlocked)}
+								onClick={() => {
+									scrollToRoundup()
+									if (!walk?.roundup) void roundUp()
+								}}
+								size="xs"
+								title={
+									walk?.roundup
+										? "Go to the PR comments"
+										: (actionBlocked ??
+											"Cline turns your notes, Ask why answers and the chat into PR comments")
+								}
+								variant="secondary">
+								<span
+									aria-hidden
+									className={cn(
+										"codicon text-[12px]!",
+										roundingUp ? "codicon-loading codicon-modifier-spin" : "codicon-checklist",
+									)}
+								/>
+								{roundingUp ? "Rounding up…" : "Round up comments"}
+							</Button>
+						</div>
+						{updateOpen && (
+							<div
+								className="mt-2 flex flex-col gap-1.5 rounded-xs border border-solid border-editor-group-border p-2"
+								data-testid="walkthrough-update-box">
+								<textarea
+									aria-label="What should change"
+									autoFocus
+									className="block w-full resize-y rounded-xs border border-solid border-input-border bg-input-background px-2 py-1.5 font-[inherit] text-xs leading-normal text-input-foreground outline-none placeholder:text-input-placeholder focus:border-(--vscode-focusBorder)"
+									onChange={(event) => setUpdateText(event.target.value)}
+									onKeyDown={(event) => {
+										if (event.key === "Escape") {
+											event.preventDefault()
+											event.stopPropagation()
+											setUpdateOpen(false)
+										} else if (event.key === "Enter" && (event.metaKey || event.ctrlKey)) {
+											event.preventDefault()
+											void requestUpdate()
+										}
+									}}
+									placeholder="What should change? (optional)"
+									rows={2}
+									value={updateText}
+								/>
+								<span className="text-[11px] text-description">
+									Cline also reads this thread and your Ask why answers. It updates this walkthrough in place,
+									and your notes stay on the stops it keeps.
+								</span>
+								<div className="flex items-center justify-end gap-1.5">
+									<Button onClick={() => setUpdateOpen(false)} size="xs" variant="secondary">
+										Cancel
+									</Button>
+									<Button
+										className="gap-1"
+										disabled={!!actionBlocked || busy}
+										onClick={() => void requestUpdate()}
+										size="xs"
+										title={actionBlocked ?? "Sends the request to the thread"}>
+										<span aria-hidden className="codicon codicon-send text-[12px]!" />
+										Send to thread
+									</Button>
+								</div>
+							</div>
+						)}
 					</header>
+				)}
+
+				{walk && revision && (
+					<InlineNotice
+						actions={
+							<>
+								{(revision.changedStopIds.length > 0 || revision.addedStopIds.length > 0) && (
+									<Button onClick={jumpToChange} size="xs" variant="secondary">
+										Show
+									</Button>
+								)}
+								<LinkButton aria-label="Dismiss what changed" onClick={dismissRevision}>
+									Dismiss
+								</LinkButton>
+							</>
+						}
+						className="mt-3"
+						data-testid="walkthrough-updated"
+						tone="info">
+						<span className="font-medium">Cline updated this walkthrough:</span> {revision.summary}
+						<span className="block text-[11px] text-description" data-testid="walkthrough-updated-counts">
+							{revisionCounts(revision)}
+						</span>
+					</InlineNotice>
 				)}
 
 				{walk && walk.warnings.length > 0 && (
@@ -1184,6 +1434,20 @@ export default function WalkthroughView({
 						)}
 					</section>
 				)}
+
+				{contentful && walk && (
+					<WalkthroughRoundup
+						buildDisabled={actionBlocked}
+						building={roundingUp}
+						busy={busy || generating}
+						key={`${activeScope}:${authoredId ?? ""}`}
+						movedSinceBuilt={!!walk.roundup && walk.roundup.fingerprint !== walk.fingerprint}
+						onBuild={() => void roundUp()}
+						onPost={(comments) => void postRoundup(comments)}
+						onSave={(comments) => void saveRoundup(comments)}
+						roundup={walk.roundup}
+					/>
+				)}
 			</div>
 
 			{/* Every way on from here, where the mouse ends up after reading: back, progress, send. */}
@@ -1259,6 +1523,19 @@ export default function WalkthroughView({
 			</div>
 		</section>
 	)
+}
+
+/** "2 stops changed · 1 new · 1 removed: Old title": what an update did, in one line. */
+export function revisionCounts(revision: NonNullable<ChangeWalkthrough["revision"]>): string {
+	const parts = [
+		revision.changedStopIds.length > 0 && `${plural(revision.changedStopIds.length, "stop")} changed`,
+		revision.addedStopIds.length > 0 && `${revision.addedStopIds.length} new`,
+		revision.removedStopTitles.length > 0 &&
+			`${revision.removedStopTitles.length} removed (${revision.removedStopTitles.slice(0, 3).join(", ")}${revision.removedStopTitles.length > 3 ? "…" : ""})`,
+		revision.headerChanged && "title or focus changed",
+		revision.reordered && "stops reordered",
+	].filter(Boolean)
+	return parts.length ? parts.join(" · ") : "Cline's review notes changed"
 }
 
 /** The authored walkthrough's "where this change lives" chip; links out when it has a URL. */

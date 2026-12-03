@@ -277,6 +277,8 @@ export class VscodeSessionHost implements SdkSessionHost {
 					grep_threads: { enabled: true, autoApprove: true },
 					read_thread: { enabled: true, autoApprove: true },
 					present_walkthrough: { enabled: true, autoApprove: true },
+					// Only revises a walkthrough document; no files change.
+					update_walkthrough: { enabled: true, autoApprove: true },
 					read_main_thread: { enabled: true, autoApprove: true },
 					send_to_main_thread: { enabled: true, autoApprove: true },
 					// Always routed through requestToolApproval: the interaction coordinator applies the

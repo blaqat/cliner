@@ -4731,6 +4731,29 @@ describe("authored walkthrough ready cards", () => {
 			expect.objectContaining({ type: "say", say: "walkthrough_ready", text: JSON.stringify(ready), partial: false }),
 		])
 	})
+	it("emits an updated card for update_walkthrough", () => {
+		const state = new MessageTranslatorState()
+		const send = (event: AgentEvent) =>
+			translateSessionEvent({ type: "agent_event", payload: { sessionId: "task", event } }, state).messages
+		const updated = { ...ready, updated: { revision: 2, summary: "Clearer", changed: 1, added: 0, removed: 0 } }
+		expect(
+			send({
+				type: "content_start",
+				contentType: "tool",
+				toolName: "update_walkthrough",
+				toolCallId: "u1",
+				input: {},
+			} as AgentEvent),
+		).toEqual([])
+		const rows = send({
+			type: "content_end",
+			contentType: "tool",
+			toolName: "update_walkthrough",
+			toolCallId: "u1",
+			output: JSON.stringify({ walkthroughReady: updated, message: "Updated" }),
+		} as AgentEvent)
+		expect(rows).toEqual([expect.objectContaining({ say: "walkthrough_ready", text: JSON.stringify(updated) })])
+	})
 	it("rebuilds the same card from persisted tool results on reopen", () => {
 		for (const content of [output, [{ type: "text", text: output }]]) {
 			const messages = [

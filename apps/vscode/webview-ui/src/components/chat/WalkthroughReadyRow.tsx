@@ -20,6 +20,31 @@ const originOf = (origin: WalkthroughOrigin | undefined): WalkthroughOrigin | un
 }
 
 const count = (value: unknown) => (typeof value === "number" && Number.isFinite(value) && value > 0 ? value : undefined)
+const whole = (value: unknown) => (typeof value === "number" && Number.isInteger(value) && value >= 0 ? value : 0)
+
+function updatedOf(value: unknown): WalkthroughReadyMessage["updated"] {
+	if (!value || typeof value !== "object") return undefined
+	const updated = value as Record<string, unknown>
+	if (!whole(updated.revision)) return undefined
+	return {
+		revision: whole(updated.revision),
+		summary: typeof updated.summary === "string" ? updated.summary : "",
+		changed: whole(updated.changed),
+		added: whole(updated.added),
+		removed: whole(updated.removed),
+	}
+}
+
+/** "2 changed · 1 new · 1 removed". */
+function updateCounts(updated: NonNullable<WalkthroughReadyMessage["updated"]>): string {
+	return [
+		updated.changed > 0 && `${updated.changed} changed`,
+		updated.added > 0 && `${updated.added} new`,
+		updated.removed > 0 && `${updated.removed} removed`,
+	]
+		.filter(Boolean)
+		.join(" · ")
+}
 
 /** Parses a `walkthrough_ready` message text. Anything malformed returns null so the row renders nothing. */
 export function parseWalkthroughReady(text: string | undefined): WalkthroughReadyMessage | null {
@@ -37,6 +62,7 @@ export function parseWalkthroughReady(text: string | undefined): WalkthroughRead
 			fileCount: typeof parsed.fileCount === "number" ? parsed.fileCount : 0,
 			reviewCount: count(parsed.reviewCount),
 			reviewHighCount: count(parsed.reviewHighCount),
+			updated: updatedOf(parsed.updated),
 		}
 	} catch {
 		return null
@@ -53,18 +79,27 @@ export function WalkthroughReadyRow({ message }: { message: ClineMessage }) {
 	const { navigateToWalkthrough } = useExtensionState()
 	const payload = useMemo(() => parseWalkthroughReady(message.text), [message.text])
 	if (!payload) return null
-	const { authoredId, title, origin, stopCount, fileCount, reviewCount, reviewHighCount } = payload
+	const { authoredId, title, origin, stopCount, fileCount, reviewCount, reviewHighCount, updated } = payload
+	const changes = updated && updateCounts(updated)
 	return (
 		<div className="rounded-sm border border-solid border-link/30 bg-link/10" data-testid="walkthrough-ready">
 			<div className="flex min-w-0 items-center gap-2 pl-2 pr-1.5 pt-1.5">
-				<span className="shrink-0 text-xs font-medium uppercase tracking-wider text-link/80">Walkthrough</span>
+				<span className="shrink-0 text-xs font-medium uppercase tracking-wider text-link/80">
+					{updated ? "Walkthrough updated" : "Walkthrough"}
+				</span>
 				<span className="flex-1" />
 				{origin && <OriginLink origin={origin} />}
 			</div>
 			<div className="px-2 pt-1 pb-2">
 				<div className="text-[13px] leading-snug font-semibold break-words text-foreground">{title}</div>
+				{updated?.summary && (
+					<div className="mt-0.5 text-xs break-words text-foreground" data-testid="walkthrough-ready-update">
+						{updated.summary}
+					</div>
+				)}
 				<div className="mt-0.5 text-[11px] text-description tabular-nums">
 					{plural(stopCount, "stop")} · {plural(fileCount, "file")}
+					{changes ? ` · ${changes}` : ""}
 				</div>
 				{!!reviewCount && (
 					<div
@@ -85,7 +120,7 @@ export function WalkthroughReadyRow({ message }: { message: ClineMessage }) {
 					className="mt-2 h-auto min-h-6.5 w-full gap-1.5 px-2 text-(length:--vscode-font-size)"
 					onClick={() => navigateToWalkthrough(authoredId)}
 					size="xs"
-					title="Review this walkthrough stop by stop"
+					title={updated ? "Open the walkthrough with the changes marked" : "Review this walkthrough stop by stop"}
 					variant="secondary">
 					<span aria-hidden className="codicon codicon-diff text-[14px]!" />
 					Open walkthrough

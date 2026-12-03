@@ -204,6 +204,7 @@ describe("WalkthroughView", () => {
 			taskId: "task",
 			scope: "thread",
 			fingerprint: "diff-1",
+			revision: 0,
 			fileId: "file-api/export/controller.ts",
 		})
 	})
@@ -249,6 +250,7 @@ describe("WalkthroughView", () => {
 			taskId: "task",
 			scope: "thread",
 			fingerprint: "diff-1",
+			revision: 0,
 			stopNotes: { s1: "Should the job id be a UUID?" },
 			lineNotes: [],
 			overallNote: "Check the error path.",
@@ -467,6 +469,7 @@ describe("WalkthroughView", () => {
 			taskId: "task",
 			scope: "thread",
 			fingerprint: "diff-1",
+			revision: 0,
 			fileId: "file-api/export/controller.ts",
 			hunkId: "h2",
 			confirmed: true,
@@ -834,6 +837,7 @@ describe("WalkthroughView", () => {
 				scope: "authored",
 				authoredId: "walk-1",
 				fingerprint: "auth-1",
+				revision: 0,
 				stopNotes: { s1: "Back off on 429s too?" },
 				lineNotes: [],
 				overallNote: undefined,

@@ -119,3 +119,21 @@ describe("parseWalkthroughReady", () => {
 		expect(parseWalkthroughReady(undefined)).toBeNull()
 	})
 })
+
+describe("updated walkthrough card", () => {
+	beforeEach(() => vi.clearAllMocks())
+	it("says what the update changed and opens the same walkthrough", () => {
+		const updated = {
+			...payload,
+			authoredId: "local:thread",
+			updated: { revision: 2, summary: "Explain the retry", changed: 1, added: 1, removed: 0 },
+		}
+		expect(parseWalkthroughReady(JSON.stringify({ ...updated, updated: { revision: "x" } }))?.updated).toBeUndefined()
+		renderRow(JSON.stringify(updated))
+		expect(screen.getByText("Walkthrough updated")).toBeInTheDocument()
+		expect(screen.getByTestId("walkthrough-ready-update")).toHaveTextContent("Explain the retry")
+		expect(screen.getByText(/1 changed · 1 new/)).toBeInTheDocument()
+		fireEvent.click(screen.getByRole("button", { name: /Open walkthrough/ }))
+		expect(mocks.navigateToWalkthrough).toHaveBeenCalledWith("local:thread")
+	})
+})

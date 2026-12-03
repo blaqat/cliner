@@ -7,6 +7,7 @@ import {
 	type WalkthroughAskRequest,
 	type WalkthroughAskThread,
 	type WalkthroughRequest,
+	type WalkthroughRoundup,
 	walkthroughAskPick,
 } from "@shared/Walkthrough"
 import type { Controller } from "@/core/controller"
@@ -19,6 +20,14 @@ import { answerWalkthrough, askReviewNote, askSelection, buildAskMessages } from
 import { readAuthoredWalkthrough } from "./authored"
 import { collect, gitRoots, revertChange } from "./collection"
 import { type ContentChange, cacheKey, formatNotes, generate, hash } from "./engine"
+import { buildRoundup, chatText, postMessage, roundupSources, sanitizeComments } from "./roundup"
+import {
+	applyLocalLayout,
+	deleteLocalWalkthrough,
+	readLocalWalkthrough,
+	saveLocalWalkthrough,
+	updateRequestMessage,
+} from "./update"
 
 const services = new WeakMap<Controller, WalkthroughService>()
 export function walkthroughService(controller: Controller): WalkthroughService {
@@ -34,6 +43,7 @@ export class WalkthroughService {
 	private readonly documents = new Map<string, ChangeWalkthrough>()
 	private generating = false
 	private asking = false
+	private roundingUp = false
 	constructor(private readonly controller: Controller) {}
 
 	private validate(request: WalkthroughRequest) {
@@ -56,9 +66,19 @@ export class WalkthroughService {
 		if (request.scope === "authored")
 			return this.withAsks(request, await readAuthoredWalkthrough(request.taskId, request.authoredId))
 		const { walk } = await this.current(request)
+		// "Back to the original layout": forget the updates Cline made to this scope's walkthrough.
+		if (request.dropUpdates) {
+			await deleteLocalWalkthrough(walk)
+			this.documents.delete(this.key(request))
+		}
+		// Once Cline has updated this scope's walkthrough, that layout is the walkthrough, over the live diff.
+		const stored = await readLocalWalkthrough(request.taskId, request.scope)
 		const previous = this.documents.get(this.key(request))
-		const result =
-			previous?.fingerprint === walk.fingerprint ? { ...previous, hunks: walk.hunks, warnings: walk.warnings } : walk
+		const result = stored
+			? applyLocalLayout(stored, walk)
+			: previous?.fingerprint === walk.fingerprint && !previous.revision
+				? { ...previous, hunks: walk.hunks, warnings: walk.warnings }
+				: walk
 		this.documents.set(this.key(request), result)
 		return this.withAsks(request, result)
 	}
@@ -93,6 +113,7 @@ export class WalkthroughService {
 						Array.isArray(cached.support)
 					) {
 						const result = { ...cached, generationPick: cached.generationPick ?? generationPick, cacheHit: true }
+						await deleteLocalWalkthrough(walk)
 						this.documents.set(this.key(request), result)
 						return this.withAsks(request, result)
 					}
@@ -111,6 +132,8 @@ export class WalkthroughService {
 				throw new Error("Changes moved while generating. Refresh and Generate again.")
 			await mkdir(directory, { recursive: true })
 			await writeFile(cacheFile, JSON.stringify(result), "utf8")
+			// A new layout replaces the one Cline updated in place.
+			await deleteLocalWalkthrough(walk)
 			this.documents.set(this.key(request), result)
 			return this.withAsks(request, result)
 		} finally {
@@ -165,6 +188,7 @@ export class WalkthroughService {
 			...walk,
 			askConfig: await this.askConfig(request, walk),
 			askThreads: await this.readAsks(request, walk.fingerprint),
+			roundup: await this.readRoundup(request),
 		}
 	}
 
@@ -222,13 +246,21 @@ export class WalkthroughService {
 		if (request.scope === "authored") {
 			const walk = await this.get(request)
 			if (request.fingerprint !== walk.fingerprint) throw new Error("Changes moved. Refresh the walkthrough first.")
+			this.checkRevision(request, walk)
 			return { walk, changes: [] }
 		}
 		const current = await this.current(request)
 		const walk = this.documents.get(this.key(request))
 		if (!walk || request.fingerprint !== walk.fingerprint || current.walk.fingerprint !== walk.fingerprint)
 			throw new Error("Changes moved. Refresh the walkthrough first.")
+		this.checkRevision(request, walk)
 		return { walk, changes: current.changes }
+	}
+
+	/** Notes name stops of the revision on screen; a newer one on the host must be loaded first. */
+	private checkRevision(request: WalkthroughRequest, walk: ChangeWalkthrough) {
+		if (request.revision !== undefined && request.revision !== (walk.revision?.number ?? 0))
+			throw new Error("Cline updated this walkthrough. Refresh it first.")
 	}
 
 	async openDiff(request: WalkthroughRequest): Promise<void> {
@@ -268,5 +300,114 @@ export class WalkthroughService {
 		})
 		this.validate(request)
 		await this.controller.task!.handleWebviewAskResponse("messageResponse", message, [], [])
+	}
+
+	/** Update from chat: save this layout so Cline can revise it, then ask the thread to do it. */
+	async requestUpdate(request: WalkthroughRequest): Promise<void> {
+		const { walk } = await this.reviewed(request)
+		if (walk.scope !== "authored") await saveLocalWalkthrough(walk)
+		const asks = await this.readAsks(request, walk.fingerprint)
+		const message = updateRequestMessage(
+			walk,
+			asks,
+			typeof request.instruction === "string" ? request.instruction.slice(0, 8000) : undefined,
+		)
+		this.validate(request)
+		await this.controller.task!.handleWebviewAskResponse("messageResponse", message, [], [])
+	}
+
+	private async roundupFile(request: WalkthroughRequest) {
+		return path.join(
+			await ensureTaskDirectoryExists(request.taskId),
+			`walkthrough-roundup-${hash([request.scope, request.authoredId ?? ""]).slice(0, 32)}.json`,
+		)
+	}
+
+	private async readRoundup(request: WalkthroughRequest): Promise<WalkthroughRoundup | undefined> {
+		try {
+			const saved = JSON.parse(await readFile(await this.roundupFile(request), "utf8")) as WalkthroughRoundup
+			return saved && Array.isArray(saved.comments) ? saved : undefined
+		} catch (error) {
+			if ((error as NodeJS.ErrnoException).code === "ENOENT" || error instanceof SyntaxError) return undefined
+			throw error
+		}
+	}
+
+	private async writeRoundup(request: WalkthroughRequest, roundup: WalkthroughRoundup) {
+		const file = await this.roundupFile(request)
+		const temporary = `${file}.${randomUUID()}.tmp`
+		await writeFile(temporary, JSON.stringify(roundup), "utf8")
+		await rename(temporary, file)
+	}
+
+	/** Round up comments: one model call that turns notes, Ask why answers and the chat into PR comments. */
+	async roundUp(request: WalkthroughRequest): Promise<WalkthroughRoundup> {
+		if (this.roundingUp) throw new Error("A round-up is already running. Wait for it to finish.")
+		this.roundingUp = true
+		try {
+			const { walk } = await this.reviewed(request)
+			const sources = roundupSources(
+				walk,
+				{
+					stopNotes: request.stopNotes ?? {},
+					lineNotes: Array.isArray(request.lineNotes) ? request.lineNotes : [],
+					overallNote: request.overallNote,
+					reviewResponses: request.reviewResponses,
+				},
+				await this.readAsks(request, walk.fingerprint),
+			)
+			const context = await this.controller.getWalkthroughAskContext(request.taskId)
+			const chat = chatText(context.messages)
+			if (!sources.length && !chat.trim()) throw new Error("Nothing to round up yet. Add notes or ask why on lines first.")
+			if (!useModelSettings(this.controller.stateManager))
+				throw new Error("Round up needs your setup moved to the new Settings. Open Settings to see why it hasn't.")
+			const handler = await backgroundHandler(this.controller.stateManager, "generate", request.pick)
+			if (!handler) throw new Error("Choose a Background text model in Settings > Models")
+			const comments = await buildRoundup(handler, walk, sources, chat)
+			const roundup: WalkthroughRoundup = { comments, builtAt: Date.now(), fingerprint: walk.fingerprint }
+			this.validate(request)
+			await this.writeRoundup(request, roundup)
+			return roundup
+		} finally {
+			this.roundingUp = false
+		}
+	}
+
+	/** Keeps the user's edits to the round-up (no model call). */
+	async saveRoundup(request: WalkthroughRequest): Promise<WalkthroughRoundup> {
+		this.validate(request)
+		const walk = await this.storedOrCurrent(request)
+		const previous = await this.readRoundup(request)
+		const roundup: WalkthroughRoundup = {
+			comments: sanitizeComments(request.comments, walk),
+			builtAt: previous?.builtAt ?? Date.now(),
+			fingerprint: previous?.fingerprint ?? walk.fingerprint,
+			...(previous?.postedAt ? { postedAt: previous.postedAt } : {}),
+		}
+		await this.writeRoundup(request, roundup)
+		return roundup
+	}
+
+	/** Post: sends the main thread the exact comments to post. The user's click is the approval. */
+	async postRoundup(request: WalkthroughRequest): Promise<WalkthroughRoundup> {
+		this.validate(request)
+		const walk = await this.storedOrCurrent(request)
+		const previous = await this.readRoundup(request)
+		const roundup: WalkthroughRoundup = {
+			comments: sanitizeComments(request.comments, walk),
+			builtAt: previous?.builtAt ?? Date.now(),
+			fingerprint: previous?.fingerprint ?? walk.fingerprint,
+			postedAt: Date.now(),
+		}
+		const message = postMessage(walk, roundup)
+		await this.controller.task!.handleWebviewAskResponse("messageResponse", message, [], [])
+		await this.writeRoundup(request, roundup)
+		return roundup
+	}
+
+	/** The document on screen without the fingerprint check (a round-up outlives diff moves). */
+	private async storedOrCurrent(request: WalkthroughRequest): Promise<ChangeWalkthrough> {
+		if (request.scope === "authored") return readAuthoredWalkthrough(request.taskId, request.authoredId)
+		return this.documents.get(this.key(request)) ?? (await this.current(request)).walk
 	}
 }

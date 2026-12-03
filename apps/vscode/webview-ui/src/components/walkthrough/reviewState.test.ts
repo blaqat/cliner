@@ -160,3 +160,17 @@ describe("walkthrough utils", () => {
 		expect(supportSummary(doc)).toBe("bun.lock, README.md")
 	})
 })
+
+describe("retireRemovedStopNotes", () => {
+	it("moves notes on stops an update removed to the previous-layout banner and drops their marks", async () => {
+		const { retireRemovedStopNotes } = await import("./reviewState")
+		const after = { ...walk("fp", [["s1", "Kept"]]), retiredStops: [{ id: "s2", title: "Gone" }] }
+		const store: ReviewStore = {
+			fp: { fallback: { notes: { s1: "stay", s2: "rescue me", s9: "unknown stop" }, reviewed: { s1: true, s2: true } } },
+		}
+		const next = retireRemovedStopNotes(store, after)
+		expect(next.fp.fallback).toEqual({ notes: { s1: "stay", s9: "unknown stop" }, reviewed: { s1: true } })
+		expect(unplacedNotes(next, "fp")).toEqual(["Gone: rescue me"])
+		expect(retireRemovedStopNotes(next, after)).toBe(next)
+	})
+})

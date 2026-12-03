@@ -1518,8 +1518,8 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 						state.setStreamingToolTs(approvedToolMessageTs)
 					}
 
-					// present_walkthrough emits its card only after the document is saved.
-					if (toolName === "present_walkthrough") break
+					// present_walkthrough and update_walkthrough emit their card only after the document is saved.
+					if (toolName === "present_walkthrough" || toolName === "update_walkthrough") break
 
 					// ask_question (and ask_followup_question) is NOT a visual tool row: the
 					// SdkInteractionCoordinator services it and emits the proper ask:"followup"
@@ -1777,7 +1777,7 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 					}
 
 					// History reuses this branch and rebuilds the card from the SDK's persisted result.
-					if (toolName === "present_walkthrough") {
+					if (toolName === "present_walkthrough" || toolName === "update_walkthrough") {
 						state.clearStreamingTool()
 						try {
 							if (event.error) throw new Error(event.error)
@@ -1794,7 +1794,7 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 								!Number.isInteger(ready.stopCount) ||
 								!Number.isInteger(ready.fileCount)
 							)
-								throw new Error("Invalid present_walkthrough result")
+								throw new Error(`Invalid ${toolName} result`)
 							messages.push({
 								ts: state.nextTs(),
 								type: "say",

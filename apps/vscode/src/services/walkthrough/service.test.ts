@@ -14,6 +14,7 @@ let requests = 0
 let input: CollectionInput
 let rejectGeneration = false
 let asking = false
+let roundupArgs: unknown
 const modelRequests: unknown[][] = []
 const threadPick = { modelId: "thread-model", levelId: "default" }
 const generatePick = { modelId: "generated-model", levelId: "default" }
@@ -31,6 +32,14 @@ mock.module("@/sdk/sdk-api-handler", () => ({
 			if (rejectGeneration) throw new Error("Provider failed")
 			if (asking) {
 				yield { type: "text", text: "The guard rejects empty input." }
+				return
+			}
+			if (roundupArgs) {
+				yield {
+					type: "tool_calls",
+					id: "response",
+					tool_call: { call_id: "call", function: { name: "submit_comments", arguments: roundupArgs } },
+				}
 				return
 			}
 			yield {
@@ -83,6 +92,7 @@ const { WalkthroughService } = await import("./service")
 
 beforeEach(async () => {
 	asking = false
+	roundupArgs = undefined
 	modelRequests.length = 0
 	settings = createDefaultModelSettings()
 	settings.connections = [{ ...createCompatibleConnection("test"), auth: { kind: "none" } }]
@@ -454,5 +464,84 @@ describe("walkthrough Ask", () => {
 		expect((await host.get(request)).askThreads).toEqual([first])
 		rejectGeneration = false
 		expect((await host.ask({ ...action, askId: first.id })).turns).toHaveLength(2)
+	})
+})
+
+describe("walkthrough updates and round-ups", () => {
+	it("Update from chat saves the layout, Cline revises it in place and notes for the old revision are refused", async () => {
+		const { createUpdateWalkthroughTool } = await import("./update-tool")
+		const host = service()
+		const walk = await host.get(request)
+		const stop = walk.chapters[0].stops[0]
+		await host.requestUpdate({ ...request, fingerprint: walk.fingerprint, revision: 0, instruction: "Say why" })
+		const sent = askResponse.mock.calls[0][0] as string
+		expect(sent).toContain('walkthroughId: "local:thread"')
+		expect(sent).toContain("What to change:\nSay why")
+		expect(requests).toBe(0)
+		await createUpdateWalkthroughTool().execute(
+			{
+				walkthroughId: "local:thread",
+				summary: "Explain the guard",
+				chapters: [{ title: "Parser", stops: [{ id: stop.id, prose: "The guard rejects empty input." }] }],
+			},
+			{ sessionId: "task" } as never,
+		)
+		const updated = await service().get(request)
+		expect(updated.revision).toMatchObject({ number: 1, changedStopIds: [stop.id] })
+		expect(updated.chapters[0].stops[0]).toMatchObject({ id: stop.id, prose: "The guard rejects empty input." })
+		expect(updated.fingerprint).toBe(walk.fingerprint)
+		// The page loads the new revision; notes still meant for revision 0 are refused.
+		await host.get(request)
+		await expect(
+			host.sendNotes({ ...request, fingerprint: walk.fingerprint, revision: 0, stopNotes: { [stop.id]: "x" } }),
+		).rejects.toThrow("Cline updated this walkthrough")
+		expect((await host.get({ ...request, dropUpdates: true })).revision).toBeUndefined()
+		expect((await service().get(request)).revision).toBeUndefined()
+	})
+
+	it("Generate replaces a layout Cline updated", async () => {
+		const host = service()
+		const walk = await host.get(request)
+		await host.requestUpdate({ ...request, fingerprint: walk.fingerprint })
+		const { readLocalWalkthrough } = await import("./update")
+		expect(await readLocalWalkthrough("task", "thread")).toBeDefined()
+		await host.generate(request)
+		expect(await readLocalWalkthrough("task", "thread")).toBeUndefined()
+	})
+
+	it("rounds up comments in one call, keeps the user's edits and posts the exact texts", async () => {
+		const host = service()
+		const walk = await host.get(request)
+		await expect(host.roundUp({ ...request, fingerprint: "stale" })).rejects.toThrow("Changes moved")
+		roundupArgs = { comments: [{ body: "Please guard the value.", from: ["n1"] }] }
+		const roundup = await host.roundUp({
+			...request,
+			fingerprint: walk.fingerprint,
+			lineNotes: [{ hunkId: walk.hunks[0].id, line: 1, note: "guard this" }],
+		})
+		expect(requests).toBe(1)
+		expect(roundup.comments[0]).toMatchObject({ body: "Please guard the value.", path: "a.ts", startLine: 1 })
+		expect(roundup.comments[0].sources[0].text).toBe("guard this")
+		const edited = [{ ...roundup.comments[0], body: "Guard the value, please.", edited: true }]
+		await host.saveRoundup({ ...request, fingerprint: walk.fingerprint, comments: edited })
+		expect((await service().get(request)).roundup?.comments[0].body).toBe("Guard the value, please.")
+		const posted = await host.postRoundup({ ...request, fingerprint: walk.fingerprint, comments: edited })
+		expect(posted.postedAt).toBeNumber()
+		const message = askResponse.mock.calls.at(-1)![0] as string
+		expect(message).toContain("exactly as written")
+		expect(message).toContain("1. a.ts:1\n   Guard the value, please.")
+		expect(requests).toBe(1)
+	})
+
+	it("explains an empty round-up and a missing model before any call", async () => {
+		const host = service()
+		input.messages = []
+		const walk = await host.get(request)
+		await expect(host.roundUp({ ...request, fingerprint: walk.fingerprint })).rejects.toThrow("Nothing to round up yet")
+		configuredSettingsEnabled = false
+		await expect(host.roundUp({ ...request, fingerprint: walk.fingerprint, overallNote: "Looks fine" })).rejects.toThrow(
+			"Open Settings",
+		)
+		expect(requests).toBe(0)
 	})
 })

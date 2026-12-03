@@ -71,3 +71,10 @@ it("registers present_walkthrough without requiring MCP or exposing it to subage
 	expect(tool?.metadata?.subagentAccess).toBeUndefined()
 	expect(tool?.inputSchema).toMatchObject({ required: ["title", "chapters"] })
 })
+
+it("registers update_walkthrough beside present_walkthrough, also not for subagents", async () => {
+	const tools = await createVscodeExtraTools({ getServers: () => [] } as never)
+	const tool = tools.find((tool) => tool.name === "update_walkthrough")
+	expect(tool?.metadata?.subagentAccess).toBeUndefined()
+	expect(tool?.inputSchema).toMatchObject({ required: ["walkthroughId", "summary"] })
+})
