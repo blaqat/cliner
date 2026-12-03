@@ -300,7 +300,7 @@ describe("ChatTextArea automations", () => {
 		expect(mocks.startAutomationRun.mock.calls[0][0].values).toEqual({ ticket: "PROJ-1" })
 	})
 
-	it("offers the task's ticket and the choices under the field being edited", async () => {
+	it("fills the ticket from the thread's ticket tag, and offers the choices under the field being edited", async () => {
 		mocks.state = {
 			currentTaskItem: {
 				id: "t1",
@@ -312,14 +312,30 @@ describe("ChatTextArea automations", () => {
 			taskHistory: [{ id: "t1", task: "x", ts: 1, taskGroupId: "g1" }],
 			taskGroups: [{ id: "g1", title: "Retries", tags: [], createdAt: 1, updatedAt: 1, noteCount: 0 }],
 		}
+		const { textarea } = await renderComposer("/review-ticket ")
+		// The ticket comes from the tag and depth has a default: nothing is left to fill, so the caret goes to the context.
+		await waitFor(() => expect(textarea).toHaveFocus())
+		expect(screen.getByTestId("automation-chip-ticket")).toHaveAttribute("data-from-tag", "true")
+		expect(field("ticket")).toHaveAttribute("placeholder", "PROJ-9")
+		fireEvent.focus(field("depth"))
+		fireEvent.click(screen.getByTestId("automation-option-depth-deep"))
+		expect(draft()).toBe("/review-ticket depth:deep")
+		expect(screen.getByTestId("automation-start-form")).toHaveTextContent("Runs in this task: Retries")
+		fireEvent.focus(field("ticket"))
+		expect(screen.getByTestId("automation-arg-help")).toHaveTextContent("PROJ-9 from the ticket tag")
+		// Typing over it uses what's typed.
+		fireEvent.change(field("ticket"), { target: { value: "PROJ-3" } })
+		expect(screen.getByTestId("automation-chip-ticket")).not.toHaveAttribute("data-from-tag")
+		fireEvent.change(field("ticket"), { target: { value: "" } })
+		fireEvent.keyDown(field("depth"), { key: "Enter" })
+		await waitFor(() => expect(mocks.startAutomationRun).toHaveBeenCalledTimes(1))
+		expect(mocks.startAutomationRun.mock.calls[0][0].values).toEqual({ ticket: "PROJ-9", depth: "deep" })
+	})
+
+	it("says why the ticket wasn't filled when there's no ticket tag", async () => {
 		await renderComposer("/review-ticket ")
 		await waitFor(() => expect(field("ticket")).toHaveFocus())
-		fireEvent.click(screen.getByTestId("automation-option-ticket-PROJ-9"))
-		expect(draft()).toBe("/review-ticket ticket:PROJ-9")
-		expect(field("depth")).toHaveFocus()
-		fireEvent.click(screen.getByTestId("automation-option-depth-deep"))
-		expect(draft()).toBe("/review-ticket ticket:PROJ-9 depth:deep")
-		expect(screen.getByTestId("automation-start-form")).toHaveTextContent("Runs in this task: Retries")
+		expect(screen.getByTestId("automation-arg-help")).toHaveTextContent("No ticket tag on this thread or its task")
 	})
 
 	it("Space ends a one-word value, and Backspace steps back to the command and removes it", async () => {
