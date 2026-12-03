@@ -679,7 +679,7 @@ describe("What's new", () => {
 			"Workspaces and worktrees",
 			"/side and /btw",
 			"Notes and About you",
-			"Walkthroughs: Ask why",
+			"Walkthroughs",
 			"Models",
 			"MCP",
 			"Fixes",
