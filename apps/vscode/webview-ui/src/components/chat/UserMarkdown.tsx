@@ -10,7 +10,7 @@ import {
 	remarkMarkPotentialFilePaths,
 	remarkPreventBoldFilenames,
 	remarkUrlToLink,
-} from "@/components/common/MarkdownBlock"
+} from "@/components/common/markdownParts"
 import UnsafeImage from "@/components/common/UnsafeImage"
 import { cn } from "@/lib/utils"
 import { FileServiceClient } from "@/services/grpc-client"
