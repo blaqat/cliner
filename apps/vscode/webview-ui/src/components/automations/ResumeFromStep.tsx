@@ -30,8 +30,7 @@ export function useResumeChoices(run: AutomationRun, { skipRetry = false }: { sk
 /**
  * Pick a step and go on from it: that step and every one after it run again, in the same run (and its
  * automation thread, when it has one). The steps are a list you click (one scroll region with the page);
- * nothing is picked until you pick, and the button names the step. Used under a task page's RunBlock and
- * the automation thread's header.
+ * nothing is picked until you pick, and the button names the step. Used in the automation thread's header.
  */
 export function ResumeFromStep({
 	run,

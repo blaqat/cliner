@@ -25,6 +25,7 @@ import {
 	runQuestion,
 	STEP_KIND_ICONS,
 	STEP_STATUS_WORDS,
+	togetherLine,
 } from "./automationRunView"
 import { errorText, isTrimmedOutput, readFinalOutput } from "./automationThreadActions"
 import { ReadyForReview } from "./ReadyForReview"
@@ -186,9 +187,7 @@ function StepThread({
 				} as const)
 			: undefined
 	return (
-		<div
-			className={cn("min-w-0", member && "border-l-2 border-editor-group-border pl-2")}
-			data-testid={`automation-step-thread-${thread.id}`}>
+		<div className="min-w-0" data-testid={`automation-step-thread-${thread.id}`}>
 			<div className="flex min-w-0 items-center gap-1.5">
 				{member && <StatusSquare small status={thread.status} />}
 				{(member || thread.title !== step.title) && (
@@ -317,19 +316,27 @@ function StepCardBody({
 	let body: ReactNode = null
 	switch (step.kind) {
 		case "thread":
-		case "together":
 			body = (
 				<div className="flex flex-col gap-1.5">
 					{step.threads.map((thread) => (
-						<StepThread
-							actions={actions}
-							key={thread.id}
-							member={step.kind === "together"}
-							run={run}
-							step={step}
-							thread={thread}
-						/>
+						<StepThread actions={actions} key={thread.id} member={false} run={run} step={step} thread={thread} />
 					))}
+				</div>
+			)
+			break
+		case "together":
+			// One group under the step: a shared line says they run side by side, and one bracket holds them.
+			body = (
+				<div className="min-w-0" data-testid={`automation-together-${step.id}`}>
+					<div className="mb-1 flex min-w-0 items-center gap-1 text-[11px] text-description">
+						<span aria-hidden className="codicon codicon-split-horizontal text-[11px]!" />
+						<span className="min-w-0 truncate">{togetherLine(step)}</span>
+					</div>
+					<div className="ml-1 flex flex-col gap-1.5 border-l-2 border-editor-group-border pl-2">
+						{step.threads.map((thread) => (
+							<StepThread actions={actions} key={thread.id} member run={run} step={step} thread={thread} />
+						))}
+					</div>
 				</div>
 			)
 			break

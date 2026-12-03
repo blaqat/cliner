@@ -1,5 +1,5 @@
-import { type AutomationRun, hasUnseenFailure } from "@shared/automations"
-import { type RefObject, useEffect, useSyncExternalStore } from "react"
+import type { AutomationRun } from "@shared/automations"
+import { useEffect, useSyncExternalStore } from "react"
 import { markRunSeen } from "./automationThreadActions"
 
 function subscribeVisibility(listener: () => void): () => void {
@@ -8,7 +8,7 @@ function subscribeVisibility(listener: () => void): () => void {
 }
 
 /** Whether the webview is showing: false while VS Code hides the panel or the sidebar is collapsed. */
-export function usePageVisible(): boolean {
+function usePageVisible(): boolean {
 	return useSyncExternalStore(
 		subscribeVisibility,
 		() => document.visibilityState !== "hidden",
@@ -31,29 +31,4 @@ export function useMarkAutomationThreadSeen(run: AutomationRun | undefined, isAu
 	useEffect(() => {
 		if (runId && visible) markRunSeen(runId)
 	}, [runId, ending, visible])
-}
-
-/**
- * An old (threadless) run's task-page block: once it is on screen, its unseen failure is seen, so the
- * composer chip's red dot goes. Threaded runs are seen by opening their automation thread instead.
- */
-export function useMarkFailureSeenWhenShown(ref: RefObject<Element | null>, run: AutomationRun): void {
-	const pageVisible = usePageVisible()
-	const unseen = !run.threadId && hasUnseenFailure(run)
-	useEffect(() => {
-		const element = ref.current
-		if (!unseen || !pageVisible || !element) return
-		// Without IntersectionObserver (tests), mounting the block counts as showing it.
-		if (typeof IntersectionObserver === "undefined") {
-			markRunSeen(run.id)
-			return
-		}
-		const observer = new IntersectionObserver((entries) => {
-			if (!entries.some((entry) => entry.isIntersecting)) return
-			observer.disconnect()
-			markRunSeen(run.id)
-		})
-		observer.observe(element)
-		return () => observer.disconnect()
-	}, [ref, unseen, pageVisible, run.id])
 }

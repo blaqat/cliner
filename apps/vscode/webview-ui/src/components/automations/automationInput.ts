@@ -15,6 +15,13 @@ export interface AutomationDraft {
 	values: Record<string, string>
 	/** Free text for the run: everything past the last argument. */
 	context: string
+	/**
+	 * Values taken from the thread's or task's tags for arguments left empty (a ticket argument and its one
+	 * ticket tag). Never written into the draft text: typing a value replaces it.
+	 */
+	tagValues?: Record<string, string>
+	/** Why a ticket argument couldn't be taken from the tags, by argument name. */
+	tagReasons?: Record<string, string>
 }
 
 interface Token {
@@ -126,9 +133,30 @@ export function argumentProblem(arg: AutomationArgument, value: string | undefin
 	return undefined
 }
 
-/** Required arguments with no value and no default, in order. */
+/**
+ * Fills each ticket argument the draft leaves empty from the ticket tags of the thread and its task: with
+ * exactly one ticket tag it's used; with none or several, the argument says why it wasn't filled.
+ */
+export function withTagValues(draft: AutomationDraft, tickets: readonly string[]): AutomationDraft {
+	const tagValues: Record<string, string> = {}
+	const tagReasons: Record<string, string> = {}
+	for (const arg of draft.automation.definition.arguments) {
+		if (arg.kind !== "ticket") continue
+		if (tickets.length === 1) tagValues[arg.name] = tickets[0]
+		else if (tickets.length === 0) tagReasons[arg.name] = "No ticket tag on this thread or its task"
+		else tagReasons[arg.name] = `${tickets.length} ticket tags here (${tickets.join(", ")}), pick one`
+	}
+	return { ...draft, tagValues, tagReasons }
+}
+
+/** The value an argument runs with: typed, else from a tag, else its default. */
+export function effectiveValue(draft: AutomationDraft, arg: AutomationArgument): string | undefined {
+	return draft.values[arg.name] || draft.tagValues?.[arg.name] || arg.default || undefined
+}
+
+/** Required arguments with no value, none from a tag and no default, in order. */
 export function missingArguments(draft: AutomationDraft): AutomationArgument[] {
-	return draft.automation.definition.arguments.filter((arg) => arg.required && !draft.values[arg.name] && !arg.default)
+	return draft.automation.definition.arguments.filter((arg) => arg.required && !effectiveValue(draft, arg))
 }
 
 /** Argument values the draft gives, or the one reason it can't run yet. */
@@ -138,8 +166,18 @@ export function automationDraftValues(draft: AutomationDraft): { values: Record<
 		if (problem) return { reason: problem }
 	}
 	const missing = missingArguments(draft)
-	if (missing.length) return { reason: `Needs ${missing.map((arg) => arg.name).join(", ")}` }
-	return { values: { ...draft.values } }
+	if (missing.length) {
+		const why = missing.length === 1 ? draft.tagReasons?.[missing[0].name] : undefined
+		return {
+			reason: `Needs ${missing.map((arg) => arg.name).join(", ")}${why ? `: ${why[0].toLowerCase()}${why.slice(1)}` : ""}`,
+		}
+	}
+	const values: Record<string, string> = {}
+	for (const arg of draft.automation.definition.arguments) {
+		const tagged = draft.tagValues?.[arg.name]
+		if (tagged && !draft.values[arg.name]) values[arg.name] = tagged
+	}
+	return { values: { ...values, ...draft.values } }
 }
 
 /** Choices of a choice argument starting with what's typed (all of them when nothing is). */

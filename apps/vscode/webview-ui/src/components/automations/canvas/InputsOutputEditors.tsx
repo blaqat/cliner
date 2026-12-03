@@ -101,7 +101,7 @@ function ArgumentRow({
 			</div>
 			<div className="mt-0.5 text-[11px] text-description">
 				{arg.kind === "ticket"
-					? "The start form offers the task's ticket tag."
+					? "Filled from the thread's or task's ticket tag when it has one; otherwise typed."
 					: arg.kind === "branch"
 						? "The start form offers the current branch."
 						: arg.kind === "choice"

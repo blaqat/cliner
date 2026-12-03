@@ -328,9 +328,16 @@ export function itemThreadId(runs: readonly AutomationRun[], runId: string | und
 // The composer's automations chip
 // ---------------------------------------------------------------------------
 
+/** "3 threads side by side · 1 done": a Threads together step's group line. */
+export function togetherLine(step: Pick<AutomationRunStep, "threads">): string {
+	const done = step.threads.filter((thread) => thread.status === "done").length
+	return `${step.threads.length} threads side by side${done ? ` · ${done} done` : ""}`
+}
+
 /** Runs the chip lists: active ones (newest first), then unseen failures. For each items stay in their parent. */
 export function chipRuns(runs: readonly AutomationRun[]): AutomationRun[] {
-	const top = runs.filter((run) => !run.parent)
+	// Runs from before automation threads have nothing to open, so the chip leaves them out.
+	const top = runs.filter((run) => !run.parent && run.threadId)
 	const active = top.filter(isActiveRun).reverse()
 	const failed = top.filter((run) => !isActiveRun(run) && hasUnseenFailure(run)).reverse()
 	return [...active, ...failed]

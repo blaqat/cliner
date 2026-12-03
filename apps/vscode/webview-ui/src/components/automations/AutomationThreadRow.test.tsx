@@ -109,7 +109,12 @@ describe("AutomationThreadRow", () => {
 		const { row, onOpen } = renderRow(runningRun())
 		fireEvent.click(within(row).getByTestId("automation-row-fold"))
 		const steps = within(row).getByTestId("automation-run-steps")
-		expect(within(steps).getByTestId("automation-run-step-plan")).toHaveTextContent("Plan APlan B")
+		expect(within(steps).getByTestId("automation-run-step-plan")).toHaveTextContent("Plan A")
+		// Threads together hang off one bracket under their step.
+		const together = within(steps).getByTestId("automation-run-together-plan")
+		expect(together).toHaveTextContent("Plan APlan B")
+		expect(within(steps).getByTestId("automation-run-step-plan")).toHaveTextContent("2 threads side by side")
+		expect(within(steps).queryByTestId("automation-run-together-research")).not.toBeInTheDocument()
 		expect(within(steps).getByTestId("automation-run-step-review")).toBeInTheDocument()
 		expect(within(row).queryByTestId("automation-run-pills")).not.toBeInTheDocument()
 		fireEvent.click(within(steps).getByTitle("Open Plan B"))

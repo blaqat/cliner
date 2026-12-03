@@ -5,7 +5,6 @@ import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
 import { AutomationThreadRow } from "@/components/automations/AutomationThreadRow"
 import { runForAutomationThread } from "@/components/automations/automationRunView"
 import { saveTaskAsAutomation } from "@/components/automations/builderNavigation"
-import { RunBlock } from "@/components/automations/RunBlock"
 import { handleMenuKeyDown } from "@/components/chat/composer/menuKeyboard"
 import { WroteNoteChip } from "@/components/chat/NotebookChangesRow"
 import { ReadNoteChip } from "@/components/chat/NotebookToolRow"
@@ -100,7 +99,7 @@ interface TaskGroupViewProps {
  * chat composer below it starts new threads in this task.
  */
 export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewProps) => {
-	const { currentBranch, hideTaskGroupView, navigateToTaskGroup, navigateToWalkthrough, taskHistory } = useExtensionState()
+	const { currentBranch, hideTaskGroupView, navigateToTaskGroup, taskHistory } = useExtensionState()
 	const navigation = useNavigationHistory()
 	// Bumped on dismiss so the hint (read from storage) re-renders away.
 	const [, setBranchHintDismissals] = useState(0)
@@ -115,12 +114,6 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 	const settleAll = useSettleAll(taskGroupId)
 	const taskWorktree = useTaskWorktree(taskGroupId)
 	const allRuns = useAutomationRuns()
-	// Runs from before automation threads (no threadId) keep their block here, newest first; a newer run's
-	// automation thread is a row in the timeline instead.
-	const runs = useMemo(
-		() => allRuns.filter((run) => run.taskGroupId === taskGroupId && !run.threadId).reverse(),
-		[allRuns, taskGroupId],
-	)
 	const historyById = useMemo(() => new Map((taskHistory ?? []).map((item) => [item.id, item])), [taskHistory])
 
 	// The composer below starts threads in this task, however many are sent.
@@ -142,10 +135,6 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 	}, [details?.threads, taskHistory])
 	const threadCount = timeline.length
 	const noteNames = useMemo(() => new Map(notes.map((note) => [note.slug, note.name])), [notes])
-	const notesWritten = useMemo(
-		() => new Map((details?.threads ?? []).map((thread) => [thread.threadId, thread.wrote])),
-		[details?.threads],
-	)
 	const settledIds = useMemo(
 		() => new Set((taskHistory ?? []).filter((item) => item.isSettled).map((item) => item.id)),
 		[taskHistory],
@@ -206,15 +195,6 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 		}
 		hideTaskGroupView()
 		void openTask(threadId)
-	}
-
-	const openWalkthrough = (threadId: string) => {
-		if (navigation) {
-			navigation.navigate({ kind: "walkthrough", id: threadId })
-			return
-		}
-		hideTaskGroupView()
-		void openTask(threadId).then(() => navigateToWalkthrough())
 	}
 
 	// A greyed-out row says why (never stuck).
@@ -375,32 +355,6 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 							<span aria-hidden className="codicon codicon-close text-[12px]" />
 						</button>
 					</div>
-				)}
-				{runs.length > 0 && (
-					<section className="pb-1" data-testid="task-group-runs">
-						<div className={cn(SECTION_HEADER_CLASS, "px-4")}>
-							<span aria-hidden className="codicon codicon-run-all text-[12px]" />
-							Automations · {runs.length}
-						</div>
-						{runs.map((run, index) => (
-							<RunBlock
-								defaultOpen={index === 0}
-								key={run.id}
-								noteNames={noteNames}
-								notesWritten={notesWritten}
-								now={now}
-								onOpenNote={(slug) => {
-									requestOpenNote(slug)
-									navigateToTaskGroup(group.id, "notebook")
-								}}
-								onOpenTask={(id) => navigateToTaskGroup(id)}
-								onOpenThread={openThread}
-								onWalkThrough={openWalkthrough}
-								run={run}
-								statuses={threadStatuses}
-							/>
-						))}
-					</section>
 				)}
 				<section className="px-2">
 					<div className={SECTION_HEADER_CLASS}>

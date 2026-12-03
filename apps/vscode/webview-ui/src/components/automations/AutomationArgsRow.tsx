@@ -64,7 +64,8 @@ export const AutomationArgsRow = forwardRef<AutomationArgsRowHandle, AutomationA
 			if (target === "command") return commandRef.current?.focus()
 			if (target === "start") {
 				const next =
-					args.find((arg) => missing.has(arg.name)) ?? args.find((arg) => !draft.values[arg.name] && !arg.default)
+					args.find((arg) => missing.has(arg.name)) ??
+					args.find((arg) => !draft.values[arg.name] && !arg.default && !draft.tagValues?.[arg.name])
 				return next ? focusField(next.name) : onFocusContext()
 			}
 			if (target === "last") {
@@ -179,6 +180,8 @@ export const AutomationArgsRow = forwardRef<AutomationArgsRowHandle, AutomationA
 						const value = draft.values[arg.name] ?? ""
 						const problem = argumentProblem(arg, value)
 						const isMissing = showMissing && missing.has(arg.name)
+						// Taken from the ticket tag: shown in the field until something is typed over it.
+						const tagged = !value ? draft.tagValues?.[arg.name] : undefined
 						return (
 							<label
 								className={cn(
@@ -186,27 +189,39 @@ export const AutomationArgsRow = forwardRef<AutomationArgsRowHandle, AutomationA
 									"bg-input-background focus-within:border-(--vscode-focusBorder)",
 									problem || isMissing
 										? "border-error"
-										: value
+										: value || tagged
 											? "border-editor-group-border"
 											: "border-input-border",
 								)}
+								data-from-tag={tagged ? "true" : undefined}
 								data-testid={`automation-chip-${arg.name}`}
-								key={arg.name}>
+								key={arg.name}
+								title={tagged ? `${tagged}, from the ticket tag. Type to use another.` : undefined}>
 								<span className="shrink-0 text-description">
 									{arg.name}
-									{arg.required && (
+									{arg.required && !tagged && (
 										<span aria-hidden className="text-error" title="Required">
 											*
 										</span>
 									)}
 								</span>
+								{tagged && (
+									<span
+										aria-hidden
+										className="codicon codicon-tag shrink-0 text-[10px]! text-description"
+										data-testid={`automation-tag-${arg.name}`}
+									/>
+								)}
 								<input
 									aria-describedby={focused === arg.name ? helpId : undefined}
 									aria-invalid={!!problem || isMissing || undefined}
-									aria-label={`${arg.name}${arg.required ? ", required" : ""}${arg.description ? `: ${arg.description}` : ""}`}
+									aria-label={`${arg.name}${arg.required ? ", required" : ""}${arg.description ? `: ${arg.description}` : ""}${tagged ? `. ${tagged} from the ticket tag` : ""}`}
 									aria-required={arg.required || undefined}
 									autoComplete="off"
-									className="ph-no-capture min-w-[3ch] max-w-full border-0 bg-transparent p-0 font-[inherit] text-[12px] text-input-foreground outline-none [field-sizing:content] placeholder:text-input-placeholder"
+									className={cn(
+										"ph-no-capture min-w-[3ch] max-w-full border-0 bg-transparent p-0 font-[inherit] text-[12px] text-input-foreground outline-none [field-sizing:content]",
+										tagged ? "placeholder:text-input-foreground" : "placeholder:text-input-placeholder",
+									)}
 									data-testid={`automation-field-${arg.name}`}
 									onBlur={() => {
 										settle(arg)
@@ -219,7 +234,7 @@ export const AutomationArgsRow = forwardRef<AutomationArgsRowHandle, AutomationA
 										onFocusArg?.(arg.name)
 									}}
 									onKeyDown={(event) => onKeyDown(event, arg, index)}
-									placeholder={arg.default || PLACEHOLDERS[arg.kind]}
+									placeholder={tagged || arg.default || PLACEHOLDERS[arg.kind]}
 									ref={(element) => {
 										if (element) inputs.current.set(arg.name, element)
 										else inputs.current.delete(arg.name)
@@ -241,6 +256,12 @@ export const AutomationArgsRow = forwardRef<AutomationArgsRowHandle, AutomationA
 							{focusedArg.required ? " · required" : " · optional"}
 							{focusedArg.description ? ` · ${focusedArg.description}` : ""}
 							{focusedArg.default ? ` · default ${focusedArg.default}` : ""}
+							{!focusedValue && draft.tagValues?.[focusedArg.name]
+								? ` · ${draft.tagValues[focusedArg.name]} from the ticket tag; type to use another`
+								: ""}
+							{!focusedValue && draft.tagReasons?.[focusedArg.name]
+								? ` · ${draft.tagReasons[focusedArg.name]}`
+								: ""}
 						</span>
 						{offered.length > 0 && (
 							<span

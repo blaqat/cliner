@@ -23,6 +23,7 @@ import {
 	STEP_STATUS_WORDS,
 	stepOn,
 	subagentsOf,
+	togetherLine,
 } from "./automationRunView"
 import {
 	type AutomationJump,
@@ -489,6 +490,8 @@ export function RunStepList({
 				const started = status !== "pending" && status !== "skipped"
 				const running = live && (status === "running" || status === "waiting")
 				const threads = started ? step.threads.filter((thread) => thread.threadId) : []
+				// A Threads together step's threads hang off one bracket under it, so they read as one group.
+				const together = step.kind === "together" && threads.length > 0
 				return (
 					<li className="min-w-0" data-testid={`automation-run-step-${step.id}`} key={step.id}>
 						<div className="flex min-w-0 items-center gap-1.5 px-1 py-px text-[12px]">
@@ -496,6 +499,11 @@ export function RunStepList({
 							<span className={cn("min-w-0 flex-1 truncate", started ? "text-foreground" : "text-description")}>
 								{step.title}
 							</span>
+							{step.kind === "together" && (
+								<span className="min-w-0 max-w-[50%] shrink truncate text-[11px] text-description">
+									{togetherLine(step)}
+								</span>
+							)}
 							{step.kind === "checkpoint" && step.choice && (
 								<span className="min-w-0 max-w-[45%] shrink truncate text-[11px] text-description">
 									{step.choice}
@@ -503,7 +511,14 @@ export function RunStepList({
 							)}
 						</div>
 						{(threads.length > 0 || (started && !!step.items?.length)) && (
-							<ul className="m-0 list-none py-0 pr-0 pl-4">
+							<ul
+								className={cn(
+									"m-0 list-none py-0 pr-0",
+									together
+										? "ml-[11px] border-y-0 border-r-0 border-l border-solid border-editor-group-border pl-1"
+										: "pl-4",
+								)}
+								data-testid={together ? `automation-run-together-${step.id}` : undefined}>
 								{threads.map((thread) => {
 									const agents = running ? subagentsOf(history, thread.threadId as string) : []
 									return (

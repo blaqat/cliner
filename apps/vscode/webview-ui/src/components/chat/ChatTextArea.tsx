@@ -18,6 +18,7 @@ import {
 	automationDraftValues,
 	parseAutomationDraft,
 	serializeAutomationDraft,
+	withTagValues,
 } from "@/components/automations/automationInput"
 import { automationComposerState, runForAutomationThread } from "@/components/automations/automationRunView"
 import { useAutomationSendError } from "@/components/automations/automationSendError"
@@ -288,11 +289,33 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 				startedAt: 0,
 			},
 		)
-		// `/name` inside an automation thread isn't a new run: the text goes to this run.
-		const automationInput = useMemo(
-			() => (automationThread ? null : parseAutomationDraft(draftValue, runnable)),
-			[draftValue, runnable, automationThread],
+		// `#note` mentions search every task's notes; the task this composer's
+		// thread (or task page) belongs to ranks first and inserts bare `#slug`.
+		// Picks from other tasks insert `#<group>/<slug>` so the host can resolve
+		// them against that task's notebook.
+		const composerTaskGroupId = useResolvedComposerTaskGroup()
+		const noteTaskGroupId = currentTaskItem
+			? buildThreadPath(currentTaskItem, taskHistory ?? []).taskGroupId
+			: composerTaskGroupId
+		// A run started here goes into the task this composer's thread (or task page) belongs to.
+		const runTaskGroup = taskGroups?.find((group) => group.id === noteTaskGroupId)
+		const runTaskTitle = runTaskGroup?.title
+		const runTickets = useMemo(
+			() => [
+				...new Set(
+					[...(runTaskGroup?.tags ?? []), ...(currentTaskItem?.tags ?? [])]
+						.filter((tag) => tag.kind === "ticket")
+						.map((tag) => tag.value),
+				),
+			],
+			[runTaskGroup, currentTaskItem],
 		)
+		// `/name` inside an automation thread isn't a new run: the text goes to this run. A ticket argument left
+		// empty takes the thread's or task's ticket tag.
+		const automationInput = useMemo(() => {
+			const draft = automationThread ? null : parseAutomationDraft(draftValue, runnable)
+			return draft && withTagValues(draft, runTickets)
+		}, [draftValue, runnable, automationThread, runTickets])
 		const automationDraftRef = useRef<AutomationDraft | null>(automationInput)
 		automationDraftRef.current = automationInput
 		const inputValue = automationInput ? automationInput.context : draftValue
@@ -422,27 +445,6 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		const contextMenuContainerRef = useRef<HTMLDivElement>(null)
 		const bottomRowRef = useRef<HTMLDivElement>(null)
 
-		// `#note` mentions search every task's notes; the task this composer's
-		// thread (or task page) belongs to ranks first and inserts bare `#slug`.
-		// Picks from other tasks insert `#<group>/<slug>` so the host can resolve
-		// them against that task's notebook.
-		const composerTaskGroupId = useResolvedComposerTaskGroup()
-		const noteTaskGroupId = currentTaskItem
-			? buildThreadPath(currentTaskItem, taskHistory ?? []).taskGroupId
-			: composerTaskGroupId
-		// A run started here goes into the task this composer's thread (or task page) belongs to.
-		const runTaskGroup = taskGroups?.find((group) => group.id === noteTaskGroupId)
-		const runTaskTitle = runTaskGroup?.title
-		const runTickets = useMemo(
-			() => [
-				...new Set(
-					[...(runTaskGroup?.tags ?? []), ...(currentTaskItem?.tags ?? [])]
-						.filter((tag) => tag.kind === "ticket")
-						.map((tag) => tag.value),
-				),
-			],
-			[runTaskGroup, currentTaskItem],
-		)
 		const runAutomation = useCallback(async () => {
 			if (!automationInput || automationStarting) return
 			const ready = automationDraftValues(automationInput)

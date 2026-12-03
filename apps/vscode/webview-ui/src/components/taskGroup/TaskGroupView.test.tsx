@@ -148,51 +148,6 @@ const renderView = async () => {
 }
 
 describe("TaskGroupView", () => {
-	it("shows this task's automation runs above the notebook, newest open, and their outputs", async () => {
-		const run = (id: string, taskGroupId: string, status: "running" | "done") => ({
-			id,
-			automation: "review",
-			title: `Review ${id}`,
-			values: {},
-			taskGroupId,
-			status,
-			startedAt: NOW - HOUR,
-			...(status === "done" ? { endedAt: NOW } : {}),
-			steps: [
-				{
-					id: "s",
-					kind: "thread" as const,
-					title: "Review it",
-					status: status === "done" ? ("done" as const) : ("running" as const),
-					threads: [
-						{
-							id: "s",
-							threadId: `thread-${id}`,
-							title: "Review it",
-							model: "Opus",
-							level: "",
-							mode: "ask" as const,
-							worktree: false,
-							status: status === "done" ? ("done" as const) : ("running" as const),
-							reply: "Looks good",
-						},
-					],
-				},
-			],
-		})
-		setAutomationRunsForTest([run("old", "g1", "done"), run("other", "g2", "running"), run("new", "g1", "done")])
-		await renderView()
-		const section = screen.getByTestId("task-group-runs")
-		expect(section).toHaveTextContent("Automations · 2")
-		expect(section).not.toHaveTextContent("Review other")
-		expect(screen.getByTestId("run-steps-new")).toBeInTheDocument()
-		expect(screen.queryByTestId("run-steps-old")).not.toBeInTheDocument()
-		// The reply is on its step; Ready for review only lists what to look at.
-		expect(screen.getByTestId("run-steps-new")).toHaveTextContent("Looks good")
-		expect(await screen.findByTestId("review-nothing-new")).toBeInTheDocument()
-		setAutomationRunsForTest([])
-	})
-
 	beforeEach(() => {
 		vi.stubGlobal(
 			"ResizeObserver",
@@ -230,11 +185,10 @@ describe("TaskGroupView", () => {
 		consumeNewNoteRequest()
 	})
 
-	it("a run with an automation thread is a row in the timeline, not a run block; its step threads aren't listed", async () => {
+	it("a run's automation thread is a row in the timeline; its step threads aren't listed", async () => {
 		const run = { ...runningRun(), taskGroupId: "g1" }
-		const old = { ...runningRun("old"), threadId: undefined, title: "Older run" }
 		const steps = stepItems(run)
-		setAutomationRunsForTest([old, run])
+		setAutomationRunsForTest([run])
 		mocks.state.taskHistory = [automationItem(run), ...steps]
 		mocks.getTaskGroup.mockResolvedValue(
 			GetTaskGroupResponse.fromPartial({
@@ -264,9 +218,7 @@ describe("TaskGroupView", () => {
 			}),
 		)
 		await renderView()
-		expect(screen.getByTestId("task-group-runs")).toHaveTextContent("Automations · 1")
-		expect(screen.getByTestId("run-block-old")).toBeInTheDocument()
-		expect(screen.queryByTestId("run-block-run-a")).not.toBeInTheDocument()
+		expect(screen.queryByTestId("task-group-runs")).not.toBeInTheDocument()
 		const row = screen.getByTestId("task-group-automation-row")
 		expect(within(row).getByTestId("automation-run-pills")).toBeInTheDocument()
 		const timeline = screen.getByTestId("task-group-timeline")

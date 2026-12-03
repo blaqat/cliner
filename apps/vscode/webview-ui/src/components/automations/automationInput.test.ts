@@ -1,6 +1,13 @@
 import type { AutomationDefinition } from "@shared/automations"
 import { describe, expect, it } from "vitest"
-import { automationDraftValues, parseAutomationDraft, type RunnableAutomation, serializeAutomationDraft } from "./automationInput"
+import {
+	automationDraftValues,
+	missingArguments,
+	parseAutomationDraft,
+	type RunnableAutomation,
+	serializeAutomationDraft,
+	withTagValues,
+} from "./automationInput"
 
 const definition: AutomationDefinition = {
 	name: "fix",
@@ -51,5 +58,21 @@ describe("automation drafts", () => {
 		expect(automationDraftValues(draft("/fix "))).toEqual({ reason: "Needs ticket" })
 		expect(automationDraftValues(draft("/fix P-1 medium"))).toEqual({ reason: "depth must be one of quick, deep" })
 		expect(automationDraftValues(draft("/fix P-1"))).toEqual({ values: { ticket: "P-1" } })
+	})
+
+	it("fills an empty ticket argument from the one ticket tag, and says why when it can't", () => {
+		const draft = (text: string) => parseAutomationDraft(text, automations)!
+		const tagged = withTagValues(draft("/fix "), ["P-9"])
+		expect(tagged.tagValues).toEqual({ ticket: "P-9" })
+		expect(missingArguments(tagged)).toEqual([])
+		expect(automationDraftValues(tagged)).toEqual({ values: { ticket: "P-9" } })
+		// What's typed wins over the tag.
+		expect(automationDraftValues(withTagValues(draft("/fix P-1"), ["P-9"]))).toEqual({ values: { ticket: "P-1" } })
+		expect(automationDraftValues(withTagValues(draft("/fix "), []))).toEqual({
+			reason: "Needs ticket: no ticket tag on this thread or its task",
+		})
+		expect(automationDraftValues(withTagValues(draft("/fix "), ["P-1", "P-2"]))).toEqual({
+			reason: "Needs ticket: 2 ticket tags here (P-1, P-2), pick one",
+		})
 	})
 })

@@ -7,7 +7,7 @@ import { useAutomationRuns } from "@/hooks/useAutomationRuns"
 import { cn } from "@/lib/utils"
 import { RunDot, RunEndLine, RunPills, RunQuestionLine, useOpenThread } from "./AutomationRunParts"
 import { chipRuns, chipSummary, runQuestion, runStatusLine } from "./automationRunView"
-import { type AutomationJump, errorText, pauseRun } from "./automationThreadActions"
+import { type AutomationJump, errorText, markRunSeen, pauseRun } from "./automationThreadActions"
 import { stopRun } from "./runActions"
 
 /** One run in the popover: title (opens it), pills, status line, inline options, Open, Pause or Resume, Stop. */
@@ -42,10 +42,14 @@ function ChipRunEntry({ run, onOpen }: { run: AutomationRun; onOpen: (threadId: 
 					<div className="truncate text-[11px] text-description">{runStatusLine(run)}</div>
 				)}
 				<div className="flex flex-wrap items-center gap-x-2.5 gap-y-0.5 text-[11px]">
-					{run.threadId ? (
-						<LinkButton onClick={() => onOpen(run.threadId as string)}>Open</LinkButton>
-					) : (
-						<span className="text-description">Started before automation threads: it's on its task page.</span>
+					{run.threadId && <LinkButton onClick={() => onOpen(run.threadId as string)}>Open</LinkButton>}
+					{!live && hasUnseenFailure(run) && (
+						<LinkButton
+							data-testid={`automations-chip-clear-${run.id}`}
+							onClick={() => markRunSeen(run.id)}
+							title="Take it off this list. Its thread stays, with the error.">
+							Clear
+						</LinkButton>
 					)}
 					{live && (
 						<LinkButton
@@ -91,6 +95,7 @@ export function AutomationsChip({ className }: { className?: string }) {
 	const summary = chipSummary(runs)
 	if (!summary) return null
 	const listed = chipRuns(runs)
+	const failed = listed.filter((run) => !isLiveRun(run) && hasUnseenFailure(run))
 	return (
 		<Popover onOpenChange={setOpen} open={open}>
 			<PopoverTrigger asChild>
@@ -125,7 +130,22 @@ export function AutomationsChip({ className }: { className?: string }) {
 				collisionPadding={8}
 				data-testid="automations-chip-popover"
 				side="top">
-				<div className="px-1 pb-1 text-[10.5px] font-medium uppercase tracking-wider text-description">Automations</div>
+				<div className="flex items-center gap-2 px-1 pb-1">
+					<span className="min-w-0 flex-1 text-[10.5px] font-medium uppercase tracking-wider text-description">
+						Automations
+					</span>
+					{failed.length > 1 && (
+						<LinkButton
+							className="shrink-0 text-[11px]"
+							data-testid="automations-chip-clear-failed"
+							onClick={() => {
+								for (const run of failed) markRunSeen(run.id)
+							}}
+							title="Take every failed run off this list. Their threads stay, with the errors.">
+							Clear all failed
+						</LinkButton>
+					)}
+				</div>
 				<ul className="m-0 flex list-none flex-col gap-1 p-0">
 					{listed.map((run) => (
 						<ChipRunEntry

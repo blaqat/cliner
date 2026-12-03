@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 	createNote: vi.fn(),
 	notebookAction: vi.fn(),
 	navigate: vi.fn(),
+	seen: vi.fn(),
 	automations: [] as unknown[],
 }))
 
@@ -45,6 +46,7 @@ vi.mock("@/services/grpc-client", () => ({
 		readAutomationOutput: (request: unknown) => mocks.readOutput(request),
 		pauseAutomationRun: vi.fn(async () => ({})),
 		stopAutomationRun: vi.fn(async () => ({})),
+		markAutomationRunSeen: (request: unknown) => mocks.seen(request),
 		subscribeToAutomationRuns: vi.fn(() => () => {}),
 	},
 	TaskGroupServiceClient: {
@@ -111,12 +113,14 @@ describe("automation_step cards", () => {
 		expect(mocks.navigate).toHaveBeenCalledWith({ kind: "thread", id: "t-research" })
 	})
 
-	it("Threads together: one sub-row per member", () => {
+	it("Threads together: one group under the step, a sub-row per member", () => {
 		setAutomationRunsForTest([runningRun()])
 		render(<AutomationStepCard message={row("automation_step", '{"runId":"run-a","stepId":"plan"}')} />)
 		const card = screen.getByTestId("automation-step-card-plan")
-		expect(within(card).getByTestId("automation-step-thread-plan-a")).toBeInTheDocument()
-		expect(within(card).getByTestId("automation-step-thread-plan-b")).toBeInTheDocument()
+		const group = within(card).getByTestId("automation-together-plan")
+		expect(group).toHaveTextContent("2 threads side by side · 2 done")
+		expect(within(group).getByTestId("automation-step-thread-plan-a")).toBeInTheDocument()
+		expect(within(group).getByTestId("automation-step-thread-plan-b")).toBeInTheDocument()
 	})
 
 	it("a step thread's question with its options inline", async () => {
@@ -377,5 +381,25 @@ describe("AutomationsChip", () => {
 				.map((option) => option.textContent),
 		).toEqual(["Plan A", "Plan B"])
 		expect(within(popover).getByTestId("automations-chip-run-run-e")).toHaveTextContent("Failed at Build")
+	})
+
+	it("clears a failed run, one at a time or all failed at once; a running run has no Clear", async () => {
+		mocks.seen.mockReset().mockResolvedValue({})
+		setAutomationRunsForTest([runningRun(), failedRun(), failedRun("run-e2")])
+		render(<AutomationsChip />)
+		fireEvent.click(screen.getByTestId("automations-chip"))
+		const popover = await screen.findByTestId("automations-chip-popover")
+		expect(within(popover).queryByTestId("automations-chip-clear-run-a")).not.toBeInTheDocument()
+		fireEvent.click(within(popover).getByTestId("automations-chip-clear-run-e"))
+		expect(mocks.seen).toHaveBeenCalledWith(expect.objectContaining({ value: "run-e" }))
+		mocks.seen.mockClear()
+		fireEvent.click(within(popover).getByTestId("automations-chip-clear-failed"))
+		expect(mocks.seen.mock.calls.map(([request]) => (request as { value: string }).value).sort()).toEqual(["run-e", "run-e2"])
+	})
+
+	it("leaves out runs from before automation threads: there's nothing to open", () => {
+		setAutomationRunsForTest([{ ...failedRun(), threadId: undefined }])
+		const { container } = render(<AutomationsChip />)
+		expect(container).toBeEmptyDOMElement()
 	})
 })
