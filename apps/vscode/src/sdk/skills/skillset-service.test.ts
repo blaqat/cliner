@@ -15,6 +15,7 @@ import {
 	buildSkillsetZip,
 	importSkillset,
 	listSkillsetLibrary,
+	renameSkillItem,
 	type SkillsetEnvironment,
 	skillsetFileName,
 	updateSkillsetItems,
@@ -268,7 +269,9 @@ describe("skillsets", () => {
 		const changed = writeZip([
 			{ path: `hooks/${entries[1].name}`, data: Buffer.from(script.replace("review", "different")), mode: 0o755 },
 		])
-		const clash = await importSkillset(receiver.env, changed, "another.skillset.zip")
+		const asked = await importSkillset(receiver.env, changed, "another.skillset.zip")
+		expect(asked.clashes).toEqual([expect.objectContaining({ key: "hook:PreToolUse", keepBothName: "PreToolUse-2" })])
+		const clash = await importSkillset(receiver.env, changed, "another.skillset.zip", { "hook:PreToolUse": "keep_both" })
 		expect(clash.set?.items[0]).toMatchObject({ name: "PreToolUse-2", clashWith: "PreToolUse", runsCode: true })
 		await updateSkillsetItems(receiver.env, { setId: clash.set!.id, action: "turn_on" })
 		expect(await HookFactory.findHooksInDir("PreToolUse", path.dirname(hook))).toEqual([clash.set!.items[0].path])
@@ -347,7 +350,7 @@ describe("skillsets", () => {
 		expect(await profile.automation.list()).toEqual([])
 	})
 
-	it("keeps both on a name clash in any skill folder, and skips identical copies", async () => {
+	it("adds a name used in another place as it is, and skips identical copies anywhere", async () => {
 		const profile = await tempProfile(root)
 		// The user already has code-review in the workspace's .claude/skills and sql in ~/.cline/skills.
 		await profile.addSkill(path.join(profile.workspace, ".claude", "skills"), "code-review", "mine")
@@ -359,14 +362,100 @@ describe("skillsets", () => {
 			},
 			{ path: "skills/sql/SKILL.md", data: Buffer.from("---\nname: sql\ndescription: sql things\n---\n\nsame body\n") },
 		])
+		// Another place isn't a clash (the Skills list marks the pair), so nothing is asked.
 		const result = await importSkillset(profile.env, zip, "kit.skillset.zip")
 		expect(result).toMatchObject({ skills: 1, alreadyHad: 1 })
-		// Adding the same set again finds the kept-both copy and adds nothing.
+		expect(result.clashes).toBeUndefined()
+		expect(result.set!.items[0]).toMatchObject({
+			name: "code-review",
+			path: path.join(profile.globalSkills, "code-review", "SKILL.md"),
+		})
+		expect(result.set!.items[0].clashWith).toBeUndefined()
+		// Adding the same set again finds both copies and adds nothing.
 		expect(await importSkillset(profile.env, zip, "kit.skillset.zip")).toMatchObject({ skills: 0, alreadyHad: 2 })
-		const added = result.set!.items[0]
-		expect(added).toMatchObject({ name: "code-review-2", clashWith: "code-review" })
-		// The loader needs the front matter name to match the folder.
-		expect(parseSkillMarkdown(await fs.readFile(added.path, "utf8")).name).toBe("code-review-2")
+	})
+
+	it("asks before adding a name already used in its folder, then keeps both, replaces or skips", async () => {
+		const profile = await tempProfile(root)
+		await profile.addSkill(profile.globalSkills, "code-review", "mine")
+		await fs.writeFile(path.join(profile.globalWorkflows, "deploy.md"), "# Mine\n")
+		const zip = writeZip([
+			{
+				path: "skills/code-review/SKILL.md",
+				data: Buffer.from("---\nname: code-review\ndescription: theirs\n---\n\ntheirs\n"),
+			},
+			{ path: "workflows/deploy.md", data: Buffer.from("# Theirs\n") },
+			{ path: "workflows/ship.md", data: Buffer.from("# Ship\n") },
+		])
+		const asked = await importSkillset(profile.env, zip, "kit.skillset.zip")
+		expect(asked.set).toBeUndefined()
+		expect(asked.pendingNew).toBe(1)
+		expect(asked.clashes).toEqual([
+			expect.objectContaining({ key: "skill:code-review", kind: "skill", keepBothName: "code-review-2" }),
+			expect.objectContaining({ key: "workflow:deploy", kind: "workflow", keepBothName: "deploy-2" }),
+		])
+		// Nothing was written while asking.
+		expect((await fs.readdir(profile.globalWorkflows)).sort()).toEqual(["deploy.md"])
+		expect(await fs.readdir(profile.globalSkills)).toEqual(["code-review"])
+
+		// No choice for deploy: skipped. Replace puts theirs in place of mine, switched off.
+		const result = await importSkillset(profile.env, zip, "kit.skillset.zip", { "skill:code-review": "replace" })
+		expect(result).toMatchObject({ skills: 1, workflows: 1, replaced: 1, skipped: 1 })
+		const skill = path.join(profile.globalSkills, "code-review", "SKILL.md")
+		const text = await fs.readFile(skill, "utf8")
+		expect(parseSkillMarkdown(text)).toMatchObject({ name: "code-review", description: "theirs", extra: { disabled: true } })
+		expect(profile.toggles[skill]).toBe(false)
+		expect(await fs.readFile(path.join(profile.globalWorkflows, "deploy.md"), "utf8")).toBe("# Mine\n")
+		expect(await fs.readdir(profile.globalSkills)).toEqual(["code-review"])
+
+		// Keep both: the new one is deploy-2.md.
+		const kept = await importSkillset(profile.env, zip, "kit.skillset.zip", { "workflow:deploy": "keep_both" })
+		expect(kept.set?.items).toEqual([expect.objectContaining({ name: "deploy-2", clashWith: "deploy" })])
+		expect(await fs.readFile(path.join(profile.globalWorkflows, "deploy-2.md"), "utf8")).toBe("# Theirs\n")
+
+		// Remove all on the set that replaced it takes the replacement out, and nothing else.
+		await updateSkillsetItems(profile.env, { setId: result.set!.id, action: "remove" })
+		await expect(fs.access(skill)).rejects.toThrow()
+		expect(await fs.readFile(path.join(profile.globalWorkflows, "deploy.md"), "utf8")).toBe("# Mine\n")
+	})
+
+	it("renames a skill's folder and front matter, or a workflow's file, keeping its on/off state", async () => {
+		const profile = await tempProfile(root)
+		const claude = path.join(profile.workspace, ".claude", "skills")
+		await profile.addSkill(claude, "review", "mine")
+		const skill = path.join(claude, "review", "SKILL.md")
+		const renamed = await renameSkillItem(profile.env, {
+			kind: "skill",
+			path: skill,
+			isGlobal: false,
+			enabled: false,
+			name: "Review (mine)",
+		})
+		expect(renamed).toEqual({ path: path.join(claude, "review-mine", "SKILL.md"), name: "review-mine" })
+		expect(parseSkillMarkdown(await fs.readFile(renamed.path, "utf8")).name).toBe("review-mine")
+		await expect(fs.access(skill)).rejects.toThrow()
+		expect(profile.toggles[renamed.path]).toBe(false)
+
+		await fs.writeFile(path.join(profile.globalWorkflows, "deploy.md"), "# Deploy\n")
+		await fs.writeFile(path.join(profile.globalWorkflows, "ship.md"), "# Ship\n")
+		await expect(
+			renameSkillItem(profile.env, {
+				kind: "workflow",
+				path: path.join(profile.globalWorkflows, "deploy.md"),
+				isGlobal: true,
+				enabled: true,
+				name: "ship",
+			}),
+		).rejects.toThrow("ship.md is already used in that folder")
+		const workflow = await renameSkillItem(profile.env, {
+			kind: "workflow",
+			path: path.join(profile.globalWorkflows, "deploy.md"),
+			isGlobal: true,
+			enabled: true,
+			name: "deploy-global",
+		})
+		expect(await fs.readFile(workflow.path, "utf8")).toBe("# Deploy\n")
+		expect(profile.toggles[workflow.path]).toBe(true)
 	})
 
 	it("accepts a single skill zipped on its own, and explains a zip with none", async () => {
@@ -405,7 +494,7 @@ describe("skillsets", () => {
 		await fs.mkdir(path.join(p.globalSkills, "foo"))
 		await fs.writeFile(path.join(p.globalSkills, "foo", "mine.txt"), "mine")
 		const zip = writeZip([{ path: "skills/foo/SKILL.md", data: Buffer.from("---\nname: foo\ndescription: foo\n---\nbody") }])
-		const result = await importSkillset(p.env, zip, "foo.zip")
+		const result = await importSkillset(p.env, zip, "foo.zip", { "skill:foo": "keep_both" })
 		expect(result.set?.items[0].name).toBe("foo-2")
 		await fs.writeFile(path.join(p.globalSkills, "foo-2", "later.txt"), "later")
 		await updateSkillsetItems(p.env, { setId: result.set!.id, action: "remove" })
@@ -483,7 +572,7 @@ describe("skillsets", () => {
 			{ path: "skills/foo/SKILL.md", data: Buffer.from("---\nname: foo\ndescription: foo things\n---\nbody\n") },
 			{ path: "skills/foo/data.bin", data: Buffer.from([0xfe]) },
 		])
-		const result = await importSkillset(p.env, zip, "binary.zip")
+		const result = await importSkillset(p.env, zip, "binary.zip", { "skill:foo": "keep_both" })
 		expect(result).toMatchObject({ skills: 1, alreadyHad: 0 })
 		expect(await fs.readFile(path.join(p.globalSkills, "foo-2", "data.bin"))).toEqual(Buffer.from([0xfe]))
 	})

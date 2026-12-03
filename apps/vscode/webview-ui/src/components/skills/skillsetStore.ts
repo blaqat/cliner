@@ -26,12 +26,14 @@ export interface SkillsRequest {
 interface State {
 	phase: EatPhase
 	toasts: SkillsetToast[]
+	/** An import waiting on Keep both, Replace or Skip for names already used. */
+	clash: { result: SkillsetImportResult; still: boolean } | null
 	request: SkillsRequest | null
 	/** Home or new-chat logos on screen: the veil puts its logo where they are. */
 	anchors: number
 }
 
-let state: State = { phase: "idle", toasts: [], request: null, anchors: 0 }
+let state: State = { phase: "idle", toasts: [], clash: null, request: null, anchors: 0 }
 const listeners = new Set<() => void>()
 const anchorElements = new Set<HTMLElement>()
 let toastId = 0
@@ -79,6 +81,11 @@ export function visibleLogoAnchor(): DOMRect | undefined {
 
 export function addSkillsetToast(result: SkillsetImportResult): void {
 	set({ toasts: [{ id: ++toastId, result }, ...state.toasts].slice(0, 3) })
+}
+
+/** Shows the choices for an import that found names already used (null closes them). */
+export function setSkillsetClash(clash: State["clash"]): void {
+	set({ clash })
 }
 
 export function dismissSkillsetToast(id: number): void {

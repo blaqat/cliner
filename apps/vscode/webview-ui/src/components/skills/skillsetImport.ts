@@ -1,9 +1,9 @@
 import { EmptyRequest } from "@shared/proto/cline/common"
 import { ImportSkillsetRequest } from "@shared/proto/cline/skillset"
-import { SKILLSET_MAX_DROP_BYTES, type SkillsetImportResult } from "@shared/skillsets"
+import { SKILLSET_MAX_DROP_BYTES, type SkillsetClashChoice, type SkillsetImportResult } from "@shared/skillsets"
 import { refreshAutomations } from "@/hooks/useAutomations"
 import { SkillsetServiceClient } from "@/services/grpc-client"
-import { addSkillsetToast, setEatPhase } from "./skillsetStore"
+import { addSkillsetToast, setEatPhase, setSkillsetClash } from "./skillsetStore"
 
 /** How long each beat of the moment lasts (the mock's timing); reduced motion skips the chewing. */
 export const EAT_MS = 900
@@ -51,6 +51,12 @@ export async function playSkillsetImport(
 	if (mine !== run) return result
 	if (result.cancelled) {
 		setEatPhase("idle")
+		return result
+	}
+	// Names already used: nothing was added yet; the card asks what to do with each.
+	if (result.clashes?.length && result.pendingId) {
+		setEatPhase("idle")
+		setSkillsetClash({ result, still: options.still })
 		return result
 	}
 	if (result.error) {
@@ -111,6 +117,25 @@ export function importDroppedUri(uri: string, still: boolean): Promise<SkillsetI
 		SkillsetServiceClient.importSkillset(ImportSkillsetRequest.create({ fileName, uri })).then((response) =>
 			parseImportResult(response.json),
 		),
+		{ still },
+	)
+}
+
+/** Goes on with an import that found names already used: a choice per clash (Skip when none). */
+export function resolveSkillsetClashes(
+	result: SkillsetImportResult,
+	choices: Record<string, SkillsetClashChoice>,
+	still: boolean,
+): Promise<SkillsetImportResult> {
+	setSkillsetClash(null)
+	return playSkillsetImport(
+		SkillsetServiceClient.importSkillset(
+			ImportSkillsetRequest.create({
+				fileName: result.fileName,
+				pendingId: result.pendingId,
+				choicesJson: JSON.stringify(choices),
+			}),
+		).then((response) => parseImportResult(response.json)),
 		{ still },
 	)
 }

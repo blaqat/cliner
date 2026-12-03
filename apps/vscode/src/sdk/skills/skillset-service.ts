@@ -6,9 +6,12 @@ import { hookFileName, hookStatePath, hookTypeForName, setManagedHookEnabled } f
 import {
 	type AdditionalSkillItem,
 	type AdditionalSkillItemKind,
+	clashKey,
 	type InstalledSkillset,
 	SKILLSET_SUFFIX,
 	type SkillItemKind,
+	type SkillsetClash,
+	type SkillsetClashChoice,
 	type SkillsetExportResult,
 	type SkillsetImportResult,
 	type SkillsetItem,
@@ -18,11 +21,13 @@ import {
 } from "@shared/skillsets"
 import { randomUUID } from "crypto"
 import * as fs from "fs/promises"
+import os from "os"
 import * as path from "path"
 import { automationErrorText, parseAutomationFile, serializeAutomation } from "../automations/automation-file"
 import {
 	assertSafePath,
 	buildSkillMarkdown,
+	editSkillFrontMatter,
 	exists,
 	listSkillFiles,
 	parseSkillMarkdown,
@@ -106,17 +111,20 @@ async function sameSkillFolder(dir: string, item: ParsedSkillsetItem): Promise<b
 	return true
 }
 
-/** True when `name` or one of its kept-both copies (`name-2`, `name-3`…) is identical: adding a set twice adds nothing. */
+/**
+ * True when `name` or one of its kept-both copies (`name-2`, `name-3`…), in any place that holds it, is
+ * identical: adding a set twice adds nothing.
+ */
 async function hasCopy(
 	name: string,
-	holders: (name: string) => Promise<string | undefined>,
+	holders: (name: string) => Promise<string[]>,
 	same: (holder: string) => Promise<boolean>,
 	kind: SkillItemKind = "skill",
 ): Promise<boolean> {
 	for (let n = 1; n < 50; n++) {
-		const holder = await holders(n === 1 ? name : copyName(name, n, kind))
-		if (!holder) return false
-		if (holder !== "batch" && (await same(holder))) return true
+		const found = await holders(n === 1 ? name : copyName(name, n, kind))
+		if (!found.length) return false
+		for (const holder of found) if (holder !== "batch" && (await same(holder))) return true
 	}
 	return false
 }
@@ -139,12 +147,32 @@ function nextFreeName(base: string, taken: (name: string) => Promise<boolean>, k
 	return attempt(2)
 }
 
+/** A folder for the user to read: the home folder as ~. */
+function tildify(folder: string): string {
+	const home = os.homedir()
+	return folder === home || folder.startsWith(home + path.sep) ? `~${folder.slice(home.length)}` : folder
+}
+
+/** A file or folder set aside while a Replace is applied, put back if the import fails. */
+interface Backup {
+	target: string
+	backup: string
+}
+
 /**
- * Adds a skillset zip: every skill and workflow lands globally and switched
- * off. A name the user already has (in any of the six skill folders) is kept
- * as `name-2` unless it's an identical copy, which is skipped and counted.
+ * Adds a skillset zip: every item lands globally and switched off. An identical copy of something the
+ * user already has is skipped and counted. An item whose name the same kind already uses in the folder it
+ * would go to is a clash: without `choices` nothing is added and the clashes come back to be decided
+ * (Keep both, Replace or Skip, Skip by default); with them, Keep both adds it as `name-2` (or the next
+ * free number, front matter included), Replace puts it in place of the one there, Skip leaves it out.
+ * A name used in another place (the workspace, ~/.claude/skills) is not a clash: the Skills list marks it.
  */
-export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, fileName: string): Promise<SkillsetImportResult> {
+export async function importSkillset(
+	env: SkillsetEnvironment,
+	buffer: Buffer,
+	fileName: string,
+	choices?: Record<string, SkillsetClashChoice>,
+): Promise<SkillsetImportResult> {
 	const empty = { fileName, skills: 0, workflows: 0, alreadyHad: 0 }
 	let parsed: ReturnType<typeof parseSkillset>
 	try {
@@ -158,45 +186,103 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 			error: "No skills, workflows, rules, hooks or automations in this file.",
 		}
 	}
+	if (!choices) {
+		const preview = await importPass(env, parsed, fileName, { dry: true, choices: {} })
+		if (preview.clashes?.length) return preview
+	}
+	return importPass(env, parsed, fileName, { dry: false, choices: choices ?? {} })
+}
 
+async function importPass(
+	env: SkillsetEnvironment,
+	parsed: ReturnType<typeof parseSkillset>,
+	fileName: string,
+	{ dry, choices }: { dry: boolean; choices: Record<string, SkillsetClashChoice> },
+): Promise<SkillsetImportResult> {
+	const empty = { fileName, skills: 0, workflows: 0, alreadyHad: 0 }
 	const skillsDir = await env.globalSkillsDir()
 	const workflowsDir = await env.globalWorkflowsDir()
 	const scanDirs = env.skillScanDirs()
 	const workflowDirs = [workflowsDir, env.workspaceWorkflowsDir()].filter((dir): dir is string => !!dir)
 	const setId = randomUUID()
 	const added: SkillsetItem[] = []
+	// Names this set already takes, so two of its items never land on one name.
+	const batch = new Set<string>()
 	let alreadyHad = 0
+	let skipped = 0
+	let pendingNew = 0
+	const clashes: SkillsetClash[] = []
 	const notAdded: NonNullable<SkillsetImportResult["notAdded"]> = []
-	const prepared: { source: string; target: string; hook?: boolean; directory?: boolean }[] = []
-	const hookMarkers: string[] = []
+	const prepared: { source: string; target: string; hook?: boolean; directory?: boolean; replace?: boolean }[] = []
+	const hookMarkers: { marker: string; previous?: string }[] = []
 	const listedFiles = (await env.additionalFiles?.list()) ?? []
 	const temps: string[] = []
 	const moved: string[] = []
+	const backups: Backup[] = []
 	const registry = await readRegistry(env)
 	const originalSets = [...registry.sets]
 	let registryWritten = false
+	/** The choice for a clash, or undefined while only finding them (the clash is recorded instead). */
+	const decide = (clash: SkillsetClash): SkillsetClashChoice | undefined => {
+		if (dry) {
+			clashes.push(clash)
+			return undefined
+		}
+		return choices[clash.key] ?? "skip"
+	}
 	try {
 		for (const item of parsed.items) {
 			if (item.kind === "skill") {
 				const holders = async (name: string) => {
-					for (const dir of scanDirs) if (await exists(path.join(dir.path, name))) return path.join(dir.path, name)
-					return added.some((entry) => entry.kind === "skill" && entry.name === name) ? "batch" : undefined
+					const found: string[] = []
+					for (const dir of scanDirs) if (await exists(path.join(dir.path, name))) found.push(path.join(dir.path, name))
+					if (batch.has(clashKey("skill", name))) found.push("batch")
+					return found
 				}
-				const current = await holders(item.name)
 				if (await hasCopy(item.name, holders, (holder) => sameSkillFolder(holder, item))) {
 					alreadyHad++
 					continue
 				}
-				const name = current
-					? await nextFreeName(item.name, async (candidate) => !!(await holders(candidate)))
-					: item.name
+				const freeName = () => nextFreeName(item.name, async (candidate) => (await holders(candidate)).length > 0)
+				const here = path.join(skillsDir, item.name)
+				let name = item.name
+				let replace = false
+				let clashWith: string | undefined
+				if (!batch.has(clashKey("skill", item.name)) && (await exists(here))) {
+					const choice = decide({
+						key: clashKey("skill", item.name),
+						kind: "skill",
+						name: item.name,
+						existingPath: path.join(here, "SKILL.md"),
+						folder: tildify(skillsDir),
+						keepBothName: await freeName(),
+					})
+					if (!choice) continue
+					if (choice === "skip") {
+						skipped++
+						continue
+					}
+					if (choice === "replace") replace = true
+					else {
+						name = await freeName()
+						clashWith = item.name
+					}
+				} else if (batch.has(clashKey("skill", item.name))) {
+					name = await freeName()
+					clashWith = item.name
+				}
+				batch.add(clashKey("skill", name))
+				if (dry) {
+					pendingNew++
+					continue
+				}
 				await assertSafePath(skillsDir)
 				await fs.mkdir(skillsDir, { recursive: true })
 				const temp = await fs.mkdtemp(path.join(skillsDir, ".skillset-"))
 				temps.push(temp)
 				const dir = path.join(temp, name)
 				const finalDir = path.join(skillsDir, name)
-				prepared.push({ source: dir, target: finalDir, directory: true })
+				prepared.push({ source: dir, target: finalDir, directory: true, replace })
 				for (const file of item.files) {
 					if (file.path === "SKILL.md") {
 						const skill = parseSkillMarkdown(file.data.toString("utf8"))
@@ -227,7 +313,7 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 					runsCode: item.runsCode,
 					isNew: true,
 					setId,
-					...(current ? { clashWith: item.name } : {}),
+					...(clashWith ? { clashWith } : {}),
 				})
 			} else {
 				const kind = item.kind
@@ -266,18 +352,25 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 					continue
 				}
 				const nameForDisk = (name: string) => (kind === "hook" ? hookFileName(name) : `${name}.md`)
+				const sameName = (entry: AdditionalSkillItem, name: string) =>
+					entry.kind === kind && (kind === "hook" ? entry.name === name : slugifySkillName(entry.name) === name)
 				const holders = async (name: string) => {
-					const known = listedFiles.find(
-						(entry) =>
-							entry.kind === kind &&
-							(kind === "hook" ? entry.name === name : slugifySkillName(entry.name) === name),
-					)
-					if (known) return known.path
+					const found = new Set(listedFiles.filter((entry) => sameName(entry, name)).map((entry) => entry.path))
 					for (const dir of directories) {
 						const filePath = path.join(dir, nameForDisk(name))
-						if (await exists(filePath)) return filePath
+						if (await exists(filePath)) found.add(filePath)
 					}
-					return added.some((entry) => entry.kind === kind && entry.name === name) ? "batch" : undefined
+					if (batch.has(clashKey(kind, name))) found.add("batch")
+					return [...found]
+				}
+				/** The item with this name in the folder the new one goes to. */
+				const holderHere = async (name: string) => {
+					const known = listedFiles.find(
+						(entry) => sameName(entry, name) && path.resolve(path.dirname(entry.path)) === path.resolve(destination),
+					)
+					if (known) return known.path
+					const filePath = path.join(destination, nameForDisk(name))
+					return (await exists(filePath)) ? filePath : undefined
 				}
 				const incomingFor = (name: string) => {
 					if (disabledRule !== undefined) return Buffer.from(disabledRule)
@@ -286,7 +379,6 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 					}
 					return file.data
 				}
-				const current = await holders(item.name)
 				if (
 					await hasCopy(
 						item.name,
@@ -313,18 +405,52 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 					alreadyHad++
 					continue
 				}
-				const name = current
-					? await nextFreeName(item.name, async (candidate) => !!(await holders(candidate)), kind)
-					: item.name
-				const fileName = nameForDisk(name)
+				const freeName = () => nextFreeName(item.name, async (candidate) => (await holders(candidate)).length > 0, kind)
+				let name = item.name
+				let target = path.join(destination, nameForDisk(name))
+				let replace = false
+				let clashWith: string | undefined
+				const here = batch.has(clashKey(kind, item.name)) ? undefined : await holderHere(item.name)
+				if (here) {
+					const choice = decide({
+						key: clashKey(kind, item.name),
+						kind,
+						name: item.name,
+						existingPath: here,
+						folder: tildify(destination),
+						keepBothName: await freeName(),
+					})
+					if (!choice) continue
+					if (choice === "skip") {
+						skipped++
+						continue
+					}
+					if (choice === "replace") {
+						replace = true
+						// In place of the one there, under its file name.
+						target = here
+					} else {
+						name = await freeName()
+						target = path.join(destination, nameForDisk(name))
+						clashWith = item.name
+					}
+				} else if (batch.has(clashKey(kind, item.name))) {
+					name = await freeName()
+					target = path.join(destination, nameForDisk(name))
+					clashWith = item.name
+				}
+				batch.add(clashKey(kind, name))
+				if (dry) {
+					pendingNew++
+					continue
+				}
 				const incoming = incomingFor(name)
 				await assertSafePath(destination)
 				await fs.mkdir(destination, { recursive: true })
 				const temp = await fs.mkdtemp(path.join(destination, ".skillset-"))
 				temps.push(temp)
-				const source = await writeInside(temp, fileName, incoming, kind === "hook" ? file.mode : undefined)
-				const target = path.join(destination, fileName)
-				prepared.push({ source, target, hook: kind === "hook" })
+				const source = await writeInside(temp, path.basename(target), incoming, kind === "hook" ? file.mode : undefined)
+				prepared.push({ source, target, hook: kind === "hook", replace })
 				added.push({
 					kind,
 					name,
@@ -332,22 +458,27 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 					path: target,
 					isGlobal: true,
 					enabled: false,
-					files: [{ path: fileName, size: incoming.length, ...(item.runsCode ? { runsCode: true } : {}) }],
+					files: [{ path: path.basename(target), size: incoming.length, ...(item.runsCode ? { runsCode: true } : {}) }],
 					runsCode: item.runsCode,
 					isNew: true,
 					setId,
-					...(current ? { clashWith: item.name } : {}),
+					...(clashWith ? { clashWith } : {}),
 				})
 			}
 		}
 
+		const skipping = notAdded.length ? { notAdded } : {}
+		if (dry) {
+			return { ...empty, alreadyHad, ...skipping, ...(clashes.length ? { clashes, pendingNew } : {}) }
+		}
 		const skills = added.filter((item) => item.kind === "skill").length
 		const workflows = added.filter((item) => item.kind === "workflow").length
 		const rules = added.filter((item) => item.kind === "rule").length
 		const hooks = added.filter((item) => item.kind === "hook").length
 		const automations = added.filter((item) => item.kind === "automation").length
-		const skipped = notAdded.length ? { notAdded } : {}
-		if (!added.length) return { ...empty, alreadyHad, ...skipped }
+		const replacedTargets = new Set(prepared.filter((entry) => entry.replace).map((entry) => path.resolve(entry.target)))
+		const counts = { ...(skipped ? { skipped } : {}), ...(replacedTargets.size ? { replaced: replacedTargets.size } : {}) }
+		if (!added.length) return { ...empty, alreadyHad, ...skipping, ...counts }
 		const set: InstalledSkillset = {
 			id: setId,
 			name: parsed.name,
@@ -356,6 +487,13 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 			addedAt: Date.now(),
 			items: added,
 		}
+		// A replaced item now belongs to this set: an older set's Remove all must not take it.
+		registry.sets = registry.sets
+			.map((entry) => ({
+				...entry,
+				items: entry.items.filter((item) => !replacedTargets.has(path.resolve(item.path))),
+			}))
+			.filter((entry) => entry.items.length)
 		registry.sets.push(set)
 		await writeRegistry(env, registry)
 		registryWritten = true
@@ -364,11 +502,18 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 		}
 		for (const entry of prepared) {
 			await assertSafePath(path.dirname(entry.target), path.basename(entry.target))
-			if (await exists(entry.target)) throw new Error("A destination changed while adding the set. Try adding it again.")
+			if (entry.replace && (await exists(entry.target))) {
+				const backup = path.join(path.dirname(entry.target), `.skillset-old-${randomUUID()}`)
+				await fs.rename(entry.target, backup)
+				backups.push({ target: entry.target, backup })
+			} else if (await exists(entry.target)) {
+				throw new Error("A destination changed while adding the set. Try adding it again.")
+			}
 			if (entry.hook) {
 				const marker = hookStatePath(entry.target)
-				await fs.writeFile(marker, "off", { flag: "wx" })
-				hookMarkers.push(marker)
+				const previous = entry.replace ? await fs.readFile(marker, "utf8").catch(() => undefined) : undefined
+				await fs.writeFile(marker, "off", { flag: entry.replace ? "w" : "wx" })
+				hookMarkers.push({ marker, previous })
 			}
 			if (entry.directory) await fs.rename(entry.source, entry.target)
 			else await publishWithoutReplacing(entry.source, entry.target)
@@ -378,13 +523,19 @@ export async function importSkillset(env: SkillsetEnvironment, buffer: Buffer, f
 			if (item.kind === "skill") await env.setSkillEnabled(item.path, true, false)
 			else if (item.kind === "workflow") await env.setWorkflowEnabled(item.path, true, false)
 		}
-		return { set, fileName, skills, workflows, rules, hooks, automations, alreadyHad, ...skipped }
+		for (const { backup } of backups) await fs.rm(backup, { recursive: true, force: true })
+		backups.length = 0
+		return { set, fileName, skills, workflows, rules, hooks, automations, alreadyHad, ...skipping, ...counts }
 	} catch (error) {
 		for (const target of moved.reverse()) {
 			await assertSafePath(target)
 			await fs.rm(target, { recursive: true, force: true })
 		}
-		for (const marker of hookMarkers) await fs.rm(marker, { force: true })
+		for (const { target, backup } of backups.reverse()) await fs.rename(backup, target).catch(() => {})
+		for (const { marker, previous } of hookMarkers) {
+			if (previous === undefined) await fs.rm(marker, { force: true })
+			else await fs.writeFile(marker, previous)
+		}
 		for (const item of added) await env.forgetToggle(item.kind, item.path, true)
 		if (registryWritten) await writeRegistry(env, { sets: originalSets })
 		return {
@@ -681,4 +832,71 @@ export async function exportSkillset(
 /** `review-kit.skillset.zip` from a typed name. */
 export function skillsetFileName(name: string): string {
 	return `${slugifySkillName(name) || "skillset"}${SKILLSET_SUFFIX}`
+}
+
+/** A front matter block at the top of a SKILL.md, fences and the blank lines after them included. */
+const SKILL_FRONT_MATTER = /^﻿?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)(?:[ \t]*\r?\n)*/
+
+/**
+ * Rename… on an item that shares its name with one in another place: a skill's folder and the name in its
+ * front matter (the loader needs them to match), or a workflow's or rule's file. Its on/off state, and the
+ * set it came from, go with it. Returns where it is now.
+ */
+export async function renameSkillItem(
+	env: SkillsetEnvironment,
+	input: { kind: "skill" | "workflow" | "rule"; path: string; isGlobal: boolean; enabled: boolean; name: string },
+): Promise<{ path: string; name: string }> {
+	const name = slugifySkillName(input.name)
+	if (!name) throw new Error("Use letters or numbers in the name.")
+	let next: string
+	if (input.kind === "skill") {
+		const dir = path.dirname(input.path)
+		const parent = path.dirname(dir)
+		next = path.join(parent, name, "SKILL.md")
+		if (path.basename(dir) === name) return { path: input.path, name }
+		await assertSafePath(parent, path.basename(dir))
+		const target = await assertSafePath(parent, name)
+		if (await exists(target)) throw new Error(`${name} is already used in that folder. Pick another name.`)
+		const text = await fs.readFile(input.path, "utf8")
+		const head = text.match(SKILL_FRONT_MATTER)?.[0] ?? ""
+		const parsed = parseSkillMarkdown(text)
+		const description = parsed.description ?? ""
+		const edited = head ? editSkillFrontMatter(head, { name, description }) : undefined
+		const renamed = edited
+			? `${edited}${text.slice(head.length)}`
+			: buildSkillMarkdown(parsed.body, { name, description, disabled: !input.enabled, extra: parsed.extra })
+		await fs.writeFile(input.path, renamed)
+		try {
+			await fs.rename(dir, target)
+		} catch (error) {
+			await fs.writeFile(input.path, text)
+			throw error
+		}
+		await env.forgetToggle("skill", input.path, input.isGlobal)
+		await env.setSkillEnabled(next, input.isGlobal, input.enabled)
+	} else {
+		const dir = path.dirname(input.path)
+		const extension = path.extname(input.path) || ".md"
+		next = path.join(dir, `${name}${extension}`)
+		if (path.resolve(next) === path.resolve(input.path)) return { path: input.path, name }
+		await assertSafePath(dir, path.basename(input.path))
+		if (await exists(next)) throw new Error(`${name}${extension} is already used in that folder. Pick another name.`)
+		await fs.rename(input.path, next)
+		if (input.kind === "workflow") {
+			await env.forgetToggle("workflow", input.path, input.isGlobal)
+			await env.setWorkflowEnabled(next, input.isGlobal, input.enabled)
+		}
+	}
+	const registry = await readRegistry(env)
+	let changed = false
+	for (const set of registry.sets) {
+		for (const item of set.items) {
+			if (path.resolve(item.path) !== path.resolve(input.path)) continue
+			item.path = next
+			item.name = name
+			changed = true
+		}
+	}
+	if (changed) await writeRegistry(env, registry)
+	return { path: next, name }
 }

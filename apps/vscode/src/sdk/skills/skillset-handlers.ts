@@ -1,5 +1,12 @@
 import { HookDiscoveryCache } from "@core/hooks/HookDiscoveryCache"
-import { SKILLSET_MAX_DROP_BYTES, type SkillItemKind, type SkillsetImportResult } from "@shared/skillsets"
+import {
+	isSkillsetClashChoice,
+	SKILLSET_MAX_DROP_BYTES,
+	type SkillItemKind,
+	type SkillsetClashChoice,
+	type SkillsetImportResult,
+} from "@shared/skillsets"
+import { randomUUID } from "crypto"
 import { existsSync } from "fs"
 import * as fs from "fs/promises"
 import os from "os"
@@ -9,7 +16,14 @@ import type { Controller } from "@/core/controller"
 import { HostProvider } from "@/hosts/host-provider"
 import { revealInOs } from "@/hosts/vscode/skillsets/revealInOs"
 import { Logger } from "@/shared/services/Logger"
-import { exportSkillset, importSkillset, listSkillsetLibrary, skillsetFileName, updateSkillsetItems } from "./skillset-service"
+import {
+	exportSkillset,
+	importSkillset,
+	listSkillsetLibrary,
+	renameSkillItem,
+	skillsetFileName,
+	updateSkillsetItems,
+} from "./skillset-service"
 import { vscodeSkillsetEnvironment } from "./vscode-skillset-env"
 
 type Listener = (result: SkillsetImportResult) => Promise<void> | void
@@ -45,11 +59,51 @@ async function afterChange(controller: Controller): Promise<void> {
 	await controller.postStateToWebview()
 }
 
-/** A drop: the bytes of an OS file, or a path the Explorer gave. */
+/** Imports waiting on the user's choices for names already used, by id; the bytes are kept, not the path. */
+const pending = new Map<string, { buffer: Buffer; fileName: string; at: number }>()
+const PENDING_MS = 30 * 60_000
+
+function parseChoices(json: string | undefined): Record<string, SkillsetClashChoice> {
+	let raw: unknown
+	try {
+		raw = JSON.parse(json || "{}")
+	} catch {
+		return {}
+	}
+	const choices: Record<string, SkillsetClashChoice> = {}
+	if (raw && typeof raw === "object") {
+		for (const [key, value] of Object.entries(raw)) if (isSkillsetClashChoice(value)) choices[key] = value
+	}
+	return choices
+}
+
+/** A drop: the bytes of an OS file, or a path the Explorer gave; or the choices for an import that found clashes. */
 export async function importDroppedSkillset(
 	controller: Controller,
-	input: { fileName: string; dataBase64?: string; uri?: string },
+	input: { fileName: string; dataBase64?: string; uri?: string; pendingId?: string; choicesJson?: string },
 ): Promise<SkillsetImportResult> {
+	for (const [id, entry] of pending) if (Date.now() - entry.at > PENDING_MS) pending.delete(id)
+	if (input.pendingId) {
+		const waiting = pending.get(input.pendingId)
+		pending.delete(input.pendingId)
+		if (!waiting) {
+			return {
+				fileName: input.fileName,
+				skills: 0,
+				workflows: 0,
+				alreadyHad: 0,
+				error: "That import waited too long. Add the skillset again.",
+			}
+		}
+		const result = await importSkillset(
+			await vscodeSkillsetEnvironment(controller),
+			waiting.buffer,
+			waiting.fileName,
+			parseChoices(input.choicesJson),
+		)
+		if (result.set || result.replaced) await afterChange(controller)
+		return result
+	}
 	let buffer: Buffer
 	let fileName = input.fileName
 	if (input.uri) {
@@ -69,6 +123,11 @@ export async function importDroppedSkillset(
 		}
 	}
 	const result = await importSkillset(await vscodeSkillsetEnvironment(controller), buffer, fileName)
+	if (result.clashes?.length) {
+		const pendingId = randomUUID()
+		pending.set(pendingId, { buffer, fileName, at: Date.now() })
+		return { ...result, pendingId }
+	}
 	if (result.set) await afterChange(controller)
 	return result
 }
@@ -108,6 +167,19 @@ export async function updateItems(
 		paths: input.paths,
 	})
 	await afterChange(controller)
+}
+
+/** Rename… in the Skills, Workflows or Rules list. */
+export async function renameItem(
+	controller: Controller,
+	input: { kind: string; path: string; isGlobal: boolean; enabled: boolean; name: string },
+): Promise<{ path: string; name: string }> {
+	if (input.kind !== "skill" && input.kind !== "workflow" && input.kind !== "rule") {
+		throw new Error(`Only skills, workflows and rules can be renamed here, not ${input.kind}.`)
+	}
+	const result = await renameSkillItem(await vscodeSkillsetEnvironment(controller), { ...input, kind: input.kind })
+	await afterChange(controller)
+	return result
 }
 
 /** Save skillset…: the save dialog (Downloads first), then the zip. */

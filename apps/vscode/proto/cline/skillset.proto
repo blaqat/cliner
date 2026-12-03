@@ -25,6 +25,8 @@ service SkillsetService {
   rpc revealSkillset(StringRequest) returns (Empty);
   // Imports started outside the webview (the Cline: Add skillset command), so the panel can play the moment.
   rpc subscribeToSkillsetImports(EmptyRequest) returns (stream SkillsetJson);
+  // Rename… on a skill, workflow or rule that shares its name with one elsewhere ({ path, name }).
+  rpc renameSkillItem(RenameSkillItemRequest) returns (SkillsetJson);
 }
 
 message ImportSkillsetRequest {
@@ -34,6 +36,21 @@ message ImportSkillsetRequest {
   string data_base64 = 3;
   // A file:// URI or path dragged from VS Code's Explorer.
   string uri = 4;
+  // Resumes an import that found names already used: the id it gave, and a choice per clash.
+  string pending_id = 5;
+  // JSON: { "kind:name": "keep_both" | "replace" | "skip" }
+  string choices_json = 6;
+}
+
+message RenameSkillItemRequest {
+  Metadata metadata = 1;
+  // skill | workflow | rule
+  string kind = 2;
+  // SKILL.md for a skill, the file for a workflow or rule.
+  string path = 3;
+  bool is_global = 4;
+  bool enabled = 5;
+  string name = 6;
 }
 
 message ListSkillsetLibraryRequest {

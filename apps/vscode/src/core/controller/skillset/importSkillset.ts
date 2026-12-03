@@ -9,6 +9,8 @@ export async function importSkillset(controller: Controller, request: ImportSkil
 		fileName: request.fileName,
 		dataBase64: request.dataBase64 || undefined,
 		uri: request.uri || undefined,
+		pendingId: request.pendingId || undefined,
+		choicesJson: request.choicesJson || undefined,
 	})
 	return SkillsetJson.create({ json: JSON.stringify(result) })
 }

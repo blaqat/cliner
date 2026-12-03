@@ -69,6 +69,30 @@ export interface InstalledSkillset {
 	items: SkillsetItem[]
 }
 
+/** What to do with an item whose name is already used by the same kind in the folder it would go to. */
+export type SkillsetClashChoice = "keep_both" | "replace" | "skip"
+
+export function isSkillsetClashChoice(value: unknown): value is SkillsetClashChoice {
+	return value === "keep_both" || value === "replace" || value === "skip"
+}
+
+/** An item of a set whose name the user already has there; the import waits for a choice. */
+export interface SkillsetClash {
+	/** `kind:name`, the key of its choice. */
+	key: string
+	kind: SkillItemKind
+	name: string
+	/** The item that has the name now. */
+	existingPath: string
+	/** The folder both would be in, with the home folder as ~. */
+	folder: string
+	/** What Keep both would name the new one. */
+	keepBothName: string
+}
+
+/** The key a clash's choice is sent under. */
+export const clashKey = (kind: SkillItemKind, name: string) => `${kind}:${name}`
+
 /** What an import did, for the toast and the Skills tab's New strip. */
 export interface SkillsetImportResult {
 	/** The set as recorded; absent when nothing new arrived. */
@@ -87,6 +111,14 @@ export interface SkillsetImportResult {
 	error?: string
 	/** The user closed the open dialog. */
 	cancelled?: boolean
+	/** Names already used: nothing was added yet; the import resumes with `pendingId` and a choice per clash. */
+	clashes?: SkillsetClash[]
+	pendingId?: string
+	/** Items with no clash that will be added along with the choices. */
+	pendingNew?: number
+	/** Clashing items the user chose to skip, and to replace. */
+	skipped?: number
+	replaced?: number
 }
 
 /** Everything the Share page and the New strip need. */
