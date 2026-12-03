@@ -3,6 +3,7 @@ import { Button } from "@/components/ui/button"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import { FileServiceClient, ModelsServiceClient, UiServiceClient } from "@/services/grpc-client"
+import { openTimingLines } from "@/utils/openTimings"
 import { RELEASE_NOTES, type ReleaseNote } from "../sections/about/releaseNotes"
 import { RemoteConfigSection } from "../sections/RemoteConfigSection"
 import { AdvancedFold } from "../shell/AdvancedFold"
@@ -48,6 +49,30 @@ export const AboutPage = () => {
 	const { version, extensionVariant, modelSettings, navigateToAccount } = useExtensionState()
 	const [migration, setMigration] = useState(modelSettings?.migration)
 	const [error, setError] = useState("")
+	const [timingsCopied, setTimingsCopied] = useState(false)
+	useEffect(() => {
+		if (!timingsCopied) return
+		const timer = setTimeout(() => setTimingsCopied(false), 2000)
+		return () => clearTimeout(timer)
+	}, [timingsCopied])
+	const copyOpenTimings = async () => {
+		try {
+			const host = (await UiServiceClient.getOpenTimings({})).value.split("\n")
+			const [platform, ...hostLines] = host
+			const rows = [...hostLines, ...openTimingLines()].sort((a, b) => a.slice(0, 12).localeCompare(b.slice(0, 12)))
+			const report = [
+				`Thread open timings · Cliner ${version} · ${platform}`,
+				rows.length
+					? "times in ms; host = extension, panel = from your click to the thread drawn"
+					: "No thread opens yet. Switch threads a few times, then copy again.",
+				...rows,
+			].join("\n")
+			await FileServiceClient.copyToClipboard({ value: report })
+			setTimingsCopied(true)
+		} catch {
+			setError("Could not copy open timings. Try again.")
+		}
+	}
 	useEffect(() => {
 		let live = true
 		ModelsServiceClient.getModelSettingsMigrationStatus({ json: "{}" })
@@ -100,6 +125,13 @@ export const AboutPage = () => {
 						size="sm"
 						variant="secondary">
 						Copy diagnostics
+					</Button>
+					<Button
+						onClick={() => void copyOpenTimings()}
+						size="sm"
+						title="Copies how long recent thread opens took, step by step, to paste into a bug report"
+						variant="secondary">
+						{timingsCopied ? "Copied" : "Copy open timings"}
 					</Button>
 					<Button
 						onClick={() => void UiServiceClient.openLogs({}).catch(() => setError("Could not open logs. Try again."))}

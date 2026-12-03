@@ -17,7 +17,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "test builds fork.64–77",
+		builds: "test builds fork.64–78",
 		date: "2026-12-02",
 		notes: [
 			"Now built on Cline 4.1.26 (was 4.1.22), with its fixes: GPT-6 works on Azure and OpenAI-compatible endpoints, reasoning levels fit what each model accepts and Off works everywhere, a provider error mid-reply is retried, long local-model requests no longer time out after 5 minutes, and a reply that ends without a reason is continued",
@@ -37,6 +37,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 			"Opening a thread is several times faster: threads you haven't stashed are kept ready in the background, so one shows at its latest message in about a tenth of a second instead of up to a second, and it always matches what's saved, even after another window changed it. Long threads scroll and jump without blank gaps, and open with their latest messages and Load earlier messages at the top; costs, the minimap and jumps to an older message still cover the whole thread",
 			"The composer styles markdown as you type: bold, code, headings, lists, quotes, links and strikethrough show in place with their markers faint, and what's sent is exactly what you typed",
 			"The MCP and Rules panel, and any rule, workflow, skill or hook opened in it, has a full-screen button that opens it as a page; Back goes from the item to its panel tab, then to where you were. In one view a task folds even while you're in one of its threads",
+			"Settings › About › Copy open timings copies how long your recent thread switches took, step by step, to paste into a bug report",
 			"MCP: when a McpServerStart hook starts a server, Cline gives it time to come up, trying again after 1, 3 and 7 seconds before showing the error, and changing MCP settings no longer restarts the servers you didn't change",
 			"Faster: settling or stashing a whole task is instant and syncs to your other windows, ＋ always takes you home at once, the task page shows new threads as they start, and threads working in the background no longer open files in your editor",
 			"Workspaces: mm workspaces with git submodules work (submodules are set up all the way down), changes inside nested submodules show in the diff, are copied home and warned about before removal, and Cline asks mm which modules a workspace has (mm modules --json), so it always agrees with mm. Turning worktrees on is one pick that saves at once, every off message names the setting that's off and links to it, and a folder with .mm.json or .mmrc offers Use mm. Worktrees work on Windows when VS Code spells the drive letter differently from git, a worktree gets only the submodules your workspace has set up (one you can't fetch is left unset instead of stopping everything), Settings shows the folder and config file mm runs with, and removing a worktree names any local submodule branch it would lose. A worktree that can't be made or read, or an mm.js too old to answer, says why and offers the fix",

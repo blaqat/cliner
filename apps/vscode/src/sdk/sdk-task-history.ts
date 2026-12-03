@@ -32,6 +32,7 @@ import {
 	mergeLegacyUiMessagesWithResumedSdkMessages,
 } from "./legacy-task-handling"
 import type { MessageIdMinter } from "./message-id-minter"
+import { activeOpenTiming, timeOpenPart } from "./open-timings"
 import { sdkMessagesToDisplayClineMessages } from "./sdk-display-transcript"
 import { lastTurnCompleted } from "./sdk-restored-status"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
@@ -467,8 +468,10 @@ export class SdkTaskHistory {
 			this.storeRevision !== SqliteSessionStore.historyRevision ||
 			(this.historyFileVersion !== undefined && this.historyFileVersion !== fileVersion)
 		) {
+			this.historyCacheDropReason =
+				this.storeRevision !== SqliteSessionStore.historyRevision ? "database write" : "history files changed"
 			this.storeRevision = SqliteSessionStore.historyRevision
-			this.invalidateMetadataHistoryCache()
+			this.invalidateMetadataHistoryCache(this.historyCacheDropReason)
 		}
 		this.historyFileVersion = fileVersion
 		return this.projectionRevision
@@ -623,9 +626,13 @@ export class SdkTaskHistory {
 		await this.disposeCachedHistoryHost("controllerDispose")
 	}
 
-	invalidateMetadataHistoryCache(): void {
+	/** Why the thread list cache was last dropped, for the open timings. */
+	private historyCacheDropReason?: string
+
+	invalidateMetadataHistoryCache(reason = "write"): void {
 		this.projectionRevision++
 		this.metadataHistoryCache = undefined
+		this.historyCacheDropReason = reason
 	}
 
 	/** Forces the next listing to re-enumerate (e.g. a cloud session changed status). */
@@ -739,6 +746,16 @@ export class SdkTaskHistory {
 			const result = cached.records.slice(offset, offset + limit)
 			return result
 		}
+		const missStart = Date.now()
+		const missReason = !useCache
+			? "uncached"
+			: !cached
+				? (this.historyCacheDropReason ?? "empty")
+				: cached.includeSubagents !== (options.includeSubagents === true)
+					? "other variant"
+					: cached.hostLimit < hostLimit
+						? "limit"
+						: "expired"
 
 		const hostOptions: ClineCoreListHistoryOptions = { ...options }
 		delete (hostOptions as { offset?: number }).offset
@@ -753,9 +770,11 @@ export class SdkTaskHistory {
 		)
 		const visibleSdkHistory = options.includeSubagents ? sdkHistory : sdkHistory.filter((item) => !item.isSubagent)
 		const sdkIds = new Set(visibleSdkHistory.map((item) => item.sessionId))
+		const legacyStart = Date.now()
 		const legacyHistory = this.readAllLegacyTaskHistory()
 			.filter(({ item }) => item.task && !sdkIds.has(item.id))
 			.map(({ item }) => historyItemToSessionHistoryRecord(item))
+		const legacyMs = Date.now() - legacyStart
 		// An SDK record with legacy metadata is a legacy task that was resumed,
 		// i.e. migrated (historyItemToSessionMetadata stamps legacyTask on resume).
 		const migratedSdkTaskCount = visibleSdkHistory.filter(
@@ -794,6 +813,9 @@ export class SdkTaskHistory {
 			"SdkTaskHistory.listHistory.legacyMigrationBacklog",
 		)
 
+		activeOpenTiming()?.note(
+			`history read ${Date.now() - missStart} (${missReason}, ${visibleSdkHistory.length}${options.includeSubagents ? " incl. subagents" : ""}, old list ${legacyMs})`,
+		)
 		const result = mergedHistory.slice(offset, offset + limit)
 		return result
 	}
@@ -954,7 +976,7 @@ export class SdkTaskHistory {
 
 		const clineMessages = await this.readTranslatedTranscript(taskId, sdkRecord)
 		if (sdkRecord && clineMessages.some((message) => message.say === "subagent")) {
-			await this.attachChildSessions(taskId, clineMessages)
+			await timeOpenPart("subagent links", () => this.attachChildSessions(taskId, clineMessages))
 		}
 		const projectedMessages = legacyTask
 			? mergeLegacyUiMessagesWithResumedSdkMessages(readUiMessages(taskId, legacyTask.dataDir), clineMessages)
@@ -970,7 +992,7 @@ export class SdkTaskHistory {
 			sdkRecord?.metadata?.sideThreadNotes,
 			() => this.options.getMinter?.().nextId() ?? ++nextId,
 		)
-		return this.options.resolveNotebookChanges?.(taskId, messages) ?? messages
+		return (await timeOpenPart("notes", () => this.options.resolveNotebookChanges?.(taskId, messages))) ?? messages
 	}
 
 	private async readTranslatedTranscript(taskId: string, record: SessionHistoryRecord | undefined): Promise<ClineMessage[]> {
@@ -978,11 +1000,18 @@ export class SdkTaskHistory {
 		const version = source && (await this.transcriptVersion(source))
 		if (version) {
 			const cached = this.transcriptCache.read(taskId, version.key)
-			if (cached) return cached
+			if (cached) {
+				activeOpenTiming()?.note("rows cached")
+				return cached
+			}
 		} else {
 			this.transcriptCache.evict(taskId)
 		}
-		const sdkMessages = await this.withHistoryHost((host) => host.readMessages(taskId) as Promise<SdkMessage[]>)
+		const sdkMessages = await timeOpenPart(
+			"rows read",
+			() => this.withHistoryHost((host) => host.readMessages(taskId) as Promise<SdkMessage[]>),
+			(messages) => `${messages.length} msgs, not cached`,
+		)
 		const rows = sdkMessagesToDisplayClineMessages(sdkMessages, this.options.getMinter?.(), {
 			finalTurnCompleted: !!record && lastTurnCompleted(record),
 			cwd: record?.cwd || record?.workspaceRoot || undefined,

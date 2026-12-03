@@ -179,6 +179,7 @@ import type { Disposable, ProviderCatalog, ProviderConfigChange, ProviderConfigS
 import { parseProviderId } from "./model-catalog/provider-id"
 import { createProviderConfigStore } from "./model-catalog/store"
 import { readModelSettingsState } from "./model-settings/host-settings"
+import { activeOpenTiming, beginOpenTiming, timeOpenPart } from "./open-timings"
 import {
 	PROVIDER_FAILURE_ERROR_TYPE,
 	PROVIDER_FAILURE_PHASE,
@@ -4607,15 +4608,25 @@ export class Controller {
 	async showTaskWithId(taskId: string): Promise<TaskResponse> {
 		this.sessions.assertTaskAvailable(taskId)
 		const cloud = this.cloud?.isCloudSessionId(taskId)
-		const historyItem = cloud ? await this.cloud.openCloudTask(taskId) : await this.taskControl.showTaskWithId(taskId)
-		if (!historyItem) {
-			throw new Error(`Task not found in history: ${taskId}`)
+		const timing = cloud ? undefined : beginOpenTiming(taskId)
+		try {
+			const historyItem = cloud
+				? await this.cloud.openCloudTask(taskId)
+				: await this.taskControl.showTaskWithId(taskId, timing)
+			if (!historyItem) {
+				throw new Error(`Task not found in history: ${taskId}`)
+			}
+			// A thread opened from history is saved: note it, so a delete in another window can be told apart.
+			void this.leaveThreadDeletedElsewhere().catch(() => {})
+			if (historyItem.automation) await this.automations.runner.markSeen(historyItem.automation.runId)
+			if (cloud && (await this.refreshOpenNotebookRows(taskId))) await this.postStateToWebview()
+			timing?.step("after")
+			timing?.finish()
+			return historyItemToTaskResponse(historyItem)
+		} catch (error) {
+			timing?.finish("failed")
+			throw error
 		}
-		// A thread opened from history is saved: note it, so a delete in another window can be told apart.
-		void this.leaveThreadDeletedElsewhere().catch(() => {})
-		if (historyItem.automation) await this.automations.runner.markSeen(historyItem.automation.runId)
-		if (cloud && (await this.refreshOpenNotebookRows(taskId))) await this.postStateToWebview()
-		return historyItemToTaskResponse(historyItem)
 	}
 
 	private async refreshOpenNotebookRows(taskId: string): Promise<boolean> {
@@ -6823,30 +6834,32 @@ export class Controller {
 			const snapshotEpoch = this.messageTranslatorState.getMinter().epoch
 			syncTelemetrySettingFromSharedGlobalSettings(this.stateManager)
 			const { getStateToPostToWebview: buildBaseState } = await import("@core/controller/state/getStateToPostToWebview")
-			const baseStatePromise = this.ensureWorkspaceManager().then((workspaceManager) =>
-				buildBaseState({
-					deferTaskHistory: true,
-					task: snapshotTask,
-					stateManager: this.stateManager,
-					mcpHub: this.mcpHub,
-					backgroundCommandRunning: this.backgroundCommandRunning,
-					backgroundCommandTaskId: this.backgroundCommandTaskId,
-					foregroundCommandRunning: this.foregroundCommands.isRunning,
-					isRemoteConfigAvailable: this.isRemoteConfigAvailable,
-					currentRemoteConfigRevision: this.currentRemoteConfigRevision,
-					checkpointRestoreInput,
-					// Without this the webview always receives workspaceRoots: [] on the
-					// SDK path (classic Controller exposes a public workspaceManager;
-					// SdkController builds one lazily). The task-header working-directory
-					// badge and anything else keyed on workspaceRoots depend on it.
-					workspaceManager,
-				}),
+			const baseStatePromise = timeOpenPart("base", () =>
+				this.ensureWorkspaceManager().then((workspaceManager) =>
+					buildBaseState({
+						deferTaskHistory: true,
+						task: snapshotTask,
+						stateManager: this.stateManager,
+						mcpHub: this.mcpHub,
+						backgroundCommandRunning: this.backgroundCommandRunning,
+						backgroundCommandTaskId: this.backgroundCommandTaskId,
+						foregroundCommandRunning: this.foregroundCommands.isRunning,
+						isRemoteConfigAvailable: this.isRemoteConfigAvailable,
+						currentRemoteConfigRevision: this.currentRemoteConfigRevision,
+						checkpointRestoreInput,
+						// Without this the webview always receives workspaceRoots: [] on the
+						// SDK path (classic Controller exposes a public workspaceManager;
+						// SdkController builds one lazily). The task-header working-directory
+						// badge and anything else keyed on workspaceRoots depend on it.
+						workspaceManager,
+					}),
+				),
 			)
-			const groupsPromise = this.listTaskGroups?.().catch((error) => {
+			const groupsPromise = timeOpenPart("groups", () => this.listTaskGroups?.()).catch((error) => {
 				Logger.warn("[SdkController] Failed to list task groups for webview state:", error)
 				return undefined
 			})
-			const branchPromise = this.resolveCurrentBranch?.().catch(() => undefined)
+			const branchPromise = timeOpenPart("branch", () => this.resolveCurrentBranch?.()).catch(() => undefined)
 			const promptsPromise = snapshotSession
 				? Promise.resolve()
 						.then(() => snapshotSession.sdkHost.pendingPrompts("list", { sessionId: snapshotSession.sessionId }))
@@ -6869,22 +6882,33 @@ export class Controller {
 			const cached = this.historyProjectionCache
 			const reuse =
 				revision !== undefined && cached?.revision === revision && cached.legacy === legacy && cached.liveKey === liveKey
+			activeOpenTiming()?.note(
+				reuse
+					? "list reused"
+					: `list rebuilt (${!cached ? "none" : cached.revision !== revision ? "history changed" : cached.legacy !== legacy ? "legacy changed" : "live/focus changed"})`,
+			)
 			const recordsPromise = reuse
 				? Promise.resolve(cached.records)
-				: this.taskHistory.listHistory({
-						limit: 10_000,
-						hydrate: false,
-						includeSubagents: true,
-					})
+				: timeOpenPart(
+						"records",
+						() =>
+							this.taskHistory.listHistory({
+								limit: 10_000,
+								hydrate: false,
+								includeSubagents: true,
+							}),
+						(records) => `${records.length}`,
+					)
 			const [state, sdkHistoryRecords, taskGroups, currentBranch, queuedPrompts, , sideThreadViews] = await Promise.all([
 				baseStatePromise,
 				recordsPromise,
 				groupsPromise,
 				branchPromise,
 				promptsPromise,
-				this.automations?.runner.load(),
-				this.watchedSideThreads?.size ? this.buildSideThreadViews() : undefined,
+				timeOpenPart("automations", () => this.automations?.runner.load()),
+				this.watchedSideThreads?.size ? timeOpenPart("sides", () => this.buildSideThreadViews()) : undefined,
 			])
+			const projectStart = performance.now()
 			let processedTaskHistory: HistoryItem[]
 			let historyStatuses: ExtensionState["sessionStatuses"]
 			let historyCounts: ExtensionState["subagentCounts"]
@@ -6995,6 +7019,10 @@ export class Controller {
 				}
 			}
 
+			if (!reuse)
+				activeOpenTiming()?.note(
+					`project ${Math.round(performance.now() - projectStart)} ${processedTaskHistory.length} items`,
+				)
 			// Stamp the snapshot with the current epoch and a fresh monotonic version, sampled
 			// from the SAME counter that stamps messages. This lets the webview ignore stale
 			// out-of-order state pushes and fence traffic from a previous task/render. Sampled

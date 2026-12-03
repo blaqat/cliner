@@ -21,6 +21,7 @@ import {
 } from "@/components/inbox/optimisticHistory"
 import { openTopBarPanel } from "@/components/topbar/topBarPanels"
 import { dismissMenus } from "@/utils/dismissMenus"
+import { noteStateArrived } from "@/utils/openTimings"
 import {
 	type ModelInfo,
 	openRouterDefaultModelId,
@@ -579,7 +580,13 @@ export const ExtensionStateContextProvider: React.FC<{
 			onResponse: (response: WebviewStatePayload) => {
 				if (response.stateJson) {
 					try {
+						const parseStart = performance.now()
 						const stateData = parseWebviewState(response)
+						noteStateArrived(
+							stateData.currentTaskItem?.id,
+							typeof response.stateJson === "string" ? response.stateJson.length : response.stateJson.byteLength,
+							performance.now() - parseStart,
+						)
 						const requested = requestedThreadRef.current
 						if (
 							("version" in stateData && !stateData.currentTaskItem) ||

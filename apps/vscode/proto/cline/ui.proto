@@ -284,6 +284,8 @@ message ChatButtonClickedEvent {
 service UiService {
   // Shows the Cline output channel.
   rpc openLogs(EmptyRequest) returns (Empty);
+  // Returns the recent thread-open timings as text.
+  rpc getOpenTimings(EmptyRequest) returns (String);
   // Scrolls to a specific settings section in the settings view
   rpc scrollToSettings(StringRequest) returns (KeyValuePair);
 
