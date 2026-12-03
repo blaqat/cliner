@@ -37,7 +37,10 @@ const ClineLogoSantaSnow = ({ className }: { className?: string }) => {
 			className={className}
 			draggable={false}
 			src={reduceMotion ? snowStill : snowAnimated}
-			style={{ objectFit: "contain" }}
+			// The art fills only 457×342 of its 512px square (empty above for the hops, a little below), so it's
+			// scaled up to look as big as the plain logo in the same box. Scaling about the center also sets it
+			// lower, closer to the heading under it. Layout is unchanged.
+			style={{ objectFit: "contain", transform: "scale(1.4)", transformOrigin: "50% 50%" }}
 		/>
 	)
 }
