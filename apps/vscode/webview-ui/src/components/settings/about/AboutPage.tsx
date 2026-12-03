@@ -34,13 +34,27 @@ const ReleaseDropdown = ({ release, defaultOpen }: { release: ReleaseNote; defau
 					{[release.builds, release.date].filter(Boolean).join(" · ")}
 				</span>
 			</button>
-			{open && (
+			{open && release.notes?.length ? (
 				<ul className="mt-0.5 mb-2 pl-7 text-[12px] leading-[1.45] text-description space-y-1.5">
 					{release.notes.map((note) => (
 						<li key={note}>{note}</li>
 					))}
 				</ul>
-			)}
+			) : null}
+			{open && release.features?.length ? (
+				<div className="mt-0.5 mb-2 pl-5" data-testid={`about-release-${release.id}-features`}>
+					{release.features.map((feature) => (
+						<section className="mt-2 first:mt-0" data-testid="about-release-feature" key={feature.heading}>
+							<h4 className="m-0 text-[12px] font-medium text-foreground">{feature.heading}</h4>
+							<ul className="mt-0.5 mb-0 pl-4 text-[12px] leading-[1.45] text-description space-y-1">
+								{feature.notes.map((note) => (
+									<li key={note}>{note}</li>
+								))}
+							</ul>
+						</section>
+					))}
+				</div>
+			) : null}
 		</div>
 	)
 }

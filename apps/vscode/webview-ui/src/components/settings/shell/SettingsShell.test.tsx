@@ -660,6 +660,41 @@ describe("Phase 7 pages", () => {
 	})
 })
 
+describe("What's new", () => {
+	it("lists Release 4 by feature, in order, ending with the fork's fixes and the upstream bump", () => {
+		renderShell("about")
+		const release = screen.getByTestId("about-release-release-4-features")
+		expect(
+			within(release)
+				.getAllByRole("heading")
+				.map((heading) => heading.textContent),
+		).toEqual([
+			"Skillsets",
+			"Cline proposes skills, workflows, rules, hooks and automations",
+			"Automations",
+			"Faster",
+			"Markdown in the composer",
+			"Minimap",
+			"This thread panel",
+			"Workspaces and worktrees",
+			"/side and /btw",
+			"Notes and About you",
+			"Walkthroughs: Ask why",
+			"Models",
+			"MCP",
+			"Fixes",
+		])
+		const fixes = within(release).getAllByTestId("about-release-feature").at(-1) as HTMLElement
+		expect(within(fixes).getAllByRole("listitem").at(-1)).toHaveTextContent(/^Bumped to Cline 4\.1\.26/)
+		expect(release).not.toHaveTextContent(/one view/i)
+	})
+	it("still shows older releases as a flat list", () => {
+		renderShell("about")
+		fireEvent.click(within(screen.getByTestId("about-release-release-3")).getByRole("button"))
+		expect(within(screen.getByTestId("about-release-release-3")).getAllByRole("listitem").length).toBeGreaterThan(5)
+	})
+})
+
 describe("Phase 7 recovery", () => {
 	it("preserves migration failure, reports a failed retry, then completes", async () => {
 		mocks.migration.mockResolvedValue({ json: JSON.stringify({ status: "failed", retryable: true }) })

@@ -10,6 +10,16 @@ export interface ReleaseNote {
 	builds?: string
 	/** ISO date of the release, or of the latest build while it is still in test. */
 	date?: string
+	/** A flat list, for releases written before notes were grouped by feature. */
+	notes?: string[]
+	/** Notes grouped by feature, each under its own heading, in the order they show. */
+	features?: ReleaseFeature[]
+}
+
+/** One feature's notes in a release, shown under its heading. */
+export interface ReleaseFeature {
+	/** Shown as the group's heading, e.g. "Automations". */
+	heading: string
 	notes: string[]
 }
 
@@ -17,38 +27,145 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "test builds fork.64–81",
-		date: "2026-12-02",
-		notes: [
-			"Now built on Cline 4.1.26 (was 4.1.22), with its fixes: GPT-6 works on Azure and OpenAI-compatible endpoints, reasoning levels fit what each model accepts and Off works everywhere, a provider error mid-reply is retried, long local-model requests no longer time out after 5 minutes, and a reply that ends without a reason is continued",
-			"Also from 4.1.26: switching Ask/Act while a thread starts keeps your first message, a thread open in two apps, or in one that closes mid-reply, no longer gets stuck, attachments reach the model when you answer Cline's question, symlinked rules and .claude/skills load, disabled rules stay off, and running a command no longer moves focus to the terminal",
-			"Automations: build one on a canvas of connected steps (prompt threads with their own models, threads that run together side by side, a step that asks you, For each around the steps it repeats, find or open a task for a ticket) or describe it and Cline drafts it; start it with /name. A run is one automation thread in your list with a pill per step and its step threads nested under it; answer its questions right from the row, or open it for the inputs, a card per step and the final output with what to review. They replace Scripts",
-			"Automation threads pause, resume (even after a restart), stop, retry from any step, settle, stash and delete with their step threads like any thread. Ask you takes a pick or any typed answer with attachments; every answer, and any context you add while it runs, reaches the steps after it, and an Ask you can send your answer back to an earlier step, which revises and asks again. A small automations chip by the composer shows what's running, what needs you and what failed; nothing pops up on its own. Runs are safe across windows: the window running one owns it, and the others show it updating",
-			"A run that fails can be retried from the failed step or an earlier one, or run again, keeping finished work, and each failure says what to fix with a link or a button (Open folder…, Initialize git here). Before a run starts Cline checks its worktrees and models. Edits inside a run's own worktree don't ask; commands and anything outside it still do. Also a per-automation cost limit and Save as an automation on any task",
-			"Automation steps can declare named outputs that the model records and later steps use ({{steps.research.plan}}), each one openable and copyable in the run; a step that ends without one waits with Ask it again or Continue without. An output can also be saved as a task note without asking, and an automation can keep its threads' task notes automatically (About you and skills still ask). Change with a prompt… edits an automation and shows the change as a diff to Keep or Drop. A run folds even while it's running, still showing its current step, Stop and anything waiting on you, and each step folds too",
-			"A This thread panel, opened from a button in the thread header, shows the thread's branch and changes, its side threads and subagents, its notes, and context and cost: beside the chat when there's room, over it when there isn't (click anywhere else to close); choose which sections show",
-			"Side threads (/side, kept, beside the main thread when there's room) and side questions (/btw, answered in a card above the composer that closes when you move on, or Keep as side thread), also while the thread is busy, whichever send key you use; a side thread can read the main thread and send it a note, and Wrap up drafts one for you",
-			"Skillsets: share rules, hooks, skills, workflows and automations as one .skillset.zip, picked by search and kind on the Share a skillset page; hold Shift and drop one on Cline (or Skills › Add skillset…) and Cline eats it. New items arrive switched off with hooks marked Runs code, an automation that isn't valid is listed with the reason, and Remove all takes a set back out",
-			"Make this a skill: ask, type /skill, or pick Make a skill… from a thread's menu, and the draft lands in the turn's review row to edit, make a workflow, and Keep. Cline can also propose new or changed rules, hooks and automations there, with Keep and Drop: a hook is kept switched off unless you pick Keep and turn on, and an automation that isn't valid can't be kept and says why",
-			"Notes: one review row per turn for notes, About you and skills, with one-click Keep; About you holds lasting things about you that every thread reads, and work notes in a thread outside a task get an offer to file it; a Preview / Edit editor for notes, rules, workflows and skills",
-			"Walkthroughs: Ask why about any lines (hover a line for Ask, select lines, turn a line note into a question with Ask instead, or ask about one of Cline's review notes, which sends the note along); the answer appears under them, using the model set in Settings (by default the one that made the walkthrough), and can continue as a side thread",
-			"Models: each connection shows what it sends, apart from its models; pasting a URL or curl fills the form, and picking which OpenAI model a deployment is fills its prices and limits",
-			"Thread lists in one view show each thread's tags under its title, and new thread titles name what the thread is about rather than echoing the first words",
-			"Opening a thread is several times faster: threads you haven't stashed are kept ready in the background, so one shows at its latest message in about a tenth of a second instead of up to a second, and it always matches what's saved, even after another window changed it. Long threads scroll and jump without blank gaps, and open with their latest messages and Load earlier messages at the top; costs, the minimap and jumps to an older message still cover the whole thread",
-			"The composer styles markdown as you type: bold, code, headings, lists, quotes, links and strikethrough show in place with their markers faint, and what's sent is exactly what you typed",
-			"The MCP and Rules panel, and any rule, workflow, skill or hook opened in it, has a full-screen button that opens it as a page; Back goes from the item to its panel tab, then to where you were. In one view a task folds even while you're in one of its threads",
-			"Switching threads no longer re-reads your whole history, and finding one thread reads just that thread: the thread list is kept between switches and isn't re-sent to the panel, history no longer opens every thread's file on each read (slow on Windows), and opening a thread no longer re-saves its model. A skills folder holding a stray file such as .DS_Store no longer breaks Cline's skill tools",
-			"Settings › About › Copy open timings copies how long your recent thread switches took, step by step, to paste into a bug report",
-			"MCP: when a McpServerStart hook starts a server, Cline gives it time to come up, trying again after 1, 3 and 7 seconds before showing the error, and changing MCP settings no longer restarts the servers you didn't change",
-			"Faster: settling or stashing a whole task is instant and syncs to your other windows, ＋ always takes you home at once, the task page shows new threads as they start, and threads working in the background no longer open files in your editor",
-			"Workspaces: mm workspaces with git submodules work (submodules are set up all the way down), changes inside nested submodules show in the diff, are copied home and warned about before removal, and Cline asks mm which modules a workspace has (mm modules --json), so it always agrees with mm. Turning worktrees on is one pick that saves at once, every off message names the setting that's off and links to it, and a folder with .mm.json or .mmrc offers Use mm. Worktrees work on Windows when VS Code spells the drive letter differently from git, a worktree gets only the submodules your workspace has set up (one you can't fetch is left unset instead of stopping everything), Settings shows the folder and config file mm runs with, and removing a worktree names any local submodule branch it would lose. A worktree that can't be made or read, or an mm.js too old to answer, says why and offers the fix",
-			"Task worktrees: a task can own one worktree that all its threads share (pick New worktree for this task), while a thread can still take a private one for a separate attempt. Copy home, switch, undo and remove live on the task page, automation steps share the task's worktree by default, and restoring a checkpoint is refused where other threads would lose their edits",
-			"Safer removal: removing a worktree, settling, upstream's Worktrees view, deleting a task and mm free all check every Git repository inside it and warn, in plain words, about branches, stashes or commits that exist nowhere else and about unsaved editors; a warning only counts as confirmed if nothing changed since you saw it",
-			"Delete a task with all its threads (or just the task) from ⋯ › Delete task…; it first lists what stops and what's lost, and removes nothing unless everything can go",
-			"Automation arguments are chips in the composer, one field each (Tab between them); text or attachments under them are the run's context, given to every thread or only where {{context}} is; a For each step runs the following steps once per item, each in its own task with its own automation thread, and retries only the items that didn't finish",
-			"A proposed change to a workflow, skill, rule, hook or note shows the full diff, or the whole file with the changes marked, with nothing folded; it opens on the first change and Next and Previous move between changes. A one-line change to a file with Windows line endings or front matter no longer shows as the whole file replaced. Keep leaves the rest of the file byte for byte, so a switched-off skill stays off",
-			"The minimap is now modelled on T3 Code's: one line per turn on the chat's left edge; hover for a preview, click to jump, scroll over it to scroll the chat. The chat follows a streaming reply instead of catching up when it ends, and the task and thread ⋯ menus say why an item is unavailable",
-			"Fixes: Azure keys reach the model list and connection test, and API Management keys can go in their own header; accepting notes never fails on an older card; worktree settings show again in Settings › Tools (they were hidden behind an upstream rollout); a reply that comes back as reasoning only is asked for its answer once, then explained instead of ending silently; a retried or cut-off reply no longer leaves Thinking open or repeats it; reasoning a model sends as <think> tags shows as Thinking, not in the answer; subagent cost is counted once per batch; an edit whose real location is outside the thread's folder, such as through a symlink, always asks",
+		builds: "test builds fork.64–82",
+		date: "2026-12-03",
+		features: [
+			{
+				heading: "Skillsets",
+				notes: [
+					"Share rules, hooks, skills, workflows and automations as one .skillset.zip, picked by search and kind on the Share a skillset page",
+					"Add one from Skills › Add skillset…, or hold Shift and drop it on Cline. New items arrive switched off, hooks are marked Runs code, and Remove all takes a set back out",
+					"A name that's already taken asks what to do: Keep both (the new one becomes name-2), Replace, or Skip",
+					"The Skills list marks items that share a name across places, with Keep this one and Rename…",
+				],
+			},
+			{
+				heading: "Cline proposes skills, workflows, rules, hooks and automations",
+				notes: [
+					"Make a skill: ask, type /skill, or pick Make a skill… from a thread's ⋯ menu. The draft lands in the turn's review row to edit and Keep",
+					"Cline can propose new or changed rules, hooks and automations there too. A hook stays off unless you pick Keep and turn on; an automation that isn't valid can't be kept and says why",
+					"A proposed change shows the full diff with nothing folded. Next and Previous move between changes, and Keep leaves the rest of the file byte for byte",
+				],
+			},
+			{
+				heading: "Automations",
+				notes: [
+					"Build one on a canvas of connected steps, or describe it and Cline drafts it. Start it with /name. They replace Scripts",
+					"Steps: prompt threads with their own models, threads that run together, Ask you, For each, and find or open a task for a ticket",
+					"A run is one thread in your list, with a pill per step and its step threads under it. It pauses, resumes after a restart, stops, retries from any step, settles and stashes like any thread",
+					"Arguments are chips in the composer (Tab between them), and text under them is the run's context. A ticket argument fills itself from the thread's or task's tags, or the chip says why it can't",
+					"Steps can name outputs that later steps use ({{steps.research.plan}}), and Change with a prompt… shows its edit as a diff to Keep or Drop",
+					"Threads that run together show as one group under their step, in the run and in the thread list",
+					"Automations open in the MCP and Rules panel like skills and workflows, with a full page and full screen. Back goes to the tab, then to where you were",
+					"The automations chip by the composer shows what's running, what needs you and what failed, and clears failed runs one at a time or all at once",
+				],
+			},
+			{
+				heading: "Faster",
+				notes: [
+					"Opening a thread takes about a tenth of a second instead of up to a second, and always matches what's saved",
+					"Switching threads no longer re-reads your whole history or waits for git, which was slow on Windows",
+					"Long threads open at their latest messages with Load earlier messages at the top. Costs, the minimap and jumps still cover the whole thread",
+					"Settling or stashing a whole task is instant, and ＋ always takes you home at once",
+					"Settings › About › Copy open timings copies how long recent thread switches took, for a bug report",
+				],
+			},
+			{
+				heading: "Markdown in the composer",
+				notes: [
+					"The composer styles markdown as you type, with its markers faint. What's sent is exactly what you typed",
+					"Fenced code in the composer is syntax highlighted",
+					"Your sent messages show as markdown too. Mentions, quotes, copy, edit and search still work",
+					"The rule, workflow, skill and note editors style markdown the same way",
+				],
+			},
+			{
+				heading: "Minimap",
+				notes: [
+					"One line per turn on the chat's left edge. Hover to preview, click to jump, scroll over it to scroll the chat",
+					"No line between the strips, and a narrower gutter gives the chat more room",
+					"The chat follows a streaming reply instead of catching up when it ends",
+				],
+			},
+			{
+				heading: "This thread panel",
+				notes: [
+					"The note button in the thread header opens it: the working folder, branch and changes, side threads, agents, notes, and context and cost. It sits beside the chat when there's room, over it when there isn't. Choose which sections show",
+					"Side threads have their own section. The header's subagents button is gone: Stop, Stop all and each subagent's usage are here, and the panel button counts running subagents",
+					"A thread working outside this workspace shows its yellow folder tag here. While the panel is closed, a dot on its button keeps that in sight",
+					"Settings › Layout › Top bar picks which buttons show above the Cline view. Customize and Account start hidden, and hidden ones stay in the Command Palette",
+				],
+			},
+			{
+				heading: "Workspaces and worktrees",
+				notes: [
+					"A task can own one worktree that all its threads share. A thread can still take its own for a separate attempt",
+					"mm workspaces with git submodules work, nested ones included, and a folder with .mm.json or .mmrc offers Use mm",
+					"Worktrees work on Windows when VS Code and git spell the drive letter differently",
+					"Removing a worktree, settling, deleting a task and mm free warn about branches, stashes or commits that exist nowhere else",
+					"⋯ › Delete task… deletes a task with all its threads, after listing what stops and what's lost",
+				],
+			},
+			{
+				heading: "/side and /btw",
+				notes: [
+					"/side starts a side thread beside the main one. /btw asks a side question, answered above the composer, that you can Keep as a side thread",
+					"Both work while the thread is busy, whichever send key you use",
+					"A side thread can read the main thread and send it a note, and Wrap up drafts one for you",
+				],
+			},
+			{
+				heading: "Notes and About you",
+				notes: [
+					"One review row per turn for notes, About you and skills, with one-click Keep",
+					"About you holds lasting things about you that every thread reads",
+					"Work notes in a thread outside a task offer to file it into one",
+					"A Preview / Edit editor for notes, rules, workflows and skills",
+					"Thread lists show each thread's tags under its title, and new titles say what the thread is about",
+				],
+			},
+			{
+				heading: "Walkthroughs: Ask why",
+				notes: [
+					"Ask why about any lines: hover a line, select lines, turn a line note into a question, or ask about one of Cline's review notes. The answer shows under them and can continue as a side thread",
+					"Update from chat revises the same walkthrough from what you discussed, keeps your notes where they still fit, and marks what changed",
+					"Round up comments turns notes and Ask why threads into PR comments, each tied to a file and lines. Edit, drop or add them; Post asks the thread to post them, and nothing posts without you",
+				],
+			},
+			{
+				heading: "Models",
+				notes: [
+					"Each connection shows what it sends. Pasting a URL or curl fills the form, and picking the OpenAI model behind a deployment fills its prices and limits",
+					"Edit connection and Add models sit above a connection's models. Model defaults fold into the connection, and the Azure api-version shows when it applies",
+					"OpenAI-compatible connections all use the Responses API, and Chat ones move over. Base URLs drop anything after openai/",
+					"Temperature is hidden for reasoning models, and verbosity comes first in a model's More",
+				],
+			},
+			{
+				heading: "MCP",
+				notes: [
+					"When a McpServerStart hook starts a server, Cline tries again after 1, 3 and 7 seconds before showing an error",
+					"Changing MCP settings no longer restarts the servers you didn't change",
+					"The MCP and Rules panel, and anything opened in it, has a full-screen button",
+				],
+			},
+			{
+				heading: "Fixes",
+				notes: [
+					"Azure keys reach the model list and connection test, and API Management keys can go in their own header",
+					"A reply that comes back as reasoning only is asked for its answer once, then explained instead of ending silently",
+					"A retried or cut-off reply no longer leaves Thinking open or repeats it, and <think> tags show as Thinking",
+					"An edit whose real location is outside the thread's folder, such as through a symlink, always asks",
+					"Subagent cost is counted once per batch",
+					"Worktree settings show again in Settings › Tools",
+					"Accepting notes never fails on an older card",
+					"A skills folder holding a stray file such as .DS_Store no longer breaks Cline's skill tools",
+					"Threads working in the background no longer open files in your editor",
+					"A one-line change to a file with Windows line endings or front matter no longer shows as the whole file replaced",
+					"The task and thread ⋯ menus say why an item is unavailable",
+					"Bumped to Cline 4.1.26, which brings GPT-6 on Azure and OpenAI-compatible endpoints and steadier long replies",
+				],
+			},
 		],
 	},
 	{
