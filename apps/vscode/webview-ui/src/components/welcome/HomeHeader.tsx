@@ -1,6 +1,7 @@
 import { EmptyRequest } from "@shared/proto/cline/common"
 import { useEffect, useRef } from "react"
 import ClineLogoSanta from "@/assets/ClineLogoSanta"
+import ClineLogoSantaSnow, { useDarkVscodeTheme } from "@/assets/ClineLogoSantaSnow"
 import ClineLogoVariable from "@/assets/ClineLogoVariable"
 import { registerLogoAnchor, useSkillsetState } from "@/components/skills/skillsetStore"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -8,7 +9,8 @@ import { cn } from "@/lib/utils"
 import { UiServiceClient } from "@/services/grpc-client"
 
 /**
- * The home header's Cline logo (the Santa one in December), at any size. It is
+ * The home header's Cline logo (the Santa one in December: the animated snow-drift Santa on dark
+ * themes, the theme-aware Santa SVG otherwise), at any size. It is
  * also where skillsets get eaten: while one is dropped, the drop layer draws
  * the animated (plain) logo exactly here and this one steps aside.
  */
@@ -17,14 +19,23 @@ export const HomeLogo = ({ className }: { className?: string }) => {
 	const ref = useRef<HTMLDivElement>(null)
 	const eating = useSkillsetState((state) => state.phase !== "idle")
 	useEffect(() => (ref.current ? registerLogoAnchor(ref.current) : undefined), [])
-	const LogoComponent = new Date().getMonth() === 11 ? ClineLogoSanta : ClineLogoVariable
+	const darkTheme = useDarkVscodeTheme()
+	const december = new Date().getMonth() === 11
+	// The snow-drift Santa is light line art with no environment tint, so light themes and
+	// local/staging keep the theme-aware Santa SVG.
+	const snowSanta = december && darkTheme && (!environment || environment === "production")
+	const LogoComponent = december ? ClineLogoSanta : ClineLogoVariable
 	return (
 		<div
 			className={cn("shrink-0", className, eating && "invisible")}
 			data-testid="home-logo"
 			ref={ref}
 			title="Hold Shift and drop a .skillset.zip anywhere on Cline to add its skills">
-			<LogoComponent className="size-full" environment={environment} />
+			{snowSanta ? (
+				<ClineLogoSantaSnow className="size-full" />
+			) : (
+				<LogoComponent className="size-full" environment={environment} />
+			)}
 		</div>
 	)
 }
