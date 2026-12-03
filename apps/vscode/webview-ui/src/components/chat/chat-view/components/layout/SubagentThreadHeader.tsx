@@ -2,23 +2,20 @@ import type { ExtensionState } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { useEffect, useState } from "react"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
-import { SubagentPanelButton } from "@/components/chat/task-header/SubagentPanel"
 import { SessionStatusIcon } from "@/components/inbox/SessionStatusIcon"
 import { openTask, stopSubagent } from "@/components/inbox/sessionActions"
 import { threadStatusLabel } from "@/components/inbox/threadStatus"
 import { useThreadStatuses } from "@/components/inbox/useThreadStatuses"
 import { useOneView } from "@/components/oneView/OneViewContext"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
-import type { LineageRow } from "../../utils/threadUtils"
 
 interface Props {
 	item: HistoryItem
 	view: NonNullable<ExtensionState["subagentView"]>
-	onOpenSubagentPreview?: (row: LineageRow) => void
 }
 
-/** Compact header of a subagent thread: back to parent, the prompt, Stop while live, and the lineage panel. */
-export function SubagentThreadHeader({ item, view, onOpenSubagentPreview }: Props) {
+/** Compact header of a subagent thread: back to parent, the prompt, Stop while live. Its parent is one click back. */
+export function SubagentThreadHeader({ item, view }: Props) {
 	const live = view.status === "running" || view.status === "waiting"
 	// A subagent whose own turn ended can still be waiting on subagents it spawned.
 	const derived = useThreadStatuses()[item.id]
@@ -64,7 +61,6 @@ export function SubagentThreadHeader({ item, view, onOpenSubagentPreview }: Prop
 							{stopState === "stopping" ? "Stopping…" : stopState === "failed" ? "Retry stop" : "Stop"}
 						</button>
 					)}
-					<SubagentPanelButton onOpenPreview={onOpenSubagentPreview} />
 				</div>
 			</div>
 		</div>

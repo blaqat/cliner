@@ -803,16 +803,11 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 											<TaskGroupView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
 										)
 									) : subagentView && currentTaskItem ? (
-										<SubagentThreadHeader
-											item={currentTaskItem}
-											onOpenSubagentPreview={openSubagentDetails}
-											view={subagentView}
-										/>
+										<SubagentThreadHeader item={currentTaskItem} view={subagentView} />
 									) : (
 										task && (
 											<TaskSection
 												messageHandlers={messageHandlers}
-												onOpenSubagentPreview={openSubagentDetails}
 												onOpenTaskGroup={openTaskGroup}
 												task={task}
 											/>
@@ -855,18 +850,9 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 						<TaskGroupView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
 					)
 				) : subagentView && currentTaskItem ? (
-					<SubagentThreadHeader
-						item={currentTaskItem}
-						onOpenSubagentPreview={openSubagentDetails}
-						view={subagentView}
-					/>
+					<SubagentThreadHeader item={currentTaskItem} view={subagentView} />
 				) : task ? (
-					<TaskSection
-						messageHandlers={messageHandlers}
-						onOpenSubagentPreview={openSubagentDetails}
-						onOpenTaskGroup={openTaskGroup}
-						task={task}
-					/>
+					<TaskSection messageHandlers={messageHandlers} onOpenTaskGroup={openTaskGroup} task={task} />
 				) : showSearch ? (
 					<SearchView initialQuery={searchQuery ?? ""} onClose={closeSearch} />
 				) : (

@@ -2,10 +2,11 @@ import { useCallback, useSyncExternalStore } from "react"
 import { MAIN_MIN_WIDTH } from "@/components/oneView/layoutPrefs"
 
 /** The thread panel's sections, in the order they stack. */
-export type PanelSection = "where" | "agents" | "notes" | "context"
-export const PANEL_SECTIONS: readonly PanelSection[] = ["where", "agents", "notes", "context"]
+export type PanelSection = "where" | "side" | "agents" | "notes" | "context"
+export const PANEL_SECTIONS: readonly PanelSection[] = ["where", "side", "agents", "notes", "context"]
 export const PANEL_SECTION_LABEL: Record<PanelSection, string> = {
 	where: "Branch & changes",
+	side: "Side threads",
 	agents: "Agents",
 	notes: "Notes",
 	context: "Context & cost",

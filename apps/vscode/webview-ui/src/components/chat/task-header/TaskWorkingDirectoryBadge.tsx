@@ -1,7 +1,5 @@
 import type { Platform } from "@shared/ExtensionMessage"
 import type { WorkspaceRoot } from "@shared/multi-root/types"
-import { FolderIcon } from "lucide-react"
-import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
 
 /**
  * Normalizes a path for comparison only, with platform-aware semantics that
@@ -61,42 +59,3 @@ export function cwdBasename(p: string, platform: Platform): string {
 	cleaned = cleaned.replace(/\/+$/, "")
 	return cleaned.split("/").pop() || p
 }
-
-/**
- * Persistent task-header chip shown when a task's working directory lies
- * outside the folder(s) open in this window (e.g. a task resumed from the
- * CLI or from another workspace). Cline reads, edits, and runs commands in
- * the task's own cwd, so the mismatch must stay visible for the whole task.
- */
-const TaskWorkingDirectoryBadge: React.FC<{
-	taskCwd?: string
-	workspaceRoots?: WorkspaceRoot[]
-	platform: Platform
-}> = ({ taskCwd, workspaceRoots, platform }) => {
-	if (!isTaskCwdOutsideWorkspace(taskCwd, workspaceRoots ?? [], platform)) {
-		return null
-	}
-	const cwd = (taskCwd ?? "").trim()
-
-	return (
-		<Tooltip>
-			<TooltipContent className="max-w-xs" side="bottom">
-				This task's working directory is {cwd}, which is outside the current workspace. Cline reads and edits files and
-				runs commands there.
-			</TooltipContent>
-			<TooltipTrigger className="flex items-center min-w-0">
-				<div
-					aria-label={`Task working directory ${cwd} is outside the current workspace`}
-					className="mx-1 px-1.5 py-0.25 rounded-full inline-flex items-center gap-1 min-w-0 max-w-32 border border-(--vscode-editorWarning-foreground)/60 text-(--vscode-editorWarning-foreground)"
-					id="task-cwd-badge">
-					<FolderIcon className="shrink-0" size={11} />
-					<span className="text-xs whitespace-nowrap overflow-hidden text-ellipsis min-w-0">
-						{cwdBasename(cwd, platform)}
-					</span>
-				</div>
-			</TooltipTrigger>
-		</Tooltip>
-	)
-}
-
-export default TaskWorkingDirectoryBadge

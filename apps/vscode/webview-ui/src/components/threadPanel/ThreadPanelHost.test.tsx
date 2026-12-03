@@ -17,6 +17,7 @@ const mocks = vi.hoisted(() => ({
 		sendSideThreadNote: vi.fn(async (_request: unknown) => ({})),
 		updateSideThread: vi.fn(async (_request: unknown) => ({})),
 		showTaskWithId: vi.fn(async (_request: unknown) => ({})),
+		stopSubagent: vi.fn(async (_request: unknown) => ({})),
 	},
 }))
 
@@ -27,7 +28,10 @@ vi.mock("@/services/grpc-client", () => ({
 		sendSideThreadNote: (request: unknown) => mocks.rpc.sendSideThreadNote(request),
 		updateSideThread: (request: unknown) => mocks.rpc.updateSideThread(request),
 	},
-	TaskServiceClient: { showTaskWithId: (request: unknown) => mocks.rpc.showTaskWithId(request) },
+	TaskServiceClient: {
+		showTaskWithId: (request: unknown) => mocks.rpc.showTaskWithId(request),
+		stopSubagent: (request: unknown) => mocks.rpc.stopSubagent(request),
+	},
 }))
 vi.mock("@/components/chat/composer/ContextUsageIndicator", () => ({
 	AUTO_COMPACT_PERCENT: 90,
@@ -130,7 +134,7 @@ describe("thread panel", () => {
 			within(column)
 				.getAllByTestId("thread-panel-section")
 				.map((section) => section.dataset.section),
-		).toEqual(["where", "agents", "notes", "context"])
+		).toEqual(["where", "side", "agents", "notes", "context"])
 		expect(within(column).getByText("412k / 1m")).toBeInTheDocument()
 		expect(within(column).getByText("$1.84")).toBeInTheDocument()
 		expect(getSideThreadSlots().room).toBe(true)
@@ -161,7 +165,7 @@ describe("thread panel", () => {
 		fireEvent.click(toggle)
 		const overlay = await screen.findByTestId("thread-panel-overlay")
 		expect(toggle).toHaveAttribute("aria-expanded", "true")
-		expect(within(overlay).getAllByTestId("thread-panel-section")).toHaveLength(4)
+		expect(within(overlay).getAllByTestId("thread-panel-section")).toHaveLength(5)
 		fireEvent.keyDown(overlay, { key: "Escape" })
 		expect(screen.queryByTestId("thread-panel-overlay")).toBeNull()
 		expect(toggle).toHaveAttribute("aria-expanded", "false")
@@ -204,7 +208,7 @@ describe("thread panel", () => {
 		const { unmount } = renderPanel()
 		// The menu stays open while you pick, like a checklist.
 		fireEvent.click(screen.getByTestId("thread-panel-sections-menu"))
-		for (const label of ["Branch & changes", "Agents", "Notes", "Context & cost"]) {
+		for (const label of ["Branch & changes", "Side threads", "Agents", "Notes", "Context & cost"]) {
 			fireEvent.click(screen.getByRole("menuitemcheckbox", { name: label }))
 		}
 		expect(screen.getByText("Every section is turned off.")).toBeInTheDocument()
@@ -213,7 +217,7 @@ describe("thread panel", () => {
 		renderPanel()
 		expect(screen.getByText("Every section is turned off.")).toBeInTheDocument()
 		fireEvent.click(screen.getByRole("button", { name: "Show all sections" }))
-		expect(screen.getAllByTestId("thread-panel-section")).toHaveLength(4)
+		expect(screen.getAllByTestId("thread-panel-section")).toHaveLength(5)
 	})
 
 	it("lists side threads with live status; closed ones wait behind Show more", () => {
@@ -226,6 +230,72 @@ describe("thread panel", () => {
 		expect(screen.getAllByTestId("agent-row")[1]).toHaveTextContent("closed")
 		fireEvent.click(screen.getByRole("button", { name: /New side thread/ }))
 		expect(data.onNewSideThread).toHaveBeenCalled()
+	})
+
+	it("keeps side threads apart from subagents, with each subagent's usage, and badges live subagents on the toggle", () => {
+		const agent = item("main__a", {
+			isSubagent: true,
+			parentTaskId: "main",
+			task: "Find callers",
+			subagentToolCalls: 3,
+			tokensIn: 1000,
+			tokensOut: 200,
+			totalCost: 0.0123,
+		})
+		mocks.state = {
+			...mocks.state,
+			taskHistory: [main, side, closed, agent],
+			sessionStatuses: { side: "running", main__a: "running" },
+		}
+		renderPanel()
+		const sections = screen.getAllByTestId("thread-panel-section")
+		const sideSection = sections.find((section) => section.dataset.section === "side") as HTMLElement
+		const agentsSection = sections.find((section) => section.dataset.section === "agents") as HTMLElement
+		expect(
+			within(sideSection)
+				.getAllByTestId("agent-row")
+				.map((row) => row.dataset.kind),
+		).toEqual(["side"])
+		expect(within(sideSection).getByRole("button", { name: /New side thread/ })).toBeInTheDocument()
+		expect(
+			within(agentsSection)
+				.getAllByTestId("agent-row")
+				.map((row) => row.dataset.kind),
+		).toEqual(["subagent"])
+		expect(within(agentsSection).getByTestId("agent-usage")).toHaveTextContent("3 tools · 1,200 tokens · $0.0123")
+		expect(screen.getByTestId("subagents-badge")).toHaveTextContent("1")
+	})
+
+	it("stops every live subagent at once and says when one couldn't be stopped", async () => {
+		const agents = ["a", "b"].map((id) =>
+			item(`main__${id}`, { isSubagent: true, parentTaskId: "main", task: `Agent ${id}` }),
+		)
+		mocks.state = {
+			...mocks.state,
+			taskHistory: [main, ...agents],
+			sessionStatuses: { main__a: "running", main__b: "running" },
+		}
+		mocks.rpc.stopSubagent.mockRejectedValueOnce(new Error("gone"))
+		vi.spyOn(console, "error").mockImplementation(() => undefined)
+		renderPanel()
+		await act(async () => {
+			fireEvent.click(screen.getByTestId("stop-all-subagents"))
+		})
+		expect(mocks.rpc.stopSubagent).toHaveBeenCalledTimes(2)
+		expect(screen.getByTestId("stop-all-subagents")).toHaveTextContent("Couldn't stop 1. Try again")
+	})
+
+	it("shows the thread's working folder above Branch & changes when it's outside the workspace, and a dot on the toggle while closed", () => {
+		const away = { ...main, cwdOnTaskInitialization: "/work/other/api" }
+		mocks.state = { ...mocks.state, currentTaskItem: away, workspaceRoots: [{ path: "/work/app" }], platform: "darwin" }
+		render(<Chat panel={{ ...data, item: away }} />)
+		const sections = screen.getByTestId("thread-panel-sections")
+		expect(sections.firstElementChild).toBe(screen.getByTestId("thread-panel-cwd"))
+		expect(screen.getByTestId("thread-panel-cwd")).toHaveTextContent("api")
+		expect(screen.getByTestId("thread-panel-cwd")).toHaveTextContent("/work/other/api")
+		expect(screen.queryByTestId("thread-panel-cwd-dot")).toBeNull()
+		fireEvent.click(screen.getByTestId("thread-panel-toggle"))
+		expect(screen.getByTestId("thread-panel-cwd-dot")).toBeInTheDocument()
 	})
 
 	it("opens a side thread beside Main in the column, sends to it, and wraps up with a note you approve", async () => {

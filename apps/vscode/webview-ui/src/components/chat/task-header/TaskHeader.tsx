@@ -2,7 +2,7 @@ import { ClineMessage } from "@shared/ExtensionMessage"
 import { StringArrayRequest, StringRequest } from "@shared/proto/cline/common"
 import React, { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { AutomationGlyph } from "@/components/automations/AutomationRunParts"
-import { buildThreadPath, type LineageRow, threadTitle } from "@/components/chat/chat-view/utils/threadUtils"
+import { buildThreadPath, threadTitle } from "@/components/chat/chat-view/utils/threadUtils"
 import { useBranchTaskSuggestion } from "@/components/chat/composer/BranchTaskSuggestion"
 import { handleMenuKeyDown } from "@/components/chat/composer/menuKeyboard"
 import { TASK_MENU_CLASS, TaskPickerMenu } from "@/components/chat/composer/WherePill"
@@ -21,8 +21,6 @@ import { TaskServiceClient } from "@/services/grpc-client"
 import { getEnvironmentColor } from "@/utils/environmentColors"
 import { Breadcrumb, type Crumb } from "./Breadcrumb"
 import { HeaderIconButton } from "./HeaderIconButton"
-import { SubagentPanelButton } from "./SubagentPanel"
-import TaskWorkingDirectoryBadge from "./TaskWorkingDirectoryBadge"
 import { ThreadTagRow } from "./ThreadTagRow"
 
 const IS_DEV = process.env.IS_DEV === "true"
@@ -31,8 +29,6 @@ interface TaskHeaderProps {
 	task: ClineMessage
 	/** Back to home; the chat keeps running. */
 	onClose: () => void
-	/** Opens a transcript-only subagent from the panel by scrolling to its status row. */
-	onOpenSubagentPreview?: (row: LineageRow) => void
 	/** Opens the task (group) page from its crumb. */
 	onOpenTaskGroup?: (taskGroupId: string) => void
 }
@@ -44,23 +40,14 @@ export function headerTitle(title: string | undefined, firstMessage: string | un
 
 /**
  * One compact row: the breadcrumb path to this thread (home, task, ancestor
- * threads, then the renamable current title) and codicon actions — subagents,
+ * threads, then the renamable current title) and codicon actions — this thread's panel,
  * settle, delete, close — with less frequent actions behind "…". The first
  * message itself is the first bubble of the chat. Context, tokens and cost live
  * in the composer. The thread's tags sit on a compact line below.
  */
-const TaskHeader: React.FC<TaskHeaderProps> = ({ task, onClose, onOpenSubagentPreview, onOpenTaskGroup }) => {
-	const {
-		navigateToWalkthrough,
-		currentBranch,
-		currentTaskItem,
-		environment,
-		workspaceRoots,
-		platform,
-		sessionStatuses,
-		taskHistory,
-		taskGroups,
-	} = useExtensionState()
+const TaskHeader: React.FC<TaskHeaderProps> = ({ task, onClose, onOpenTaskGroup }) => {
+	const { navigateToWalkthrough, currentBranch, currentTaskItem, environment, sessionStatuses, taskHistory, taskGroups } =
+		useExtensionState()
 	// One view: no Home crumb or Close (the list is home); its list toggle leads the header.
 	const oneView = useOneView()
 	const [menuOpen, setMenuOpen] = useState(false)
@@ -150,17 +137,11 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({ task, onClose, onOpenSubagentPr
 							role="img"
 						/>
 					)}
-					<TaskWorkingDirectoryBadge
-						platform={platform}
-						taskCwd={currentTaskItem?.cwdOnTaskInitialization}
-						workspaceRoots={workspaceRoots}
-					/>
 					{/* A worktree thread's branch; it opens the worktree menu (status, copy back, switch, remove). */}
 					<ThreadBranchChip />
 				</div>
 				<div className="flex shrink-0 items-center gap-0.5">
 					<ThreadPanelToggle />
-					<SubagentPanelButton onOpenPreview={onOpenSubagentPreview} />
 					{taskId && (
 						<HeaderIconButton
 							data-testid="settle-task"

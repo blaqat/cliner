@@ -226,19 +226,19 @@ describe("TaskHeader", () => {
 		expect(mocks.deleteTasksWithIds).not.toHaveBeenCalled()
 	})
 
-	it("hides the subagents button without subagents and badges only running ones", () => {
-		const { rerender } = render(<TaskHeader onClose={vi.fn()} task={task} />)
-		expect(screen.queryByTestId("subagents-button")).toBeNull()
-
+	it("has no subagents button or working-folder tag of its own: both live in This thread", () => {
 		const child = item("t1__a", { isSubagent: true, parentTaskId: "t1", task: "explore" })
-		mocks.state = { ...mocks.state, taskHistory: [mocks.state.currentTaskItem, child] }
-		rerender(<TaskHeader onClose={vi.fn()} task={task} />)
-		expect(screen.getByTestId("subagents-button")).toBeInTheDocument()
-		expect(screen.queryByTestId("subagents-badge")).toBeNull()
-
-		mocks.state = { ...mocks.state, sessionStatuses: { t1__a: "running" } }
-		rerender(<TaskHeader onClose={vi.fn()} task={task} />)
-		expect(screen.getByTestId("subagents-badge")).toHaveTextContent("1")
+		mocks.state = {
+			...mocks.state,
+			currentTaskItem: { ...(mocks.state.currentTaskItem as object), cwdOnTaskInitialization: "/elsewhere" },
+			taskHistory: [mocks.state.currentTaskItem, child],
+			sessionStatuses: { t1__a: "running" },
+			workspaceRoots: [{ path: "/work" }],
+			platform: "darwin",
+		}
+		render(<TaskHeader onClose={vi.fn()} task={task} />)
+		expect(screen.queryByTestId("subagents-button")).toBeNull()
+		expect(document.getElementById("task-cwd-badge")).toBeNull()
 	})
 
 	it("keeps copy and the background-chats shortcut in the overflow menu", async () => {

@@ -2,12 +2,14 @@ import * as PopoverPrimitive from "@radix-ui/react-popover"
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
-import type { LineageRow } from "@/components/chat/chat-view/utils/threadUtils"
+import { isStoppable, type LineageRow, needsAttention } from "@/components/chat/chat-view/utils/threadUtils"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
+import { isTaskCwdOutsideWorkspace } from "@/components/chat/task-header/TaskWorkingDirectoryBadge"
 import { type Dock, readDock } from "@/components/oneView/layoutPrefs"
 import { SideThreadColumn } from "@/components/sideThreads/SideThreadColumn"
 import { setPanelRoom, useSideThreadSlots } from "@/components/sideThreads/sideThreadStore"
 import { Popover } from "@/components/ui/popover"
+import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import { PanelSectionsMenu, ROW_ICON_BUTTON_CLASS, ThreadPanelSections, type ThreadUsage } from "./ThreadPanel"
 import {
@@ -19,6 +21,7 @@ import {
 	useThreadPanelPrefs,
 	useThreadPanelUi,
 } from "./threadPanelPrefs"
+import { useSubagentLineage } from "./useSubagentLineage"
 
 export interface ThreadPanelData {
 	item: HistoryItem
@@ -228,22 +231,56 @@ export const ThreadPanelFrame = ({ data, children }: { data?: ThreadPanelData; c
 export const ThreadPanelToggle = () => {
 	const { available, room, overlayOpen } = useThreadPanelUi()
 	const prefs = useThreadPanelPrefs()
+	const { currentTaskItem, workspaceRoots, platform } = useExtensionState()
+	const lineage = useSubagentLineage()
 	const register = useCallback((element: HTMLButtonElement | null) => setThreadPanelUi({ toggle: element }), [])
 	if (!available) return null
 	const shown = room ? prefs.open : overlayOpen
+	// What the old subagents button showed: a count of live subagents, yellow when one needs you.
+	const live = (lineage?.children ?? []).filter(isStoppable)
+	const attention = (lineage?.children ?? []).some(needsAttention)
+	// The working-directory tag lives in the panel; while it's closed, a dot keeps the warning in sight.
+	const cwd = currentTaskItem?.cwdOnTaskInitialization?.trim()
+	const cwdOutside = !!cwd && isTaskCwdOutsideWorkspace(cwd, workspaceRoots, platform)
+	const notes = [
+		live.length > 0 &&
+			(attention ? "a subagent needs you" : `${live.length} subagent${live.length === 1 ? "" : "s"} running`),
+		cwdOutside && `working in ${cwd}, outside this workspace`,
+	].filter(Boolean)
+	const base = shown
+		? "Hide this thread's panel"
+		: "This thread: working folder, branch and changes, side threads, agents, notes, context"
 	return (
 		<HeaderIconButton
 			aria-controls={shown ? PANEL_ID : undefined}
 			aria-expanded={shown}
 			className={cn(shown && "bg-toolbar-hover text-foreground")}
+			data-attention={attention || undefined}
 			data-testid="thread-panel-toggle"
-			icon={shown ? "layout-sidebar-right" : "layout-sidebar-right-off"}
+			icon="note"
 			label={shown ? "Hide this thread's panel" : "Show this thread's panel"}
 			onClick={() => (room ? prefs.setOpen(!prefs.open) : setThreadPanelUi({ overlayOpen: !overlayOpen }))}
 			ref={register}
-			tooltip={
-				shown ? "Hide this thread's panel" : "This thread: branch and changes, side threads and agents, notes, context"
-			}
-		/>
+			tooltip={notes.length ? `${base} · ${notes.join(" · ")}` : base}>
+			{live.length > 0 ? (
+				<span
+					className={cn(
+						"absolute -top-1 -right-1 flex h-3.5 min-w-3.5 items-center justify-center rounded-full px-0.75 text-[9px] leading-none font-semibold transition-colors duration-200 motion-reduce:transition-none",
+						attention ? "bg-warning text-(--vscode-editor-background)" : "bg-badge-background text-badge-foreground",
+					)}
+					data-testid="subagents-badge">
+					{live.length}
+				</span>
+			) : (
+				cwdOutside &&
+				!shown && (
+					<span
+						aria-hidden
+						className="absolute top-0 right-0 size-1.5 rounded-full bg-(--vscode-editorWarning-foreground)"
+						data-testid="thread-panel-cwd-dot"
+					/>
+				)
+			)}
+		</HeaderIconButton>
 	)
 }

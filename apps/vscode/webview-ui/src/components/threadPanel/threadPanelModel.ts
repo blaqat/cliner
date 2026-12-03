@@ -38,6 +38,19 @@ export interface AgentRow {
 	previewOnly?: boolean
 	parentTaskId?: string
 	cost?: number
+	toolCalls?: number
+	tokens?: number
+}
+
+/** Side threads and side questions go in the Side threads section; subagents and step threads in Agents. */
+export function isSideRow(row: AgentRow): boolean {
+	return row.kind === "side" || row.kind === "btw"
+}
+
+/** "12 tools · 34,000 tokens · $0.0123" for a subagent that has done some work, else undefined. */
+export function agentUsage(row: AgentRow): string | undefined {
+	if (!row.tokens && !row.toolCalls) return undefined
+	return `${row.toolCalls ?? 0} tools · ${(row.tokens ?? 0).toLocaleString()} tokens · $${(row.cost ?? 0).toFixed(4)}`
 }
 
 /** Side threads (any kind) forked from this thread, an automation's step threads, plus its subagents, newest activity first. */
@@ -70,6 +83,8 @@ export function buildAgentRows(
 		previewOnly: row.previewOnly,
 		parentTaskId: row.parentTaskId,
 		cost: row.cost,
+		toolCalls: row.toolCalls,
+		tokens: row.tokens,
 	}))
 	return [...sides, ...agents].sort((a, b) => b.ts - a.ts)
 }
