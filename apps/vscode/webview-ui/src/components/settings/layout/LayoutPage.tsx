@@ -1,10 +1,12 @@
+import { ALWAYS_SHOWN_TOP_BAR_BUTTON, TOP_BAR_BUTTONS, type TopBarButtonId } from "@shared/topBarButtons"
 import { useEffect, useState } from "react"
 import { readDock, writeDock } from "@/components/oneView/layoutPrefs"
 import { useExtensionState } from "@/context/ExtensionStateContext"
+import { cn } from "@/lib/utils"
 import { AdvancedFold } from "../shell/AdvancedFold"
-import { NumberRow, RowStatus, SelectRow, SettingBlock, SettingGroup, ToggleRow } from "../shell/SettingRow"
+import { NumberRow, RowStatus, SelectRow, SettingBlock, SettingGroup, SettingRow, ToggleRow } from "../shell/SettingRow"
 import { useSettingsShell } from "../shell/SettingsShellContext"
-import { findRow } from "../shell/settingsRegistry"
+import { findRow, writeRow } from "../shell/settingsRegistry"
 import { updateSetting } from "../utils/settingsHandlers"
 
 const positiveInteger = (text: string) => {
@@ -88,6 +90,64 @@ export const LayoutPage = () => {
 				</ToggleRow>
 				<ToggleRow rowId="layout.tips" />
 			</SettingGroup>
+			<SettingGroup title="Top bar">
+				<SettingRow rowId="layout.top-bar">
+					<TopBarButtonChecks />
+				</SettingRow>
+			</SettingGroup>
 		</>
+	)
+}
+
+/** A checkbox per title-bar button. Settings stays on: it's how the others come back. */
+const TopBarButtonChecks = () => {
+	const { rows, ctx } = useSettingsShell()
+	const [failure, setFailure] = useState<string>()
+	const row = findRow(rows, "layout.top-bar")
+	if (row?.kind !== "preference") return null
+	const hidden = row.read(ctx) as TopBarButtonId[]
+	const toggle = (id: TopBarButtonId, show: boolean) => {
+		setFailure(undefined)
+		const next = show ? hidden.filter((entry) => entry !== id) : [...hidden, id]
+		writeRow(row, next, ctx, () => setFailure("Couldn't save. Try again."))
+	}
+	return (
+		<div className="mt-2.5">
+			<div
+				aria-label="Top bar buttons"
+				className="grid grid-cols-[repeat(auto-fill,minmax(140px,1fr))] gap-x-3 gap-y-1.5"
+				role="group">
+				{TOP_BAR_BUTTONS.map((button) => {
+					const locked = button.id === ALWAYS_SHOWN_TOP_BAR_BUTTON
+					return (
+						<label
+							className={cn(
+								"flex min-w-0 items-center gap-1.5 text-[12px]",
+								locked ? "cursor-default text-description" : "cursor-pointer text-foreground",
+							)}
+							key={button.id}
+							title={locked ? "Always shown: it's where you turn the others back on." : undefined}>
+							<input
+								checked={locked || !hidden.includes(button.id)}
+								data-testid={`top-bar-button-${button.id}`}
+								disabled={locked}
+								onChange={(event) => toggle(button.id, event.target.checked)}
+								type="checkbox"
+							/>
+							<span aria-hidden className={`codicon codicon-${button.icon} shrink-0 text-[13px]!`} />
+							<span className="min-w-0 truncate">{button.label}</span>
+						</label>
+					)
+				})}
+			</div>
+			<div className="mt-1.5 text-[11px] text-description">
+				Settings always shows: it's where you turn the others back on.
+			</div>
+			{failure && (
+				<div className="mt-1 text-[12px] text-error" role="alert">
+					{failure}
+				</div>
+			)}
+		</div>
 	)
 }

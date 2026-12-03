@@ -130,36 +130,43 @@
 			{
 				"command": "cline.plusButtonClicked",
 				"title": "New Task",
+				"category": "Cline",
 				"icon": "$(add)"
 			},
 			{
 				"command": "cline.mcpButtonClicked",
 				"title": "MCP Servers",
+				"category": "Cline",
 				"icon": "$(server)"
 			},
 			{
 				"command": "cline.rulesButtonClicked",
 				"title": "Rules & Workflows",
+				"category": "Cline",
 				"icon": "$(book)"
 			},
 			{
 				"command": "cline.marketplaceButtonClicked",
 				"title": "Customize",
+				"category": "Cline",
 				"icon": "$(wrench)"
 			},
 			{
 				"command": "cline.historyButtonClicked",
 				"title": "History",
+				"category": "Cline",
 				"icon": "$(history)"
 			},
 			{
 				"command": "cline.accountButtonClicked",
 				"title": "Account",
+				"category": "Cline",
 				"icon": "$(account)"
 			},
 			{
 				"command": "cline.settingsButtonClicked",
 				"title": "Settings",
+				"category": "Cline",
 				"icon": "$(settings-gear)"
 			},
 			{
@@ -279,32 +286,32 @@
 				{
 					"command": "cline.plusButtonClicked",
 					"group": "navigation@1",
-					"when": "view == claude-dev.SidebarProvider"
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.newTask"
 				},
 				{
 					"command": "cline.mcpButtonClicked",
 					"group": "navigation@2",
-					"when": "view == claude-dev.SidebarProvider"
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.mcp"
 				},
 				{
 					"command": "cline.rulesButtonClicked",
 					"group": "navigation@3",
-					"when": "view == claude-dev.SidebarProvider"
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.rules"
 				},
 				{
 					"command": "cline.marketplaceButtonClicked",
 					"group": "navigation@4",
-					"when": "view == claude-dev.SidebarProvider"
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.customize"
 				},
 				{
 					"command": "cline.historyButtonClicked",
 					"group": "navigation@5",
-					"when": "view == claude-dev.SidebarProvider"
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.history"
 				},
 				{
 					"command": "cline.accountButtonClicked",
 					"group": "navigation@6",
-					"when": "view == claude-dev.SidebarProvider"
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.account"
 				},
 				{
 					"command": "cline.settingsButtonClicked",

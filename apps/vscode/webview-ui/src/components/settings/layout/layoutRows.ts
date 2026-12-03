@@ -1,7 +1,9 @@
+import { DEFAULT_HIDDEN_TOP_BAR_BUTTONS, normalizeHiddenTopBarButtons, type TopBarButtonId } from "@shared/topBarButtons"
 import { updateAutoApproveSettings } from "@/components/chat/auto-approve-menu/AutoApproveSettingsAPI"
 import { detectMetaKeyChar, detectOS } from "@/utils/platformUtils"
 import { DEFAULT_TOAST_SECONDS } from "../../toasts/threadToastRules"
 import { preference, stored } from "../shell/rowFactories"
+import { updateSetting } from "../utils/settingsHandlers"
 export const LAYOUT_ROWS = [
 	preference<boolean>({
 		id: "layout.toasts.system",
@@ -49,5 +51,15 @@ export const LAYOUT_ROWS = [
 		id: "layout.tips",
 		label: "Feature tips",
 		description: "Rotating tips while Cline is thinking.",
+	}),
+	preference<TopBarButtonId[]>({
+		id: "layout.top-bar",
+		label: "Top bar buttons",
+		description: "Which buttons show above the Cline view. Hidden ones stay in the Command Palette, such as Cline: History.",
+		aliases: ["title bar", "toolbar", "new task", "mcp", "rules", "customize", "history", "account", "hide button"],
+		defaultValue: () => DEFAULT_HIDDEN_TOP_BAR_BUTTONS,
+		read: (ctx) => normalizeHiddenTopBarButtons(ctx.state.topBarHiddenButtons ?? DEFAULT_HIDDEN_TOP_BAR_BUTTONS),
+		write: (hidden) => updateSetting("topBarHiddenButtons", JSON.stringify(normalizeHiddenTopBarButtons(hidden))),
+		format: (hidden) => (hidden.length ? `${hidden.length} hidden` : "All shown"),
 	}),
 ]

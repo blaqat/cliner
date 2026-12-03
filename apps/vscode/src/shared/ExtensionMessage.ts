@@ -22,6 +22,7 @@ import { Mode } from "./storage/types"
 import { TelemetrySetting } from "./TelemetrySetting"
 import type { TaskGroupSummary } from "./task-groups"
 import type { TerminalEnvironmentWebviewState } from "./terminal-environment"
+import type { TopBarButtonId } from "./topBarButtons"
 import { UserInfo } from "./UserInfo"
 // webview will hold state
 export interface ExtensionMessage {
@@ -275,6 +276,8 @@ export interface ExtensionState {
 	continueAnswerOnActSwitch?: boolean
 	/** One view (beta): the thread list beside the chat instead of a separate home page (default off). */
 	oneViewEnabled?: boolean
+	/** Title-bar buttons the user hid in Settings › Layout (Customize and Account by default). */
+	topBarHiddenButtons?: TopBarButtonId[]
 	banners?: BannerCardData[]
 	welcomeBanners?: BannerCardData[]
 	/** Cline Cloud sessions rollout flag; shows the Settings toggle. */

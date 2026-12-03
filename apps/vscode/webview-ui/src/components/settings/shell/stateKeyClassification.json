@@ -218,6 +218,7 @@
 	"threadToastSeconds": "row:layout.toasts.seconds",
 	"continueAnswerOnActSwitch": "row:agent.continue-on-act",
 	"oneViewEnabled": "row:layout.one-view",
+	"topBarHiddenButtons": "row:layout.top-bar",
 	"openTelemetryEnabled": "row:data.reporting.openTelemetryEnabled",
 	"openTelemetryMetricsExporter": "row:data.reporting.openTelemetryMetricsExporter",
 	"openTelemetryLogsExporter": "row:data.reporting.openTelemetryLogsExporter",

@@ -20,6 +20,7 @@ import { getExtensionVariant } from "@/services/telemetry/rollout-metadata"
 import { getLatestAnnouncementId } from "@/utils/announcements"
 import { getClineOnboardingModels } from "../models/getClineOnboardingModels"
 import { buildStateTaskHistory } from "./stateTaskHistory"
+import { applyTopBarButtons } from "./topBarButtonsContext"
 
 /**
  * Builds the ExtensionState object to push to the webview.
@@ -79,6 +80,9 @@ export async function getStateToPostToWebview(controller: {
 	const lastDismissedCliBannerVersion = stateManager.getGlobalStateKey("lastDismissedCliBannerVersion") || 0
 	const dismissedBanners = stateManager.getGlobalStateKey("dismissedBanners")
 	const showFeatureTips = stateManager.getGlobalSettingsKey("showFeatureTips")
+	const topBarHiddenButtons = stateManager.getGlobalSettingsKey("topBarHiddenButtons")
+	// Keeps the title bar in step with the stored choice, including one another window saved.
+	applyTopBarButtons(topBarHiddenButtons)
 
 	const localClineRulesToggles = stateManager.getWorkspaceStateKey("localClineRulesToggles")
 	const localWindsurfRulesToggles = stateManager.getWorkspaceStateKey("localWindsurfRulesToggles")
@@ -243,6 +247,7 @@ export async function getStateToPostToWebview(controller: {
 		threadToastSeconds: stateManager.getGlobalSettingsKey("threadToastSeconds"),
 		continueAnswerOnActSwitch: stateManager.getGlobalSettingsKey("continueAnswerOnActSwitch"),
 		oneViewEnabled: stateManager.getGlobalSettingsKey("oneViewEnabled"),
+		topBarHiddenButtons,
 		banners,
 		welcomeBanners,
 		openAiCodexIsAuthenticated,

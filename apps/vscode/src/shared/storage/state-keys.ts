@@ -18,6 +18,7 @@ import type { ModelProfile, ProfilesMigrationState, ThreadSelectionStamp } from 
 import { GlobalInstructionsFile } from "@shared/remote-config/schema"
 import { Mode } from "@shared/storage/types"
 import { TelemetrySetting } from "@shared/TelemetrySetting"
+import { DEFAULT_HIDDEN_TOP_BAR_BUTTONS, type TopBarButtonId } from "@shared/topBarButtons"
 import { UserInfo } from "@shared/UserInfo"
 import { LanguageModelChatSelector } from "vscode"
 import type { TerminalEnvironmentSettings } from "../terminal-environment"
@@ -378,6 +379,8 @@ const USER_SETTINGS_FIELDS = {
 	continueAnswerOnActSwitch: { default: true as boolean },
 	// One view (beta): the thread list sits beside the chat instead of on a separate home page.
 	oneViewEnabled: { default: false as boolean },
+	// Title-bar buttons the user hid (Settings › Layout). Customize and Account start hidden.
+	topBarHiddenButtons: { default: DEFAULT_HIDDEN_TOP_BAR_BUTTONS as TopBarButtonId[] },
 
 	// OpenTelemetry configuration
 	openTelemetryEnabled: { default: true as boolean },

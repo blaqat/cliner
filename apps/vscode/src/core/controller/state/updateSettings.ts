@@ -3,6 +3,7 @@ import { Empty } from "@shared/proto/cline/common"
 import { PlanActMode, McpDisplayMode as ProtoMcpDisplayMode, UpdateSettingsRequest } from "@shared/proto/cline/state"
 import { TelemetrySetting } from "@shared/TelemetrySetting"
 import { applyTerminalEnvironmentPatch } from "@shared/terminal-environment"
+import { normalizeHiddenTopBarButtons } from "@shared/topBarButtons"
 import { ClineEnv } from "@/config"
 import { McpDisplayMode } from "@/shared/McpDisplayMode"
 import { Logger } from "@/shared/services/Logger"
@@ -10,6 +11,7 @@ import { telemetryService } from "../../../services/telemetry"
 import { BrowserSettings as SharedBrowserSettings } from "../../../shared/BrowserSettings"
 import { Controller } from ".."
 import { accountLogoutClicked } from "../account/accountLogoutClicked"
+import { applyTopBarButtons } from "./topBarButtonsContext"
 
 /**
  * Updates multiple extension settings in a single request
@@ -311,6 +313,13 @@ export async function updateSettings(controller: Controller, request: UpdateSett
 		}
 		if (request.oneViewEnabled !== undefined) {
 			controller.stateManager.setGlobalState("oneViewEnabled", request.oneViewEnabled)
+		}
+		if (request.topBarHiddenButtons !== undefined) {
+			const ids: unknown = JSON.parse(request.topBarHiddenButtons)
+			if (!Array.isArray(ids)) throw new Error("Top bar buttons must be a list of button ids.")
+			const hidden = normalizeHiddenTopBarButtons(ids)
+			controller.stateManager.setGlobalState("topBarHiddenButtons", hidden)
+			applyTopBarButtons(hidden)
 		}
 		if (request.threadToastSeconds !== undefined) {
 			if (!Number.isInteger(request.threadToastSeconds) || request.threadToastSeconds < 1) {

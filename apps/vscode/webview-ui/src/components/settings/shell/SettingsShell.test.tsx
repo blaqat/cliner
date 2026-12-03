@@ -631,6 +631,21 @@ describe("Phase 7 pages", () => {
 		fireEvent.click(screen.getByRole("radio", { name: "Classic" }))
 		expect(mocks.update).toHaveBeenCalledWith("oneViewEnabled", false)
 	})
+	it("has a checkbox per top-bar button, Customize and Account off by default, Settings always on", () => {
+		renderShell("layout")
+		const checks = within(row("layout.top-bar") as HTMLElement)
+		expect(checks.getByTestId("top-bar-button-customize")).not.toBeChecked()
+		expect(checks.getByTestId("top-bar-button-account")).not.toBeChecked()
+		expect(checks.getByTestId("top-bar-button-history")).toBeChecked()
+		expect(checks.getByTestId("top-bar-button-settings")).toBeChecked()
+		expect(checks.getByTestId("top-bar-button-settings")).toBeDisabled()
+		expect(within(row("layout.top-bar") as HTMLElement).queryByText("Changed")).toBeNull()
+
+		fireEvent.click(checks.getByTestId("top-bar-button-history"))
+		expect(mocks.update).toHaveBeenLastCalledWith("topBarHiddenButtons", '["customize","history","account"]')
+		fireEvent.click(checks.getByTestId("top-bar-button-account"))
+		expect(mocks.update).toHaveBeenLastCalledWith("topBarHiddenButtons", '["customize"]')
+	})
 	it("keeps workspace environment editing inside Terminal Advanced", () => {
 		renderShell("tools")
 		fireEvent.click(within(row("tools.terminal")!).getByRole("button", { name: /Advanced/ }))

@@ -303,6 +303,7 @@ message Settings {
   optional string global_script_toggles = 1197;
   optional bool continue_answer_on_act_switch = 1198;
   optional bool one_view_enabled = 1199;
+  optional string top_bar_hidden_buttons = 1200;
 }
 
 message State {
@@ -473,6 +474,8 @@ message UpdateSettingsRequest {
   optional int32 open_telemetry_log_batch_size = 1082;
   optional int32 open_telemetry_log_batch_timeout = 1083;
   optional int32 open_telemetry_log_max_queue_size = 1084;
+  // Title-bar buttons the user hid, as a JSON array of ids (see src/shared/topBarButtons.ts).
+  optional string top_bar_hidden_buttons = 1130;
 }
 
 // A named profile: a saved model configuration run at a reasoning effort.

@@ -9,6 +9,7 @@ import { OnboardingModelGroup, type TerminalProfile } from "@shared/proto/cline/
 import { convertProtoToClineMessage } from "@shared/proto-conversions/cline-message"
 import { convertProtoMcpServersToMcpServers } from "@shared/proto-conversions/mcp/mcp-server-conversion"
 import { fromProtobufModels } from "@shared/proto-conversions/models/typeConversion"
+import { DEFAULT_HIDDEN_TOP_BAR_BUTTONS } from "@shared/topBarButtons"
 import { parseWebviewState, type WebviewStatePayload } from "@shared/webview-state-payload"
 import type React from "react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
@@ -444,6 +445,7 @@ export const ExtensionStateContextProvider: React.FC<{
 		threadToastSeconds: 5,
 		continueAnswerOnActSwitch: true,
 		oneViewEnabled: false,
+		topBarHiddenButtons: DEFAULT_HIDDEN_TOP_BAR_BUTTONS,
 		globalSkillsToggles: {},
 		localSkillsToggles: {},
 
