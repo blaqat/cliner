@@ -266,7 +266,7 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 								label="Save as an automation…"
 								onClick={() => {
 									setMenuOpen(false)
-									saveTaskAsAutomation(group.id, hideTaskGroupView)
+									saveTaskAsAutomation(group.id)
 								}}
 								reason="Start a thread first: its prompt becomes step 1."
 							/>

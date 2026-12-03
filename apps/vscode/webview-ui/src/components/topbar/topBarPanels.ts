@@ -1,11 +1,15 @@
 import { useSyncExternalStore } from "react"
+import type { AutomationBuilderTarget } from "@/components/automations/builderNavigation"
 import type { DocFileTarget } from "@/components/docEditor/DocFileEditor"
 
 /** The panels the view's title bar opens as an overlay (not chat-specific, so not in the composer). */
 export type TopBarPanel = "mcp" | "rules"
 
-/** What the Rules panel shows in place of its list: a rule, workflow or skill, or the share page. */
-export type RulesPanelItem = { kind: "doc"; target: DocFileTarget } | { kind: "share" }
+/** What the Rules panel shows in place of its list: a rule, workflow or skill, an automation, or the share page. */
+export type RulesPanelItem =
+	| { kind: "doc"; target: DocFileTarget }
+	| { kind: "share" }
+	| { kind: "automation"; target: AutomationBuilderTarget }
 
 interface TopBarPanelsState {
 	/** The panel in the overlay. */

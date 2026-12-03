@@ -13,7 +13,6 @@ import { DEFAULT_HIDDEN_TOP_BAR_BUTTONS } from "@shared/topBarButtons"
 import { parseWebviewState, type WebviewStatePayload } from "@shared/webview-state-payload"
 import type React from "react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
-import { closeAutomationBuilder } from "@/components/automations/builderNavigation"
 import {
 	historyPatchesVersion,
 	observeHistory,
@@ -365,7 +364,6 @@ export const ExtensionStateContextProvider: React.FC<{
 		requestedThreadRef.current = undefined
 		setShowAnnouncement(false)
 		openTopBarPanel(null)
-		closeAutomationBuilder()
 		document.dispatchEvent(new Event("cline:home"))
 		setHomePending(true)
 	}, [revealChat])

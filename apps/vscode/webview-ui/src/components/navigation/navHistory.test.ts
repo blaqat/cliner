@@ -7,6 +7,7 @@ import {
 	describeLocation,
 	HOME,
 	jumpToLocation,
+	locationKey,
 	MAX_NAV_ENTRIES,
 	type NavLocation,
 	popLocation,
@@ -244,5 +245,25 @@ describe("panel pages", () => {
 		expect(describeLocation({ kind: "panelItem", panel: "rules", item: { kind: "share" } }, [], []).label).toBe(
 			"Share a skillset",
 		)
+	})
+
+	it("an automation is an item like a workflow: Back goes to its tab, then to where you were", () => {
+		const automation = (path?: string): NavLocation => ({
+			kind: "panelItem",
+			panel: "rules",
+			item: { kind: "automation", target: path ? { path } : {} },
+		})
+		const entries = pushLocation([thread("a")], automation("/w/.clinerules/automations/fix-ticket.md"))
+		expect(entries).toEqual([thread("a"), rules, automation("/w/.clinerules/automations/fix-ticket.md")])
+		expect(popLocation(entries)).toEqual([thread("a"), rules])
+		// A new one and a saved one are different places; two saved ones replace each other.
+		expect(locationKey(automation())).not.toBe(locationKey(automation("/w/a.md")))
+		expect(pushLocation(entries, automation("/w/b.md"))).toEqual([thread("a"), rules, automation("/w/b.md")])
+		expect(describeLocation(automation("/w/.clinerules/automations/fix-ticket.md"), [], [])).toEqual({
+			label: "/fix-ticket",
+			icon: "run-all",
+			detail: "Rules & workflows",
+		})
+		expect(describeLocation(automation(), [], []).label).toBe("New automation")
 	})
 })

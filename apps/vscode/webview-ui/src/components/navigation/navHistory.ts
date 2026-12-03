@@ -1,5 +1,6 @@
 import type { HistoryItem } from "@shared/HistoryItem"
 import type { TaskGroupSummary } from "@shared/task-groups"
+import { builderKey } from "@/components/automations/builderNavigation"
 import { threadTitle } from "@/components/chat/chat-view/utils/threadUtils"
 import { settingsPageForTarget } from "@/components/settings/settingsTargets"
 import { PANEL_TITLES, rulesItemName } from "@/components/topbar/panelHost"
@@ -66,10 +67,16 @@ export function locationKey(location: NavLocation): string {
 		case "panel":
 			return `panel:${location.panel}`
 		case "panelItem":
-			return `panel:${location.panel}:${location.item.kind === "doc" ? `doc:${location.item.target.path}` : "share"}`
+			return `panel:${location.panel}:${panelItemKey(location.item)}`
 		default:
 			return location.kind
 	}
+}
+
+function panelItemKey(item: RulesPanelItem): string {
+	if (item.kind === "doc") return `doc:${item.target.path}`
+	if (item.kind === "automation") return `automation:${builderKey(item.target)}`
+	return "share"
 }
 
 export function sameLocation(a: NavLocation | undefined, b: NavLocation | undefined): boolean {
@@ -226,7 +233,7 @@ export function describeLocation(
 		case "panelItem":
 			return {
 				label: rulesItemName(location.item),
-				icon: location.item.kind === "share" ? "package" : "file",
+				icon: location.item.kind === "share" ? "package" : location.item.kind === "automation" ? "run-all" : "file",
 				detail: PANEL_TITLES[location.panel].title,
 			}
 	}

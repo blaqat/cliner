@@ -77,12 +77,19 @@ function DescribeBox({ onDraft }: { onDraft: (definition: AutomationDefinition, 
 }
 
 /**
- * The automation builder: a sidebar page that edits the name and details, and the steps on a canvas
+ * The automation builder, open as the Rules & workflows panel's item: edits the name and details, and the steps on a canvas
  * (Inputs, the steps, Output; each node edits in an inspector with the composer's model selector,
  * Ask/Act and worktree), shows problems as you go, and writes the readable file on Save. "View file"
  * shows that file; when the panel is wide it sits beside the editor.
  */
-export function AutomationBuilder({ target }: { target: AutomationBuilderTarget }) {
+export function AutomationBuilder({
+	target,
+	onBack = closeAutomationBuilder,
+}: {
+	target: AutomationBuilderTarget
+	/** Back from the builder: to the Automations tab it opened from. */
+	onBack?: () => void
+}) {
 	const { automations, loaded, workspaceDir } = useAutomations({ pollMs: 3000 })
 	const initial = target.path ? automations.find((item) => item.path === target.path) : undefined
 	const [definition, setDefinition] = useState<AutomationDefinition>(() => initial?.definition ?? emptyAutomation())
@@ -251,7 +258,7 @@ export function AutomationBuilder({ target }: { target: AutomationBuilderTarget 
 	if (target.path && !hydrated) {
 		return (
 			<div className="flex flex-1 flex-col overflow-hidden" data-testid="automation-builder">
-				<BuilderHeader title="Automation" />
+				<BuilderHeader onBack={onBack} title="Automation" />
 				<div className="px-4 py-3 text-sm text-description">
 					{loaded ? "This automation can't be opened in the builder: its file has problems." : "Loading…"}
 					{loaded && (
@@ -427,7 +434,7 @@ export function AutomationBuilder({ target }: { target: AutomationBuilderTarget 
 
 	return (
 		<div className="flex flex-1 flex-col overflow-hidden" data-testid="automation-builder">
-			<BuilderHeader title={title}>
+			<BuilderHeader onBack={onBack} title={title}>
 				{path && (
 					<LinkButton className="shrink-0 text-[11px]" onClick={() => setShowPromptEdit(true)}>
 						Change with a prompt…
@@ -498,15 +505,7 @@ function CostLimitField({ value, onChange }: { value: number | undefined; onChan
 	)
 }
 
-function BuilderHeader({
-	title,
-	children,
-	onBack = closeAutomationBuilder,
-}: {
-	title: string
-	children?: React.ReactNode
-	onBack?: () => void
-}) {
+function BuilderHeader({ title, children, onBack }: { title: string; children?: React.ReactNode; onBack: () => void }) {
 	return (
 		<div className="flex min-h-8 items-center gap-1 border-b border-editor-group-border px-2 py-1">
 			<HeaderIconButton icon="arrow-left" label="Back" onClick={onBack} />

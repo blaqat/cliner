@@ -1,4 +1,5 @@
 import { useLayoutEffect, useRef, useSyncExternalStore } from "react"
+import { automationItemName } from "@/components/automations/builderNavigation"
 import { docTitle } from "@/components/docEditor/DocFileEditor"
 import type { RulesPanelItem, TopBarPanel } from "./topBarPanels"
 
@@ -11,9 +12,11 @@ export const PANEL_TITLES: Record<TopBarPanel, { title: string; icon: string; de
 	},
 }
 
-/** The open item's name: a rule's file, a workflow's /command, a skill's folder. */
+/** The open item's name: a rule's file, a workflow's /command, a skill's folder, an automation's /name. */
 export function rulesItemName(item: RulesPanelItem): string {
-	return item.kind === "share" ? "Share a skillset" : docTitle(item.target)
+	if (item.kind === "share") return "Share a skillset"
+	if (item.kind === "automation") return automationItemName(item.target)
+	return docTitle(item.target)
 }
 
 // One element per panel that its content renders into. It's moved into whichever slot shows the

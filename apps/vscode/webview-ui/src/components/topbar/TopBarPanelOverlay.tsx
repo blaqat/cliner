@@ -1,7 +1,6 @@
 import * as DialogPrimitive from "@radix-ui/react-dialog"
 import { useEffect, useLayoutEffect, useRef } from "react"
 import { createPortal } from "react-dom"
-import { openAutomationBuilder } from "@/components/automations/builderNavigation"
 import McpServersPanel from "@/components/chat/composer/McpServersPanel"
 import { HEADER_ICON_BUTTON_CLASS } from "@/components/chat/task-header/HeaderIconButton"
 import ClineRulesPanel from "@/components/cline-rules/ClineRulesPanel"
@@ -34,10 +33,6 @@ function PanelContent({ panel, presentation }: { panel: TopBarPanel; presentatio
 	if (panel === "mcp") return <McpServersPanel onOpenSettings={closePanels} />
 	return (
 		<ClineRulesPanel
-			onEditAutomation={(target) => {
-				closePanels()
-				openAutomationBuilder(target)
-			}}
 			onOpenFullPage={presentation === "overlay" ? () => openTopBarPage("rules") : undefined}
 			onUseScript={(name) => {
 				closePanels()

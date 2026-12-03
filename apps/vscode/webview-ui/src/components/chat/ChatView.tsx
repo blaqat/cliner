@@ -7,7 +7,6 @@ import { BooleanRequest, StringRequest } from "@shared/proto/cline/common"
 import { isUsageRow } from "@shared/transcript-window"
 import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useMount } from "react-use"
-import { AutomationBuilder } from "@/components/automations/AutomationBuilder"
 import { AutomationThreadHeader } from "@/components/automations/AutomationThreadHeader"
 import { collapseAutomationEndings, runForAutomationThread } from "@/components/automations/automationRunView"
 import {
@@ -16,7 +15,6 @@ import {
 	subscribeAutomationJumps,
 	takeAutomationJump,
 } from "@/components/automations/automationThreadActions"
-import { closeAutomationBuilder, useAutomationBuilderTarget } from "@/components/automations/builderNavigation"
 import { useMarkAutomationThreadSeen } from "@/components/automations/useRunSeen"
 import { openTask } from "@/components/inbox/sessionActions"
 import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
@@ -581,12 +579,6 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		if (taskTs !== undefined) setSearchQuery(null)
 	}, [taskTs])
 
-	// The automation builder is a page of its own; opening a thread or a task leaves it.
-	const builderTarget = useAutomationBuilderTarget()
-	useEffect(() => {
-		if (taskTs !== undefined || taskGroupView) closeAutomationBuilder()
-	}, [taskTs, taskGroupView])
-
 	// The task (group) page replaces chat/home in the sidebar.
 	const openTaskGroup = useTaskGroupPageNavigation({
 		taskTs,
@@ -779,17 +771,9 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 						{showNavbar && <Navbar startNewTask={messageHandlers.startNewTask} />}
 						{/* Fixed slots (top, composer, spacer) so the composer never remounts between a new chat and a thread. */}
 						<div
-							className={cn(
-								"flex min-h-0 flex-1 flex-col",
-								isNewChat && !builderTarget ? "justify-end" : "overflow-hidden",
-							)}
+							className={cn("flex min-h-0 flex-1 flex-col", isNewChat ? "justify-end" : "overflow-hidden")}
 							data-testid={isNewChat ? "one-view-new-chat" : "one-view-content"}>
-							{builderTarget ? (
-								<AutomationBuilder
-									key={builderTarget.path ?? (builderTarget.describe ? "describe" : "new")}
-									target={builderTarget}
-								/>
-							) : isNewChat ? (
+							{isNewChat ? (
 								<>
 									<NewChatListToggle />
 									<NewChatHero />
@@ -822,12 +806,12 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 							className={cn(
 								"flex shrink-0 flex-col bg-(--vscode-sidebar-background)",
 								isNewChat && "mx-auto w-full max-w-[680px]",
-								(taskGroupView?.page === "notebook" || builderTarget) && "hidden",
+								taskGroupView?.page === "notebook" && "hidden",
 							)}
 							data-testid="one-view-composer">
 							{composerControls}
 						</footer>
-						<div aria-hidden className={isNewChat && !builderTarget ? "min-h-0 flex-1" : "hidden"} />
+						<div aria-hidden className={isNewChat ? "min-h-0 flex-1" : "hidden"} />
 					</div>
 				</ThreadPanelHost>
 			</OneViewLayout>
@@ -838,12 +822,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		<ChatLayout isHidden={isHidden}>
 			<div className="flex flex-col flex-1 overflow-hidden">
 				{showNavbar && <Navbar startNewTask={messageHandlers.startNewTask} />}
-				{builderTarget ? (
-					<AutomationBuilder
-						key={builderTarget.path ?? (builderTarget.describe ? "describe" : "new")}
-						target={builderTarget}
-					/>
-				) : taskGroupView ? (
+				{taskGroupView ? (
 					taskGroupView.page === "notebook" ? (
 						<NotebookView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
 					) : (
@@ -875,7 +854,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 			<footer
 				className={cn(
 					"bg-(--vscode-sidebar-background) flex flex-col",
-					(showSearch || taskGroupView?.page === "notebook" || builderTarget) && "hidden",
+					(showSearch || taskGroupView?.page === "notebook") && "hidden",
 				)}
 				style={{ gridRow: "2" }}>
 				{composerControls}

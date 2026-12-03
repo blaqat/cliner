@@ -14,7 +14,9 @@ import {
 import { VSCodeLink } from "@vscode/webview-ui-toolkit/react"
 import React, { useEffect, useLayoutEffect, useMemo, useState } from "react"
 import styled from "styled-components"
+import { AutomationBuilder } from "@/components/automations/AutomationBuilder"
 import AutomationsPanel from "@/components/automations/AutomationsPanel"
+import { type AutomationBuilderTarget, builderKey } from "@/components/automations/builderNavigation"
 import { DocFileEditor, DocFileEditorContext, type DocFileTarget } from "@/components/docEditor/DocFileEditor"
 import { NewSkillsStrip } from "@/components/skills/NewSkillsStrip"
 import { ShareSkillsetPage } from "@/components/skills/ShareSkillsetPage"
@@ -33,21 +35,21 @@ import RuleRow from "./RuleRow"
 import RulesToggleList from "./RulesToggleList"
 
 const openRulesDoc = (target: DocFileTarget) => setRulesPanelItem({ kind: "doc", target })
+const openAutomation = (target: AutomationBuilderTarget) => setRulesPanelItem({ kind: "automation", target })
 const closeRulesItem = () => setRulesPanelItem(undefined)
 
 /**
  * Rules, hooks, skills, workflows and automations. Shown in the overlay the view title bar's Rules &
  * workflows button opens, or as a full page; it refreshes from disk while mounted, so it should only
  * be rendered while shown. `onUseScript` is the Automations tab's Run (starts `/name` in the
- * composer); `onEditAutomation` opens the builder. `onOpenFullPage` (overlay only) opens the panel,
- * with its open item, as a full page.
+ * composer). An automation opens in the builder in place of the list, like a rule or a workflow.
+ * `onOpenFullPage` (overlay only) opens the panel, with its open item, as a full page.
  */
 const ClineRulesPanel: React.FC<{
 	onUseScript?: (name: string) => void
-	onEditAutomation?: (target: { path?: string; describe?: boolean }) => void
 	presentation?: "overlay" | "page"
 	onOpenFullPage?: () => void
-}> = ({ onUseScript, onEditAutomation, presentation = "overlay", onOpenFullPage }) => {
+}> = ({ onUseScript, presentation = "overlay", onOpenFullPage }) => {
 	const {
 		globalClineRulesToggles = {},
 		localClineRulesToggles = {},
@@ -78,12 +80,18 @@ const ClineRulesPanel: React.FC<{
 	const isWindows = !isMacOSOrLinux()
 	// A skillset toast's View (or Share…) can ask for a tab before the panel opens; take it once.
 	const [initialRequest] = useState(() => takeSkillsRequest())
-	const [currentView, setCurrentView] = useState<RulesTab>(initialRequest?.tab ?? "rules")
-	// A rule, workflow or skill open in the doc editor, or the Share a skillset page, in place of the
-	// list (Back returns). Kept outside the panel so navigation history can open and close it.
+	// A rule, workflow or skill open in the doc editor, an automation in the builder, or the Share a
+	// skillset page, in place of the list (Back returns). Kept outside the panel so navigation history
+	// can open and close it.
 	const openItem = useRulesPanelItem()
 	const editing = openItem?.kind === "doc" ? openItem.target : undefined
 	const sharing = openItem?.kind === "share"
+	const building = openItem?.kind === "automation" ? openItem.target : undefined
+	const [currentView, setCurrentView] = useState<RulesTab>(building ? "automations" : (initialRequest?.tab ?? "rules"))
+	// An automation opened from elsewhere (a thread's ⋯, Save as an automation) puts Back on its tab.
+	useEffect(() => {
+		if (building) setCurrentView("automations")
+	}, [building])
 	// biome-ignore lint/correctness/useExhaustiveDependencies: once, for the request the panel opened with
 	useLayoutEffect(() => {
 		if (initialRequest?.share) setRulesPanelItem({ kind: "share" })
@@ -463,8 +471,12 @@ const ClineRulesPanel: React.FC<{
 					</div>
 				</div>
 
+				{/* The builder scrolls inside itself (its file view sits beside the editor when wide). */}
+				{building && <AutomationBuilder key={builderKey(building)} onBack={closeRulesItem} target={building} />}
 				{/* Scrollable content area */}
-				<div className="min-h-0 flex-1 overflow-y-auto px-3 pb-3" data-testid="rules-panel-scroll">
+				<div
+					className={cn("min-h-0 flex-1 overflow-y-auto px-3 pb-3", building && "hidden")}
+					data-testid="rules-panel-scroll">
 					{editing && (
 						<DocFileEditor
 							key={editing.path}
@@ -848,7 +860,7 @@ const ClineRulesPanel: React.FC<{
 								</div>
 							</>
 						) : currentView === "automations" ? (
-							<AutomationsPanel onEdit={onEditAutomation} onRun={onUseScript} />
+							<AutomationsPanel onEdit={openAutomation} onRun={onUseScript} />
 						) : null}
 					</div>
 				</div>
