@@ -186,8 +186,31 @@ describe("MiniMap", () => {
 			setup(THREE_TURNS, false)
 			rail().getBoundingClientRect = () => ({ top: 100, height: 20 }) as DOMRect
 			fireEvent.mouseMove(rail(), { clientY: 110 })
-			// 300px chat - 22px from the left edge - 8px margin.
-			expect(screen.getByTestId("chat-minimap-preview").style.width).toBe("270px")
+			// 300px chat - 18px from the left edge - 8px margin.
+			expect(screen.getByTestId("chat-minimap-preview").style.width).toBe("274px")
+		} finally {
+			globalThis.ResizeObserver = original
+		}
+	})
+
+	it("takes a 12px gutter with no rail line, and still shows at 340px", () => {
+		const original = globalThis.ResizeObserver
+		globalThis.ResizeObserver = class {
+			constructor(private readonly callback: ResizeObserverCallback) {}
+			observe() {
+				this.callback([{ contentRect: { width: 340 } } as ResizeObserverEntry], this as never)
+			}
+			disconnect() {}
+			unobserve() {}
+		} as never
+		try {
+			setup(THREE_TURNS, false)
+			const column = screen.getByTestId("chat-minimap")
+			expect(column.className).toContain("w-3")
+			// Only the strips: no vertical line between them.
+			expect(rail().querySelectorAll("span[aria-hidden]:not([data-testid])")).toHaveLength(0)
+			// The whole column is the click target, not just the 2px strips.
+			expect(rail().className).toContain("inset-0")
 		} finally {
 			globalThis.ResizeObserver = original
 		}

@@ -326,7 +326,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 			    left gutter, where the minimap sits, so the minimap's top stays visible and clickable. */}
 			<div
 				className={cn(
-					"absolute top-0 left-[15px] right-0 z-10 pr-[14px] bg-background",
+					"absolute top-0 left-[11px] right-0 z-10 pr-[14px] bg-background",
 					scrolledPastUserMessage && "pb-2",
 				)}>
 				<StickyUserMessage

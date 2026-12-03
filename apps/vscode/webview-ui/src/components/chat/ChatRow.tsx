@@ -127,7 +127,7 @@ const ChatRow = memo(
 		const prevHeightRef = useRef(0)
 
 		const [chatrow, { height }] = useSize(
-			<div className="relative pt-2.5 px-4">
+			<div className="relative pt-2.5 pr-4 pl-3">
 				{message.subagentName && (
 					<button
 						className="mb-1 border-0 bg-transparent p-0 text-[11px] text-link cursor-pointer hover:underline"

@@ -30,8 +30,8 @@ const WIDE_CHAT_WIDTH = 560
 const TOP_INSET = 32
 // Natural spacing between strips; a long thread packs them closer to fit the column.
 const STRIP_SPACING = 8
-// How far the preview starts from the chat's left edge: the 16px column plus a 6px gap.
-const PREVIEW_OFFSET = 22
+// How far the preview starts from the chat's left edge: the 12px column plus a 6px gap.
+const PREVIEW_OFFSET = 18
 
 const ATTENTION_FILL: Record<MinimapAttention, string> = {
 	approval: "bg-warning",
@@ -240,12 +240,12 @@ export const MiniMap = memo(
 			setActive((index) => Math.max(0, Math.min(turns.length - 1, (index ?? current ?? 0) + delta)))
 
 		return (
-			// The column lies over the rows' 16px left padding instead of taking a flex slot, so the
+			// The column lies over the rows' 12px left padding instead of taking a flex slot, so the
 			// chat text doesn't move when the minimap appears or hides. Only the rail and buttons take
 			// the pointer; the rest of the gutter passes clicks and the wheel to the chat.
 			<div
 				className={cn(
-					"group/minimap pointer-events-none absolute inset-y-0 left-0 flex w-4 flex-col items-center justify-center select-none [&>*]:pointer-events-auto",
+					"group/minimap pointer-events-none absolute inset-y-0 left-0 flex w-3 flex-col items-center justify-center select-none [&>*]:pointer-events-auto",
 					width < WIDE_CHAT_WIDTH &&
 						"opacity-60 transition-opacity duration-150 focus-within:opacity-100 hover:opacity-100 motion-reduce:transition-none",
 				)}
@@ -284,7 +284,6 @@ export const MiniMap = memo(
 						onMouseLeave={() => setActive(null)}
 						onMouseMove={(event) => setActive(indexFromPointer(event))}
 						type="button">
-						<span aria-hidden className="absolute inset-y-0 left-[7px] w-px bg-minimap-rail" />
 						{turns.map((turn, index) => {
 							const distance = activeIndex === null ? null : Math.abs(index - activeIndex)
 							const attention = turn.attention && ATTENTION_FILL[turn.attention]
@@ -293,7 +292,7 @@ export const MiniMap = memo(
 								<span
 									aria-hidden
 									className={cn(
-										"absolute left-0.5 h-0.5 w-3 origin-left -translate-y-1/2 rounded-full transition-transform duration-150 motion-reduce:transition-none",
+										"absolute left-0.5 h-0.5 w-2.5 origin-left -translate-y-1/2 rounded-full transition-transform duration-150 motion-reduce:transition-none",
 										attention ?? "bg-description",
 										!attention && (distance === 0 ? "opacity-80" : "opacity-40"),
 										distance === null || distance === 0
@@ -372,7 +371,7 @@ function StepButton({
 			<TooltipTrigger asChild>
 				<button
 					aria-label={label}
-					className="my-1 flex size-4 shrink-0 cursor-pointer items-center justify-center rounded-xs border-0 bg-transparent p-0 text-description opacity-0 transition-opacity duration-150 group-hover/minimap:opacity-100 group-focus-within/minimap:opacity-100 hover:bg-toolbar-hover hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder) disabled:pointer-events-none disabled:cursor-default disabled:opacity-0 motion-reduce:transition-none"
+					className="my-1 flex h-4 w-3 shrink-0 cursor-pointer items-center justify-center rounded-xs border-0 bg-transparent p-0 text-description opacity-0 transition-opacity duration-150 group-hover/minimap:opacity-100 group-focus-within/minimap:opacity-100 hover:bg-toolbar-hover hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder) disabled:pointer-events-none disabled:cursor-default disabled:opacity-0 motion-reduce:transition-none"
 					disabled={target === undefined}
 					onClick={onClick}
 					type="button">

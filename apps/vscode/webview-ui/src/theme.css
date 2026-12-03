@@ -72,8 +72,7 @@
 	--color-description: var(--vscode-descriptionForeground);
 	--color-success: var(--vscode-charts-green);
 	--color-warning: var(--vscode-charts-yellow);
-	/* Minimap + hover widget (semantic tokens so Tailwind classes follow the VS Code theme) */
-	--color-minimap-rail: var(--vscode-panel-border);
+	/* Hover widget, for the minimap preview (semantic tokens so Tailwind classes follow the VS Code theme) */
 	--color-hover-widget: var(--vscode-editorHoverWidget-background);
 	--color-hover-widget-foreground: var(--vscode-editorHoverWidget-foreground);
 	--color-hover-widget-border: var(--vscode-editorHoverWidget-border);
