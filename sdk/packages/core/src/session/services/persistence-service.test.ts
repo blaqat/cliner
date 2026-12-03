@@ -80,6 +80,30 @@ describe("UnifiedSessionPersistenceService", () => {
 	});
 
 	sqliteIt(
+		"gets one session as listSessions shapes it, without listing them all",
+		async () => {
+			const dbDir = mkdtempSync(join(tmpdir(), "get-one-db-"));
+			const sessionsDir = mkdtempSync(join(tmpdir(), "get-one-"));
+			tempDirs.push(dbDir, sessionsDir);
+			const store = new SqliteSessionStore({ sessionsDir: dbDir });
+			stores.push(store);
+			const service = new CoreSessionService(store, {
+				sessionArtifactsDir: sessionsDir,
+			});
+			await createRootSession(service, "sess-a", "first");
+			await createRootSession(service, "sess-b", "second");
+			const listed = (await service.listSessions(10)).find(
+				(row) => row.sessionId === "sess-b",
+			);
+			const list = vi.spyOn(service, "listSessions");
+
+			await expect(service.getSession("sess-b")).resolves.toEqual(listed);
+			await expect(service.getSession("sess-missing")).resolves.toBeUndefined();
+			expect(list).not.toHaveBeenCalled();
+		},
+	);
+
+	sqliteIt(
 		"re-adopts the session row from the on-disk manifest when the DB row is missing",
 		async () => {
 			const dbDir = mkdtempSync(join(tmpdir(), "readopt-row-db-"));

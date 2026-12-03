@@ -521,6 +521,27 @@ export class UnifiedSessionPersistenceService {
 		return await this.adapter.getSession(row.sessionId);
 	}
 
+	/**
+	 * One session, shaped as {@link listSessions} shapes each row (dead-process check, manifest title).
+	 * Looking one session up by listing them all read every session's manifest, ~250 ms per lookup with a
+	 * few hundred sessions on Windows.
+	 */
+	async getSession(sessionId: string): Promise<SessionRow | undefined> {
+		const id = sessionId.trim();
+		if (!id) return undefined;
+		const stored = await this.adapter.getSession(id);
+		const row = stored && (await this.reconcileDeadRunningSession(stored));
+		if (!row) return undefined;
+		const meta = sanitizeMetadata(row.metadata ?? undefined);
+		const manifestTitle = normalizeTitle(
+			await this.manifestStore.readSessionManifestTitle(row.sessionId),
+		);
+		return {
+			...row,
+			metadata: manifestTitle ? { ...(meta ?? {}), title: manifestTitle } : meta,
+		};
+	}
+
 	async listSessions(
 		limit = 200,
 		options: { rootOnly?: boolean } = {},
