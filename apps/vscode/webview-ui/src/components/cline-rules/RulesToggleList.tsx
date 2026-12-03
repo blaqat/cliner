@@ -11,6 +11,7 @@ const RulesToggleList = ({
 	showNoRules,
 	isRemote = false,
 	alwaysEnabledMap = {},
+	footerFor,
 }: {
 	rules: [string, boolean][]
 	toggleRule: (rulePath: string, enabled: boolean) => void
@@ -21,6 +22,8 @@ const RulesToggleList = ({
 	showNoRules: boolean
 	isRemote?: boolean
 	alwaysEnabledMap?: Record<string, boolean>
+	/** A note under a row, by its path. */
+	footerFor?: (rulePath: string, enabled: boolean) => React.ReactNode
 }) => {
 	const gapClasses = {
 		small: "gap-0",
@@ -38,6 +41,7 @@ const RulesToggleList = ({
 						<RuleRow
 							alwaysEnabled={alwaysEnabledMap[rulePath]}
 							enabled={enabled}
+							footer={footerFor?.(rulePath, enabled)}
 							isGlobal={isGlobal}
 							isRemote={isRemote}
 							key={rulePath}

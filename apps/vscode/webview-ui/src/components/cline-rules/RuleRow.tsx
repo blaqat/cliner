@@ -38,7 +38,9 @@ const RuleRow: React.FC<{
 	isRemote?: boolean
 	alwaysEnabled?: boolean
 	onDeleteSkill?: () => void
-}> = ({ rulePath, enabled, isGlobal, toggleRule, ruleType, isRemote = false, alwaysEnabled = false, onDeleteSkill }) => {
+	/** Under the row: a note about this item, such as another place using its name. */
+	footer?: React.ReactNode
+}> = ({ rulePath, enabled, isGlobal, toggleRule, ruleType, isRemote = false, alwaysEnabled = false, onDeleteSkill, footer }) => {
 	const displayName = getDisplayNameFromPath(rulePath)
 	const skillDisplayName = getSkillDisplayNameFromSkillMdPath(rulePath)
 	// Inside the Rules panel, a local file opens in the doc editor; remote ones stay read-only tabs.
@@ -201,6 +203,7 @@ const RuleRow: React.FC<{
 					</Button>
 				</div>
 			</div>
+			{footer}
 		</div>
 	)
 }

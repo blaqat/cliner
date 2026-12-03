@@ -12,7 +12,7 @@ import {
 	ToggleWorkflowRequest,
 } from "@shared/proto/cline/file"
 import { VSCodeLink } from "@vscode/webview-ui-toolkit/react"
-import React, { useEffect, useLayoutEffect, useMemo, useState } from "react"
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react"
 import styled from "styled-components"
 import { AutomationBuilder } from "@/components/automations/AutomationBuilder"
 import AutomationsPanel from "@/components/automations/AutomationsPanel"
@@ -29,6 +29,8 @@ import useRemoteConfigSettings from "@/hooks/useRemoteConfigSettings"
 import { cn } from "@/lib/utils"
 import { FileServiceClient } from "@/services/grpc-client"
 import { isMacOSOrLinux } from "@/utils/platformUtils"
+import { DuplicateNameLine } from "./DuplicateNameLine"
+import { type DuplicateKind, type DuplicatePeer, findDuplicates, type NamedItem } from "./duplicateNames"
 import HookRow from "./HookRow"
 import NewRuleRow from "./NewRuleRow"
 import RuleRow from "./RuleRow"
@@ -135,8 +137,8 @@ const ClineRulesPanel: React.FC<{
 		}
 	}, [currentView, hooksEnabled])
 
-	// Refresh from disk each time the panel opens.
-	useEffect(() => {
+	// Refresh from disk each time the panel opens (and after a rename).
+	const refreshRulesFromDisk = useCallback(() => {
 		FileServiceClient.refreshRules({} as EmptyRequest)
 			.then((response: RefreshedRules) => {
 				// Update state with the response data using all available setters
@@ -172,7 +174,9 @@ const ClineRulesPanel: React.FC<{
 		setLocalCursorRulesToggles,
 		setLocalWindsurfRulesToggles,
 		setLocalWorkflowToggles,
+		setLocalAgentsRulesToggles,
 	])
+	useEffect(() => refreshRulesFromDisk(), [refreshRulesFromDisk])
 
 	// Refresh hooks when hooks tab becomes visible
 	useEffect(() => {
@@ -291,6 +295,44 @@ const ClineRulesPanel: React.FC<{
 	const hasRemoteRules = remoteRules.length > 0
 	const hasRemoteWorkflows = remoteWorkflows.length > 0
 	const hasRemoteSkills = remoteSkills.length > 0
+
+	// Items that share a name across places: each gets a line with Keep this one and Rename….
+	const fileItems = (entries: [string, boolean][], isGlobal: boolean): NamedItem[] =>
+		entries.map(([path, enabled]) => ({ path, isGlobal, enabled }))
+	const duplicates: Record<DuplicateKind, Map<string, DuplicatePeer[]>> = {
+		skill: findDuplicates("skill", [
+			...globalSkills
+				.filter((skill) => !skill.path.startsWith("remote:"))
+				.map((skill) => ({ path: skill.path, isGlobal: true, enabled: skill.enabled })),
+			...localSkills.map((skill) => ({ path: skill.path, isGlobal: false, enabled: skill.enabled })),
+		]),
+		workflow: findDuplicates("workflow", [
+			...fileItems(Object.entries(globalWorkflowToggles || {}) as [string, boolean][], true),
+			...fileItems(localWorkflows, false),
+		]),
+		rule: findDuplicates("rule", [...fileItems(globalRules, true), ...fileItems(localRules, false)]),
+	}
+	const duplicateLine = (kind: DuplicateKind, item: NamedItem) => {
+		const others = duplicates[kind].get(item.path)
+		if (!others?.length) return undefined
+		const setEnabled = (target: NamedItem, enabled: boolean) => {
+			if (kind === "skill") toggleSkill(target.isGlobal, target.path, enabled)
+			else if (kind === "workflow") toggleWorkflow(target.isGlobal, target.path, enabled)
+			else toggleRule(target.isGlobal, target.path, enabled)
+		}
+		return (
+			<DuplicateNameLine
+				item={item}
+				kind={kind}
+				onKeep={() => {
+					if (!item.enabled) setEnabled(item, true)
+					for (const other of others) if (other.enabled) setEnabled(other, false)
+				}}
+				onRenamed={kind === "skill" ? undefined : refreshRulesFromDisk}
+				others={others}
+			/>
+		)
+	}
 
 	// Handle toggle rule using gRPC
 	const toggleRule = (isGlobal: boolean, rulePath: string, enabled: boolean) => {
@@ -596,6 +638,7 @@ const ClineRulesPanel: React.FC<{
 
 									{/* File-based Global Rules */}
 									<RulesToggleList
+										footerFor={(path, enabled) => duplicateLine("rule", { path, isGlobal: true, enabled })}
 										isGlobal={true}
 										listGap="small"
 										rules={globalRules}
@@ -610,6 +653,7 @@ const ClineRulesPanel: React.FC<{
 								<div className="-mb-2.5">
 									<div className="text-sm font-normal mb-2">Workspace Rules</div>
 									<RulesToggleList
+										footerFor={(path, enabled) => duplicateLine("rule", { path, isGlobal: false, enabled })}
 										isGlobal={false}
 										listGap="small"
 										rules={localRules}
@@ -680,6 +724,9 @@ const ClineRulesPanel: React.FC<{
 								<div className="mb-3">
 									<div className="text-sm font-normal mb-2">Global Workflows</div>
 									<RulesToggleList
+										footerFor={(path, enabled) =>
+											duplicateLine("workflow", { path, isGlobal: true, enabled })
+										}
 										isGlobal={true}
 										listGap="small"
 										rules={globalWorkflows}
@@ -694,6 +741,9 @@ const ClineRulesPanel: React.FC<{
 								<div className="-mb-2.5">
 									<div className="text-sm font-normal mb-2">Workspace Workflows</div>
 									<RulesToggleList
+										footerFor={(path, enabled) =>
+											duplicateLine("workflow", { path, isGlobal: false, enabled })
+										}
 										isGlobal={false}
 										listGap="small"
 										rules={localWorkflows}
@@ -827,6 +877,11 @@ const ClineRulesPanel: React.FC<{
 											.map((skill) => (
 												<RuleRow
 													enabled={skill.enabled}
+													footer={duplicateLine("skill", {
+														path: skill.path,
+														isGlobal: true,
+														enabled: skill.enabled,
+													})}
 													isGlobal={true}
 													key={skill.path}
 													rulePath={skill.path}
@@ -848,6 +903,11 @@ const ClineRulesPanel: React.FC<{
 											.map((skill) => (
 												<RuleRow
 													enabled={skill.enabled}
+													footer={duplicateLine("skill", {
+														path: skill.path,
+														isGlobal: false,
+														enabled: skill.enabled,
+													})}
 													isGlobal={false}
 													key={skill.path}
 													rulePath={skill.path}
