@@ -28,6 +28,25 @@ describe("DocEditor", () => {
 		expect(await screen.findByText("Saved")).toBeInTheDocument()
 	})
 
+	it("edits with the composer's styled typing, redrawn as the text changes", () => {
+		const { container } = render(<DocEditor initialMode="edit" label="Note body" onSave={vi.fn()} value="**bold**" />)
+		const box = screen.getByRole("textbox", { name: "Note body" })
+		expect(box).toHaveClass("composer-ss-input")
+		const layer = container.querySelector(".composer-ss-layer")!
+		expect(layer.querySelector(".ss-b")).toHaveTextContent("bold")
+		fireEvent.change(box, { target: { value: "```ts\nconst a = 1\n```" } })
+		expect(layer.textContent).toBe("```tsconst a = 1```")
+		expect(layer.querySelector(".hljs-keyword")).toHaveTextContent("const")
+	})
+
+	it("keeps a plain text box for text that isn't markdown", () => {
+		const { container } = render(
+			<DocEditor initialMode="edit" label="Script" onSave={vi.fn()} plainText value="**not bold**" />,
+		)
+		expect(screen.getByRole("textbox", { name: "Script" })).not.toHaveClass("composer-ss-input")
+		expect(container.querySelector(".composer-ss-layer")).toBeNull()
+	})
+
 	it("formats the selection from the bar", () => {
 		render(<DocEditor initialMode="edit" label="Note body" onSave={vi.fn()} value="word" />)
 		const box = screen.getByRole("textbox", { name: "Note body" }) as HTMLTextAreaElement

@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react"
 import { InlineNotice } from "@/components/common/InlineNotice"
 import MarkdownBlock from "@/components/common/MarkdownBlock"
+import { StyledTextarea } from "@/components/common/StyledTextarea"
 import { Button } from "@/components/ui/button"
 import { cn } from "@/lib/utils"
 import { getCurrentPlatform, modKeyLabel } from "@/utils/platformUtils"
@@ -141,7 +142,8 @@ export interface DocEditorProps {
 /**
  * The doc viewer and editor for every markdown thing Cline keeps (notes,
  * About you, skills, rules, workflows, walkthrough notes). Preview renders the
- * page; Edit swaps the body for a plain text box with a format bar. Front
+ * page; Edit swaps the body for a text box with the composer's styled typing
+ * (markdown styled in place, markers visible) and a format bar. Front
  * matter stays as fields in both. ⌘S saves; Esc goes back to Preview and keeps
  * the unsaved text as a draft, so nothing asks and nothing is lost.
  */
@@ -258,11 +260,12 @@ export function DocEditor({
 				{mode === "edit" && !plainText && <FormatBar compact={compact} onFormat={format} />}
 			</div>
 			{mode === "edit" ? (
-				<textarea
+				<StyledTextarea
 					aria-label={label}
 					autoFocus
+					boxClassName="block w-full rounded-xs border border-solid px-2 py-1.5 font-mono text-xs leading-normal"
 					className={cn(
-						"block w-full resize-none overflow-hidden rounded-xs border border-solid border-input-border bg-input-background px-2 py-1.5 font-mono text-xs leading-normal text-input-foreground outline-none focus:border-(--vscode-focusBorder)",
+						"resize-none overflow-hidden border-input-border outline-none focus:border-(--vscode-focusBorder)",
 						compact ? "min-h-12" : "min-h-32",
 					)}
 					onChange={(event) => change(event.target.value)}
@@ -288,9 +291,11 @@ export function DocEditor({
 							}
 						}
 					}}
+					plain={plainText}
 					ref={textarea}
 					spellCheck={!plainText}
 					value={body}
+					wrapperClassName="rounded-xs bg-input-background"
 				/>
 			) : (
 				<div

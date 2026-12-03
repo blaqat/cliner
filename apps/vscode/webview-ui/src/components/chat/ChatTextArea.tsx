@@ -26,6 +26,7 @@ import { runProblems } from "@/components/automations/willRun"
 import ContextMenu from "@/components/chat/ContextMenu"
 import { CHAT_CONSTANTS } from "@/components/chat/chat-view/constants"
 import SlashCommandMenu from "@/components/chat/SlashCommandMenu"
+import { StyledSourceLayer, useStyledSourceLayer } from "@/components/common/StyledTextarea"
 import Thumbnails from "@/components/common/Thumbnails"
 import { getModeSpecificFields } from "@/components/settings/utils/providerUtils"
 import { getSideThreadSlots } from "@/components/sideThreads/sideThreadStore"
@@ -1410,38 +1411,11 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			[localWorkflowToggles, globalWorkflowToggles, remoteWorkflowToggles, remoteConfigSettings, scriptCommands],
 		)
 
-		const syncHighlightScroll = useCallback(() => {
-			if (!textAreaRef.current || !highlightLayerRef.current) {
-				return
-			}
-			highlightLayerRef.current.scrollTop = textAreaRef.current.scrollTop
-			highlightLayerRef.current.scrollLeft = textAreaRef.current.scrollLeft
-		}, [])
-
-		const updateHighlights = useCallback(() => {
-			if (!textAreaRef.current || !highlightLayerRef.current) {
-				return
-			}
-			const layer = highlightLayerRef.current
-			const text = textAreaRef.current.value
-			try {
-				styledSource.update(layer, text)
-			} catch (error) {
-				// The textarea's text is transparent, so the layer must always show the draft.
-				console.error("Styled source failed; showing plain text", error)
-				layer.textContent = text.replace(/\n$/, "\n\n")
-			}
-			syncHighlightScroll()
-		}, [styledSource, syncHighlightScroll])
-
-		// IME composition text is drawn by the textarea itself until it's committed.
-		const setComposing = useCallback((composing: boolean) => {
-			for (const el of [textAreaRef.current, highlightLayerRef.current]) {
-				if (!el) continue
-				if (composing) el.setAttribute("data-composing", "")
-				else el.removeAttribute("data-composing")
-			}
-		}, [])
+		const {
+			update: updateHighlights,
+			syncScroll: syncHighlightScroll,
+			setComposing,
+		} = useStyledSourceLayer(textAreaRef, highlightLayerRef, styledSource)
 
 		// The whole draft too: becoming an automation draft can leave the text box's own text ("") unchanged.
 		useLayoutEffect(() => {
@@ -1973,16 +1947,11 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 								</div>
 							)}
 						</div>
-						<div
-							className="composer-ss-layer absolute inset-0 whitespace-pre-wrap break-words rounded-xs overflow-hidden"
+						<StyledSourceLayer
+							className="rounded-xs"
 							data-testid="composer-highlight-layer"
 							ref={highlightLayerRef}
 							style={{
-								position: "absolute",
-								pointerEvents: "none",
-								whiteSpace: "pre-wrap",
-								wordWrap: "break-word",
-								overflow: "hidden",
 								fontFamily: "var(--vscode-font-family)",
 								fontSize: "var(--vscode-editor-font-size)",
 								lineHeight: "var(--vscode-editor-line-height)",
