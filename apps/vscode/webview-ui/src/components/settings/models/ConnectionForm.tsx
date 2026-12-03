@@ -1,4 +1,5 @@
 import type { CompatibleConnection, Connection, ConnectionAuth, Header } from "@shared/model-settings"
+import { cleanBaseUrl } from "@shared/model-settings-cleanup"
 import { useState } from "react"
 import { cn } from "@/lib/utils"
 import { settingsConnectionElementId } from "../settingsTargets"
@@ -8,7 +9,6 @@ import {
 	ControlRow,
 	Field,
 	FieldGrid,
-	FoldHeader,
 	Hint,
 	Icon,
 	LinkButton,
@@ -33,6 +33,7 @@ import {
 	versionNotNeeded,
 } from "./modelsView"
 import { type PastedConnection, readPastedConnection } from "./pasteConnection"
+import { SharedDefaults } from "./SharedDefaults"
 
 const AUTH_OPTIONS = [
 	{ value: "keychain", label: "API key" },
@@ -102,10 +103,10 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 	const page = useModelsPage()
 	const { store, managedKey, organization } = page
 	const [authDraft, setAuthDraft] = useState<AuthKind>()
-	const [moreOpen, setMoreOpen] = useState(false)
 	const [error, setError] = useState<string>()
 	const [pendingHeaders, setPendingHeaders] = useState<{ id: string; name: string; value: string }[]>([])
 	const [filled, setFilled] = useState<string>()
+	const [trimmed, setTrimmed] = useState<string>()
 	const [keyHeaderOpen, setKeyHeaderOpen] = useState(false)
 
 	const urlLocked = managedKey("openAiBaseUrl")
@@ -240,7 +241,6 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 		)
 		const change: Partial<CompatibleConnection> = {
 			baseUrl: pasted.baseUrl,
-			...(pasted.apiFormat ? { apiFormat: pasted.apiFormat } : {}),
 			...(pasted.azureApiVersion !== undefined ? { azureApiVersion: pasted.azureApiVersion } : {}),
 			...(keyHeader !== undefined ? { keyHeader } : {}),
 			...(added.length
@@ -279,6 +279,7 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 				setError(saved.message)
 			}
 		}
+		setTrimmed(undefined)
 		setFilled(listWords(pasted.notes))
 		return undefined
 	}
@@ -328,7 +329,21 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 								return "That isn't a URL. It starts with http:// or https://."
 							}
 							setFilled(undefined)
-							return save({ baseUrl: value || null })
+							if (!value) {
+								setTrimmed(undefined)
+								return save({ baseUrl: null })
+							}
+							// Requests add their own path, so the URL stops where they start.
+							const cleaned = cleanBaseUrl(value)
+							setTrimmed(cleaned.baseUrl !== value ? cleaned.baseUrl : undefined)
+							return save({
+								baseUrl: cleaned.baseUrl,
+								...(cleaned.clearApiVersion
+									? { azureApiVersion: null }
+									: cleaned.apiVersion && !connection.azureApiVersion
+										? { azureApiVersion: cleaned.apiVersion }
+										: {}),
+							})
 						}}
 						placeholder="https://gateway.example/v1"
 						value={connection.baseUrl ?? ""}
@@ -337,6 +352,11 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 			</FieldGrid>
 			{filled ? (
 				<Why>Filled from your paste: {filled}.</Why>
+			) : trimmed ? (
+				<Why>
+					Trimmed to <code className="[overflow-wrap:anywhere]">{trimmed}</code>. Cline adds the rest of each request's
+					path itself.
+				</Why>
 			) : (
 				isDraft &&
 				!urlLocked && <Hint>Or paste a URL or curl command from your provider, and the fields it names fill in.</Hint>
@@ -406,21 +426,6 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 					setOpen={setKeyHeaderOpen}
 				/>
 			)}
-			<div className="mt-2">
-				<ControlRow label="API type">
-					<Segmented<"chat" | "responses">
-						label="API type"
-						onChange={(apiFormat) => void save({ apiFormat })}
-						options={[
-							{ value: "chat", label: "Chat" },
-							{ value: "responses", label: "Responses" },
-						]}
-						value={connection.apiFormat}
-						wrap
-					/>
-				</ControlRow>
-			</div>
-
 			<div className="mt-3 flex flex-wrap items-center gap-x-1.5 text-[13px] text-foreground">
 				<span>Custom headers</span>
 			</div>
@@ -536,28 +541,25 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 				</div>
 			)}
 
-			<FoldHeader onToggle={() => setMoreOpen((current) => !current)} open={moreOpen} title="More" />
-			{moreOpen && (
-				<FieldGrid className="mt-0">
-					{azure && (
-						<Field label="Azure API version">
-							<CommitInput
-								disabled={versionLocked}
-								label="Azure API version"
-								mono
-								onCommit={(text) => save({ azureApiVersion: text.trim() || null })}
-								placeholder={
-									versionNotNeeded(connection.baseUrl)
-										? "None needed on the v1 path"
-										: "e.g. 2025-04-01-preview"
-								}
-								value={connection.azureApiVersion ?? ""}
-							/>
-						</Field>
-					)}
-					<RequestTimeoutField connection={connection} onSave={(requestTimeoutMs) => save({ requestTimeoutMs })} />
-				</FieldGrid>
-			)}
+			{/* Shown where they apply, not folded away: Azure's version was the only thing under a More nobody found. */}
+			<FieldGrid>
+				{azure && (
+					<Field label="Azure API version">
+						<CommitInput
+							disabled={versionLocked}
+							label="Azure API version"
+							mono
+							onCommit={(text) => save({ azureApiVersion: text.trim() || null })}
+							placeholder={
+								versionNotNeeded(connection.baseUrl) ? "None needed on the v1 path" : "e.g. 2025-04-01-preview"
+							}
+							value={connection.azureApiVersion ?? ""}
+						/>
+					</Field>
+				)}
+				<RequestTimeoutField connection={connection} onSave={(requestTimeoutMs) => save({ requestTimeoutMs })} />
+			</FieldGrid>
+			{!isDraft && <SharedDefaults connection={connection} />}
 			{isDraft && (urlLocked || (store.state?.settings.connections.length ?? 0) + page.drafts.length > 1) && (
 				<div className="mt-3 flex flex-wrap items-center gap-2">
 					{urlLocked && (

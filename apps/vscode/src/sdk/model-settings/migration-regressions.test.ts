@@ -134,6 +134,41 @@ describe("a moved temperature of 0", () => {
 	})
 })
 
+describe("Responses everywhere", () => {
+	it("moves settings already moved off Chat once, with base URLs cleaned, and leaves later choices alone", async () => {
+		const f = fixture(base(), keys())
+		await f.run()
+		const moved = f.settings()
+		const connection = moved.connections[0]
+		if (connection.kind !== "openai-compatible") throw new Error("expected a compatible connection")
+		connection.apiFormat = "chat"
+		connection.baseUrl = "https://gw.test/team/openai/chat/completions?api-version=2024-10-21"
+		moved.models[0].overrides.apiFormat = "chat"
+		f.data.modelSettingsMigration = { ...f.data.modelSettingsMigration, repairs: ["moved-temperature-0"] }
+		const before = moved.revision
+		await f.run()
+		expect(f.settings().connections[0]).toMatchObject({
+			apiFormat: "responses",
+			baseUrl: "https://gw.test/team/openai",
+			azureApiVersion: "2024-10-21",
+		})
+		expect(f.settings().models[0].overrides).not.toHaveProperty("apiFormat")
+		expect(f.settings().revision).toBe(before + 1)
+		const again = structuredClone(f.settings())
+		;(again.connections[0] as { baseUrl: string }).baseUrl = "https://gw.test/team/openai/v1"
+		f.data.modelSettings = again
+		await f.run()
+		expect(f.settings().connections[0].baseUrl).toBe("https://gw.test/team/openai/v1")
+	})
+	it("a fresh move lands on Responses with the repair already done", async () => {
+		const f = fixture(base(), keys())
+		await f.run()
+		for (const connection of f.settings().connections) expect(connection).toMatchObject({ apiFormat: "responses" })
+		expect(f.journal().repairs).toEqual(["moved-temperature-0", "responses-and-base-urls-1"])
+		expect(f.settings().revision).toBe(0)
+	})
+})
+
 describe("M1: a complete journal is final", () => {
 	it("brings nothing back after delete, key rotation or legacy edits, and writes nothing", async () => {
 		const f = fixture(base(), keys())

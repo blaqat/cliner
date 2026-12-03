@@ -1,5 +1,3 @@
-import type { ApiFormat } from "@shared/model-settings"
-
 /** Azure's own hosts, the same list the SDK sends `api-key` to. */
 const AZURE_HOSTS = [".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"]
 const KEY_HEADERS = ["authorization", "api-key", "x-api-key", "ocp-apim-subscription-key"]
@@ -20,8 +18,6 @@ export const isAzureOpenAiHost = (url: string | null | undefined) => {
 export type PastedConnection = {
 	kind: "azure" | "apim" | "openai" | "gateway"
 	baseUrl: string
-	/** Only when the URL names an endpoint. */
-	apiFormat?: ApiFormat
 	/** A version to set, null to clear one, undefined to leave it. */
 	azureApiVersion?: string | null
 	/** Where the key goes. Undefined leaves it. */
@@ -88,11 +84,6 @@ export function readPastedConnection(text: string): PastedConnection | { problem
 	const pasted: PastedConnection = { kind: "gateway", baseUrl: "", headers: [], rich: curl, notes }
 
 	const endpoint = ENDPOINT.exec(path)?.[1]
-	if (endpoint === "responses") {
-		pasted.apiFormat = "responses"
-	} else if (endpoint === "chat/completions") {
-		pasted.apiFormat = "chat"
-	}
 	const deployment = /^(.*?)\/openai\/deployments\/([^/]+)/.exec(path)
 	if (deployment) {
 		pasted.model = decodeURIComponent(deployment[2])
@@ -142,9 +133,6 @@ export function readPastedConnection(text: string): PastedConnection | { problem
 	}
 	if (deployment) {
 		notes.push("the base URL split from the deployment URL")
-	}
-	if (pasted.apiFormat) {
-		notes.push(pasted.apiFormat === "responses" ? "Responses" : "Chat")
 	}
 
 	for (const header of curl ? curlHeaders(raw) : []) {

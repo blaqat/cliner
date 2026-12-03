@@ -322,7 +322,7 @@ export const Segmented = <T extends string>({
 					key={option.value}
 					onClick={() => !on && onChange(option.value)}
 					role="radio"
-					title={on && inherited ? "From this connection's shared defaults" : undefined}
+					title={on && inherited ? "From this connection's model defaults" : undefined}
 					type="button">
 					{option.label}
 				</button>

@@ -59,9 +59,6 @@ export const keySentIn = (connection: CompatibleConnection): string => {
 	if (!isAzureOpenAiHost(connection.baseUrl)) {
 		return BEARER
 	}
-	if (connection.apiFormat === "chat") {
-		return "api-key"
-	}
 	// Responses sends api-key only where the SDK reshapes an Azure URL: the bare host, /openai, or a deployment.
 	const path = new URL(connection.baseUrl!).pathname.replace(/\/+$/, "")
 	return path === "" || path === "/openai" || /\/openai\/deployments\/[^/]+$/.test(path) ? "api-key" : BEARER
@@ -100,7 +97,6 @@ export const connectionSummary = (connection: Connection, configured: Record<str
 							: "No key"
 	const parts = [key]
 	if (connection.kind === "openai-compatible") {
-		parts.push(connection.apiFormat === "responses" ? "Responses" : "Chat")
 		if (connection.azureApiVersion) {
 			parts.push(`api-version ${connection.azureApiVersion}`)
 		}
@@ -198,7 +194,7 @@ export const connectionProblem = (
 export const listWords = (words: string[]) =>
 	words.length < 2 ? words.join("") : `${words.slice(0, -1).join(", ")} and ${words[words.length - 1]}`
 
-/** "Shared defaults" summary line. */
+/** The "Model defaults" summary line. */
 export const sharedSummary = (defaults: Connection["defaults"]) => {
 	const parts: string[] = []
 	if (defaults.contextWindow != null) {
@@ -384,7 +380,6 @@ export const MORE_FIELD_KEYS: (keyof ModelValues)[] = [
 	"tools",
 	"images",
 	"verbosity",
-	"apiFormat",
 	"maxInputTokens",
 	"thinkingBudgetTokens",
 	"extraBody",

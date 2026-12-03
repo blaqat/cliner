@@ -19,8 +19,8 @@ import { useModelsPage } from "./modelsPageContext"
 import { DEFAULT_OFFERED, levelTitle, STANDARD_LADDER, sharedDefaultsPatch, sharedSummary } from "./modelsView"
 
 /**
- * A connection's defaults: models use these for anything they don't know themselves. They live on the
- * connection, so a change reaches every model that didn't set its own, including ones already added.
+ * A connection's model defaults: models use these for anything they don't know themselves. They live with the
+ * connection's settings, so a change reaches every model that didn't set its own, including ones already added.
  */
 export const SharedDefaults = ({ connection, startOpen }: { connection: Connection; startOpen?: boolean }) => {
 	const { store } = useModelsPage()
@@ -117,7 +117,7 @@ export const SharedDefaults = ({ connection, startOpen }: { connection: Connecti
 				type="button">
 				<Chevron open={open} />
 				<Icon className="text-description" name="settings" />
-				<span className="shrink-0 text-[13px]">Shared defaults</span>
+				<span className="shrink-0 text-[13px]">Model defaults</span>
 				<span className="ml-auto min-w-0 truncate text-[12px] text-description">{sharedSummary(defaults)}</span>
 			</button>
 			{open && (
@@ -150,7 +150,7 @@ export const SharedDefaults = ({ connection, startOpen }: { connection: Connecti
 					</FieldGrid>
 					<GroupHeading>More</GroupHeading>
 					<div>
-						<ControlRow label="Temperature">
+						<ControlRow description="Never sent to GPT-5 or o-series models, which refuse it." label="Temperature">
 							{amountInput("temperature", "Temperature", "Not sent", "w-[96px] text-right")}
 						</ControlRow>
 						{capability("tools", "Can use tools")}

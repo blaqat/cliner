@@ -136,7 +136,8 @@ describe("B1: model info as the editor saves it", () => {
 		})
 		expect(config.knownModels?.m.capabilities).not.toContain("images")
 		const { body } = await wire(config)
-		expect(body).toMatchObject({ max_tokens: 9000, temperature: 0.7 })
+		// Every compatible connection talks Responses now, whatever the old profile used.
+		expect(body).toMatchObject({ max_output_tokens: 9000, temperature: 0.7 })
 	})
 	it("survives lifting shared values to a grouped connection", async () => {
 		const shared = { planModeOpenAiModelInfo: info }

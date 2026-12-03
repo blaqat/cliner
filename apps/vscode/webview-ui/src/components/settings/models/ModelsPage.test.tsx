@@ -78,6 +78,18 @@ const openMore = async (form: ReturnType<typeof within>) => {
 	await flush()
 }
 const savedRow = (id: string) => host.state().settings.models.find((row) => row.id === id)
+/** Model defaults live in the connection's settings: Edit connection, then open the fold. */
+const openModelDefaults = async (id = "gateway") => {
+	const card = within(screen.getByTestId(`connection-${id}`))
+	if (!card.queryByTestId(`connection-form-${id}`)) {
+		fireEvent.click(card.getByRole("button", { name: "Edit connection" }))
+		await flush()
+	}
+	const shared = within(screen.getByTestId(`shared-defaults-${id}`))
+	fireEvent.click(shared.getByRole("button", { name: /Model defaults/ }))
+	await flush()
+	return within(screen.getByTestId(`shared-defaults-${id}`))
+}
 
 const envAvailable = { sol: { available: true }, g54: { available: true }, mini: { available: true }, tuned: { available: true } }
 
@@ -457,14 +469,33 @@ describe("the model form", () => {
 			const options = within(form.getByRole("radiogroup", { name: group })).getAllByRole("radio")
 			expect(options.map((option) => option.textContent)).toEqual(["Yes", "No"])
 		}
-		expect(form.getByLabelText("Temperature")).toBeInTheDocument()
+		// GPT-6 refuses a temperature, so there's none to set; every connection talks Responses, so no API type.
+		expect(form.queryByLabelText("Temperature")).toBeNull()
+		expect(form.queryByRole("radiogroup", { name: "API type" })).toBeNull()
 		expect(form.getByRole("button", { name: "Add param" })).toBeInTheDocument()
 		for (const label of ["Max input tokens", "Thinking budget", "Cache read price", "Cache write price"]) {
 			expect(form.getByLabelText(label)).toBeInTheDocument()
 		}
-		for (const group of ["Streaming", "Prompt cache", "Can read files", "API type"]) {
+		for (const group of ["Streaming", "Prompt cache", "Can read files"]) {
 			expect(form.getByRole("radiogroup", { name: group })).toBeInTheDocument()
 		}
+	})
+
+	it("offers a temperature only to models that take one, and says why a set one isn't sent", async () => {
+		const settings = gatewaySettings()
+		settings.models.find((row) => row.id === "g54")!.overrides.temperature = 0.4
+		setup({ settings, availability: envAvailable })
+		await flush()
+		const tuned = await openModel("tuned")
+		await openMore(tuned)
+		expect(tuned.getByLabelText("Temperature")).toBeInTheDocument()
+		const g54 = await openModel("g54")
+		await openMore(g54)
+		expect(g54.queryByLabelText("Temperature")).toBeNull()
+		expect(g54.getByText(/GPT-5.4 doesn't take a temperature, so the one set here isn't sent/)).toBeInTheDocument()
+		fireEvent.click(g54.getByRole("button", { name: "Clear it" }))
+		await flush()
+		expect(savedRow("g54")?.overrides).not.toHaveProperty("temperature")
 	})
 
 	it("edits write the whole row, keep explicit values, and clear to inherit", async () => {
@@ -560,16 +591,14 @@ describe("the model form", () => {
 	})
 })
 
-describe("shared defaults", () => {
+describe("model defaults", () => {
 	it("models follow; a model's own value shows Changed + Reset; changing the default updates only those that follow", async () => {
 		setup({ settings: gatewaySettings(), availability: envAvailable })
 		await flush()
 		// g54 follows $2/$8; sol set its own $5/$20.
 		expect(within(screen.getByTestId("model-row-g54")).getByText(/\$2 \/ \$8/)).toBeInTheDocument()
 		expect(within(screen.getByTestId("model-row-sol")).getByText(/\$5 \/ \$20/)).toBeInTheDocument()
-		const shared = within(screen.getByTestId("shared-defaults-gateway"))
-		fireEvent.click(shared.getByRole("button", { name: /Shared defaults/ }))
-		await flush()
+		const shared = await openModelDefaults()
 		change("Shared Input", "3", shared)
 		await flush()
 		expect(within(screen.getByTestId("model-row-g54")).getByText(/\$3 \/ \$8/)).toBeInTheDocument()
@@ -604,7 +633,7 @@ describe("shared defaults", () => {
 		await openMore(form)
 		const yes = within(form.getByRole("radiogroup", { name: "Streaming" })).getByRole("radio", { name: "No" })
 		expect(yes).toHaveAttribute("aria-checked", "true")
-		expect(yes).toHaveAttribute("title", "From this connection's shared defaults")
+		expect(yes).toHaveAttribute("title", "From this connection's model defaults")
 	})
 })
 
@@ -866,14 +895,14 @@ describe("secrets", () => {
 		expect(page().getByLabelText("Header value")).toHaveAttribute("type", "text")
 	})
 
-	it("Azure API version only shows for Azure URLs, and only under More", async () => {
+	it("Azure API version shows right in the form for Azure URLs, with no More to open", async () => {
 		setup({ settings: gatewaySettings(), availability: envAvailable })
 		await flush()
 		fireEvent.click(page().getByRole("button", { name: "Edit connection" }))
 		await flush()
 		const form = within(screen.getByTestId("connection-form-gateway"))
-		fireEvent.click(form.getByRole("button", { name: /^More/ }))
-		await flush()
+		expect(form.queryByRole("button", { name: /^More/ })).toBeNull()
+		expect(form.getByLabelText("Request timeout")).toBeInTheDocument()
 		expect(form.queryByLabelText("Azure API version")).toBeNull()
 		change("Base URL", "https://my.openai.azure.com/openai", form)
 		await flush()
@@ -884,9 +913,38 @@ describe("secrets", () => {
 		await flush()
 		// Still set, so it stays where it can be cleared.
 		expect(form.getByLabelText("Azure API version")).toHaveValue("2025-01-01-preview")
-		fireEvent.click(form.getByRole("button", { name: /^More/ }))
+		change("Azure API version", "", form)
 		await flush()
 		expect(form.queryByLabelText("Azure API version")).toBeNull()
+	})
+
+	it("trims a base URL to what requests build on, and says so", async () => {
+		setup({ settings: gatewaySettings(), availability: envAvailable })
+		await flush()
+		fireEvent.click(page().getByRole("button", { name: "Edit connection" }))
+		await flush()
+		const form = within(screen.getByTestId("connection-form-gateway"))
+		change("Base URL", "https://gw.test/team/openai/v1/responses/extra", form)
+		await flush()
+		await flush()
+		expect(host.state().settings.connections[0].baseUrl).toBe("https://gw.test/team/openai/v1")
+		expect(form.getByLabelText("Base URL")).toHaveValue("https://gw.test/team/openai/v1")
+		expect(form.getByText(/Trimmed to/)).toHaveTextContent(
+			"Trimmed to https://gw.test/team/openai/v1. Cline adds the rest of each request's path itself.",
+		)
+		change("Base URL", "https://gw.test/v1", form)
+		await flush()
+		expect(form.queryByText(/Trimmed to/)).toBeNull()
+	})
+
+	it("has no API type to pick: every connection talks Responses", async () => {
+		setup({ settings: gatewaySettings(), availability: envAvailable })
+		await flush()
+		fireEvent.click(page().getByRole("button", { name: "Edit connection" }))
+		await flush()
+		const form = within(screen.getByTestId("connection-form-gateway"))
+		expect(form.queryByRole("radiogroup", { name: "API type" })).toBeNull()
+		expect(form.queryByText("Chat")).toBeNull()
 	})
 })
 
@@ -1370,16 +1428,22 @@ describe("the model switch", () => {
 })
 
 describe("the connection header", () => {
-	it("puts Edit connection under the status, outside the row that opens and closes", async () => {
+	it("keeps the status in the header and Edit connection beside Add models, above the models", async () => {
 		const settings = gatewaySettings()
 		settings.connections[0].auth = { kind: "keychain", secretRef: "settings:v1:connection:gateway:apiKey" }
 		setup({ settings })
 		await flush()
 		const card = screen.getByTestId("connection-gateway")
-		const edit = within(card).getByRole("button", { name: "Edit connection" })
-		expect(edit.closest("button[aria-expanded]")).toBeNull()
-		expect(edit.previousElementSibling).toHaveTextContent("Key missing")
-		expect(edit.parentElement).toHaveClass("flex-col", "items-end")
+		const actions = within(card).getByTestId("connection-actions-gateway")
+		const edit = within(actions).getByRole("button", { name: "Edit connection" })
+		expect(edit.nextElementSibling).toBe(within(actions).getByRole("button", { name: "Add models" }))
+		expect(
+			actions.compareDocumentPosition(within(card).getByTestId("model-row-sol")) & Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy()
+		expect(
+			within(card).getByTestId("connection-summary-gateway").compareDocumentPosition(actions) &
+				Node.DOCUMENT_POSITION_FOLLOWING,
+		).toBeTruthy()
 		expect(page().getAllByText("Key missing")).toHaveLength(1)
 		for (const row of screen.getAllByTestId(/^model-row-/)) {
 			expect(within(row).queryByText("Key missing")).toBeNull()
@@ -1393,12 +1457,10 @@ describe("the connection header", () => {
 		expect(page().getAllByText("Key missing")).toHaveLength(1)
 	})
 
-	it("has Edit connection up top, open or not, and it opens the form", async () => {
+	it("opens and closes the form from Edit connection", async () => {
 		setup({ settings: gatewaySettings(), availability: envAvailable })
 		await flush()
 		const card = () => within(screen.getByTestId("connection-gateway"))
-		fireEvent.click(card().getAllByRole("button")[0])
-		await flush()
 		expect(card().queryByTestId("connection-form-gateway")).toBeNull()
 		fireEvent.click(card().getByRole("button", { name: "Edit connection" }))
 		await flush()
@@ -1459,16 +1521,13 @@ describe("host errors", () => {
 	})
 })
 
-describe("shared defaults", () => {
+describe("model defaults", () => {
 	const open = async () => {
 		const settings = gatewaySettings()
 		settings.connections[0].defaults = { contextWindow: 100000, temperature: 0.5, images: "yes" }
 		setup({ settings, availability: envAvailable })
 		await flush()
-		const shared = within(screen.getByTestId("shared-defaults-gateway"))
-		fireEvent.click(shared.getByRole("button", { name: /Shared defaults/ }))
-		await flush()
-		return within(screen.getByTestId("shared-defaults-gateway"))
+		return openModelDefaults()
 	}
 	const defaults = () => host.state().settings.connections[0].defaults
 
@@ -1676,14 +1735,13 @@ describe("form layout", () => {
 			form.getByLabelText("Context window"),
 			form.getByLabelText("Max output tokens"),
 			form.getByRole("button", { name: /^More/ }),
-			form.getByLabelText("Temperature"),
+			// Verbosity first; GPT-6 takes no temperature, so there's none in between.
+			form.getByRole("radiogroup", { name: "Verbosity" }),
 			form.getByRole("radiogroup", { name: "Streaming" }),
 			form.getByRole("radiogroup", { name: "Prompt cache" }),
 			form.getByLabelText("Cache read price"),
 			form.getByLabelText("Cache write price"),
-			...["Can read files", "Can use tools", "Can see images", "Verbosity", "API type"].map((name) =>
-				form.getByRole("radiogroup", { name }),
-			),
+			...["Can read files", "Can use tools", "Can see images"].map((name) => form.getByRole("radiogroup", { name })),
 			form.getByLabelText("Max input tokens"),
 			form.getByLabelText("Thinking budget"),
 			form.getByText("Extra body params"),
@@ -1696,12 +1754,10 @@ describe("form layout", () => {
 		)
 	})
 
-	it("orders shared defaults like the model form and labels their inputs separately", async () => {
+	it("orders model defaults like the model form and labels their inputs separately", async () => {
 		setup({ settings: gatewaySettings(), availability: envAvailable })
 		await flush()
-		const shared = within(screen.getByTestId("shared-defaults-gateway"))
-		fireEvent.click(shared.getByRole("button", { name: /Shared defaults/ }))
-		await flush()
+		const shared = await openModelDefaults()
 		expectOrder([
 			shared.getByRole("radiogroup", { name: "Shared Reasoning" }),
 			shared.getByText("Price and limits"),
@@ -1866,22 +1922,25 @@ describe("connection and models, grouped", () => {
 	// With one connection, its card starts open.
 	const openCard = async () => () => within(screen.getByTestId("connection-gateway"))
 
-	it("says what the connection sends under its own heading, and models and their defaults under theirs", async () => {
+	it("says what the connection sends under its own heading, and keeps model defaults in the connection's settings", async () => {
 		setup({ settings: gatewaySettings(), availability: envAvailable })
 		await flush()
 		const card = await openCard()
 		const summary = card().getByTestId("connection-summary-gateway")
-		expect(summary).toHaveTextContent("Key from $AI_GATEWAY_KEY, sent as Authorization: Bearer · Responses · 1 header. Edit")
+		expect(summary).toHaveTextContent("Key from $AI_GATEWAY_KEY, sent as Authorization: Bearer · 1 header.")
 		const [connection, models] = [card().getByText("Connection"), card().getByText("Models")]
-		const shared = card().getByTestId("shared-defaults-gateway")
-		// Document order: Connection, its summary, Models, then the defaults every model shares.
+		// Document order: Connection, its summary, then Models. Defaults wait in the connection's settings.
 		expect(connection.compareDocumentPosition(summary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 		expect(summary.compareDocumentPosition(models) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-		expect(models.compareDocumentPosition(shared) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
-		fireEvent.click(within(summary).getByRole("button", { name: "Edit" }))
+		expect(card().queryByTestId("shared-defaults-gateway")).toBeNull()
+		fireEvent.click(card().getByRole("button", { name: "Edit connection" }))
 		await flush()
-		expect(card().getByTestId("connection-form-gateway")).toBeInTheDocument()
+		const form = card().getByTestId("connection-form-gateway")
 		expect(card().queryByTestId("connection-summary-gateway")).toBeNull()
+		const shared = card().getByTestId("shared-defaults-gateway")
+		expect(form.contains(shared)).toBe(true)
+		expect(within(shared).getByRole("button", { name: /Model defaults/ })).toHaveAttribute("aria-expanded", "false")
+		expect(shared.compareDocumentPosition(models) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy()
 	})
 
 	it("says a saved key goes in api-key on an Azure host, and names the deployment's model on its row", async () => {
@@ -1889,7 +1948,6 @@ describe("connection and models, grouped", () => {
 		const connection = settings.connections[0]
 		if (connection.kind !== "openai-compatible") throw new Error("compatible")
 		connection.baseUrl = "https://contoso.openai.azure.com/openai"
-		connection.apiFormat = "chat"
 		connection.auth = { kind: "keychain", secretRef: "settings:v1:connection:gateway:apiKey" }
 		connection.headers = []
 		settings.models[3].catalogModelId = "gpt-4.1"
@@ -1901,7 +1959,7 @@ describe("connection and models, grouped", () => {
 		})
 		await flush()
 		const card = await openCard()
-		expect(card().getByTestId("connection-summary-gateway")).toHaveTextContent("Key sent in the api-key header · Chat.")
+		expect(card().getByTestId("connection-summary-gateway")).toHaveTextContent("Key sent in the api-key header.")
 		expect(within(screen.getByTestId("model-row-tuned")).getByText(/GPT-4\.1/)).toBeInTheDocument()
 	})
 })
@@ -1920,7 +1978,7 @@ describe("pasting into Add connection", () => {
 		expect(connection).toMatchObject({
 			baseUrl: "https://acme-ai.azure-api.net/openai-gw/openai",
 			azureApiVersion: "2024-10-21",
-			apiFormat: "chat",
+			apiFormat: "responses",
 			keyHeader: "Ocp-Apim-Subscription-Key",
 			auth: { kind: "keychain" },
 		})
@@ -1928,7 +1986,7 @@ describe("pasting into Add connection", () => {
 		expect(host.state().settings.models).toMatchObject([{ connectionId: connection.id, upstreamId: "gpt-4o" }])
 		const form = within(screen.getByTestId(`connection-form-${connection.id}`))
 		expect(form.getByText(/Filled from your paste: Azure API Management/)).toHaveTextContent(
-			"API version 2024-10-21, the base URL split from the deployment URL, Chat, your key, sent in Ocp-Apim-Subscription-Key and gpt-4o as its first model.",
+			"API version 2024-10-21, the base URL split from the deployment URL, your key, sent in Ocp-Apim-Subscription-Key and gpt-4o as its first model.",
 		)
 		expect(form.getByText(/Sent in the Ocp-Apim-Subscription-Key header/)).toBeInTheDocument()
 		fireEvent.click(form.getByRole("button", { name: "Change" }))
@@ -2050,8 +2108,6 @@ describe("where the key goes", () => {
 		fireEvent.click(page().getByRole("button", { name: "Edit connection" }))
 		await flush()
 		const form = within(screen.getByTestId("connection-form-gateway"))
-		fireEvent.click(form.getByRole("button", { name: /^More/ }))
-		await flush()
 		expect(form.getByLabelText("Azure API version")).toHaveAttribute("placeholder", "None needed on the v1 path")
 		change("Base URL", "https://acme.azure-api.net/team/openai", form)
 		await flush()

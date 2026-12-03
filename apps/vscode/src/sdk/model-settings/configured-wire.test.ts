@@ -36,7 +36,7 @@ function compatibleConnection(auth: Connection["auth"], headers: Connection["hea
 		id: "connection",
 		name: "Local",
 		kind: "openai-compatible",
-		apiFormat: "chat",
+		apiFormat: "responses",
 		baseUrl: "https://wire.test/v1",
 		azureApiVersion: null,
 		auth,
@@ -184,7 +184,7 @@ describe("keyless and identity connections", () => {
 			{ secrets: noSecrets(), environment: {} },
 		)
 		const { url, headers, body } = await capture(config)
-		expect(url).toBe("https://wire.test/v1/chat/completions")
+		expect(url).toBe("https://wire.test/v1/responses")
 		expect(headers.get("authorization")).toBeNull()
 		expect(headers.get("api-key")).toBeNull()
 		expect(body.model).toBe("local")
@@ -223,15 +223,10 @@ describe("keyless and identity connections", () => {
 })
 
 describe("Azure API version", () => {
-	const configFor = (
-		baseUrl: string,
-		apiFormat: "chat" | "responses",
-		azureApiVersion: string | null = "2025-01-01-preview",
-	) => {
+	const configFor = (baseUrl: string, azureApiVersion: string | null = "2025-01-01-preview") => {
 		const connection = {
 			...compatibleConnection({ kind: "none" }),
 			baseUrl,
-			apiFormat,
 			azureApiVersion,
 		} as Connection
 		return configuredProviderConfig(
@@ -241,7 +236,7 @@ describe("Azure API version", () => {
 		)
 	}
 	it("Responses stays this provider, so OpenAI's built-in tools aren't added to a gateway's requests", async () => {
-		const config = await configFor("https://gw.test/team/openai/deployments/gpt", "responses")
+		const config = await configFor("https://gw.test/team/openai/deployments/gpt")
 		expect(config).toMatchObject({ providerId: "openai-compatible", routingProviderId: "openai-native" })
 		for (const tool of ["image_generation", "web_search"] as const)
 			expect(supportsModelTool({ providerId: config.providerId, modelId: "gpt-6-sol" }, tool), tool).toBe(false)
@@ -250,18 +245,19 @@ describe("Azure API version", () => {
 		expect(body.model).toBe("gpt")
 	})
 	it.each([
-		["https://gw.test/team/openai", "/team/openai/deployments/gpt/chat/completions"],
-		["https://r.openai.azure.com/openai", "/openai/deployments/gpt/chat/completions"],
-		["https://r.openai.azure.com", "/openai/deployments/gpt/chat/completions"],
-		["https://gw.test/team/openai/deployments/fixed", "/team/openai/deployments/fixed/chat/completions"],
-		["https://gw.test/v1", "/v1/chat/completions"],
-	])("adding models to %s posts chat to %s", async (base, path) => {
-		const { url } = await capture(await configFor(base, "chat"))
+		["https://gw.test/team/openai", "/team/openai/responses", "gpt"],
+		["https://r.openai.azure.com/openai", "/openai/responses", "gpt"],
+		["https://r.openai.azure.com", "/openai/responses", "gpt"],
+		["https://gw.test/team/openai/deployments/fixed", "/team/openai/responses", "fixed"],
+		["https://gw.test/v1", "/v1/responses", "gpt"],
+	])("adding models to %s posts to %s as %s", async (base, path, model) => {
+		const { url, body } = await capture(await configFor(base))
 		expect(new URL(url).pathname).toBe(path)
+		expect(body.model).toBe(model)
 	})
 	it("a bare Azure base with no version uses the versionless API", async () => {
-		const { url } = await capture(await configFor("https://r.openai.azure.com/openai", "chat", null))
-		expect(new URL(url).pathname).toBe("/openai/v1/chat/completions")
+		const { url } = await capture(await configFor("https://r.openai.azure.com/openai", null))
+		expect(new URL(url).pathname).toBe("/openai/v1/responses")
 	})
 	it("sends a key as api-key to an Azure host", async () => {
 		const connection = {
@@ -279,7 +275,6 @@ describe("Azure API version", () => {
 		const { headers } = await capture(config)
 		expect(headers.get("api-key")).toBe("azure-key")
 	})
-	const formats = ["chat", "responses"] as const
 	const bases = [
 		"https://r.openai.azure.com/openai/deployments/gpt",
 		"https://r.openai.azure.com/openai",
@@ -288,22 +283,20 @@ describe("Azure API version", () => {
 		"https://r.services.ai.azure.com/models",
 		"https://gateway.test/v1",
 	]
-	for (const apiFormat of formats) {
-		for (const base of bases) {
-			it(`goes in the query string of a ${apiFormat} POST to ${base}`, async () => {
-				const { url } = await capture(await configFor(base, apiFormat))
-				expect(new URL(url).searchParams.get("api-version")).toBe("2025-01-01-preview")
-			})
-		}
-		it(`stays off a ${apiFormat} POST to /openai/v1, which refuses it`, async () => {
-			const { url } = await capture(await configFor("https://r.openai.azure.com/openai/v1", apiFormat))
-			expect(new URL(url).searchParams.has("api-version")).toBe(false)
-		})
-		it(`isn't sent on ${apiFormat} when left blank`, async () => {
-			const { url } = await capture(await configFor("https://gateway.test/v1", apiFormat, null))
-			expect(new URL(url).searchParams.has("api-version")).toBe(false)
+	for (const base of bases) {
+		it(`goes in the query string of a POST to ${base}`, async () => {
+			const { url } = await capture(await configFor(base))
+			expect(new URL(url).searchParams.get("api-version")).toBe("2025-01-01-preview")
 		})
 	}
+	it("stays off a POST to /openai/v1, which refuses it", async () => {
+		const { url } = await capture(await configFor("https://r.openai.azure.com/openai/v1"))
+		expect(new URL(url).searchParams.has("api-version")).toBe(false)
+	})
+	it("isn't sent when left blank", async () => {
+		const { url } = await capture(await configFor("https://gateway.test/v1", null))
+		expect(new URL(url).searchParams.has("api-version")).toBe(false)
+	})
 })
 
 const KEY_LINES = ["authorization", "api-key", "ocp-apim-subscription-key"]
@@ -350,9 +343,9 @@ describe("where an Azure or API Management key goes", () => {
 			effort: "high",
 		})
 	})
-	it("an API Management connection with a locked subscription key and no key sends what it did before", async () => {
+	it("an API Management connection with a locked subscription key and no key sends it alone, on Responses", async () => {
 		expect(await sent(lockedApim, { [lockedRef]: "apim-key" })).toEqual({
-			url: "https://acme.azure-api.net/team/openai/deployments/gpt-41-prod/chat/completions?api-version=2024-10-21",
+			url: "https://acme.azure-api.net/team/openai/responses?api-version=2024-10-21",
 			lines: { "ocp-apim-subscription-key": "apim-key" },
 			model: "gpt-41-prod",
 			effort: "high",
@@ -361,13 +354,11 @@ describe("where an Azure or API Management key goes", () => {
 	it("an API Management connection with a plain key still sends it as Bearer, as before", async () => {
 		expect((await sent(keyedApim, { [ref]: "apim-key" })).lines).toEqual({ authorization: "Bearer apim-key" })
 	})
-	it("a key header sends the key there and nowhere else, on Chat and Responses", async () => {
-		for (const apiFormat of ["chat", "responses"] as const) {
-			const connection = { ...keyedApim, apiFormat, keyHeader: "Ocp-Apim-Subscription-Key" } as Connection
-			const request = await sent(connection, { [ref]: "apim-key" })
-			expect(request.lines, apiFormat).toEqual({ "ocp-apim-subscription-key": "apim-key" })
-			expect(request.url, apiFormat).toContain("api-version=2024-10-21")
-		}
+	it("a key header sends the key there and nowhere else", async () => {
+		const connection = { ...keyedApim, keyHeader: "Ocp-Apim-Subscription-Key" } as Connection
+		const request = await sent(connection, { [ref]: "apim-key" })
+		expect(request.lines).toEqual({ "ocp-apim-subscription-key": "apim-key" })
+		expect(request.url).toContain("api-version=2024-10-21")
 	})
 	it("a key header on an Azure host replaces api-key and Bearer too", async () => {
 		const connection = { ...azureResponses, keyHeader: "x-team-key" } as Connection
@@ -441,30 +432,42 @@ describe("tools and images a catalog doesn't know", () => {
 })
 
 describe("temperature", () => {
-	const send = async (apiFormat: "chat" | "responses", overrides: Record<string, unknown>, defaults: object = {}) => {
-		const connection = { ...compatibleConnection({ kind: "none" }), apiFormat, defaults } as Connection
+	const send = async (overrides: Record<string, unknown>, defaults: object = {}, modelId = "llama-local") => {
+		const connection = { ...compatibleConnection({ kind: "none" }), defaults } as Connection
 		return capture(
 			await configuredProviderConfig(
-				settingsFor(connection, "gpt-6-sol", overrides),
+				settingsFor(connection, modelId, overrides),
 				{ modelId: "row", levelId: "default" },
 				{ secrets: noSecrets(), environment },
 			),
 		)
 	}
-	for (const apiFormat of ["chat", "responses"] as const) {
-		it(`blank sends no temperature on ${apiFormat}`, async () => {
-			expect((await send(apiFormat, {})).body).not.toHaveProperty("temperature")
-		})
-		it(`a blank shared default sends none on ${apiFormat}`, async () => {
-			expect((await send(apiFormat, {}, { temperature: null })).body).not.toHaveProperty("temperature")
-		})
-		it.each([0, 1, 0.7])(`%s is sent as typed on ${apiFormat}`, async (temperature) => {
-			expect((await send(apiFormat, { temperature })).body.temperature).toBe(temperature)
-		})
-		it(`a shared default of 0 is sent on ${apiFormat} when the model leaves it blank`, async () => {
-			expect((await send(apiFormat, {}, { temperature: 0 })).body.temperature).toBe(0)
-		})
-	}
+	it("blank sends no temperature", async () => {
+		expect((await send({})).body).not.toHaveProperty("temperature")
+	})
+	it("a blank shared default sends none", async () => {
+		expect((await send({}, { temperature: null })).body).not.toHaveProperty("temperature")
+	})
+	it.each([0, 1, 0.7])("%s is sent as typed", async (temperature) => {
+		expect((await send({ temperature })).body.temperature).toBe(temperature)
+	})
+	it("a shared default of 0 is sent when the model leaves it blank", async () => {
+		expect((await send({}, { temperature: 0 })).body.temperature).toBe(0)
+	})
+	it.each(["gpt-6-sol", "gpt-5-mini", "o3", "o4-mini"])("%s refuses a temperature, so none is sent", async (modelId) => {
+		expect((await send({ temperature: 0.7 }, { temperature: 0 }, modelId)).body).not.toHaveProperty("temperature")
+	})
+	it("a deployment that runs a reasoning model sends none either", async () => {
+		const connection = { ...compatibleConnection({ kind: "none" }), defaults: { temperature: 0.2 } } as Connection
+		const settings = settingsFor(connection, "prod-deployment")
+		settings.models[0].catalogModelId = "gpt-5"
+		const config = await configuredProviderConfig(
+			settings,
+			{ modelId: "row", levelId: "default" },
+			{ secrets: noSecrets(), environment },
+		)
+		expect((await capture(config)).body).not.toHaveProperty("temperature")
+	})
 })
 
 describe("rotated keys", () => {
@@ -540,19 +543,19 @@ describe("subagent levels on the wire", () => {
 		const row = await build("default")
 		const parent = parentOf(await build("low"))
 		const body = await sent(selectSubagentModel({}, policy("high", "row", row), parent), parent)
-		expect(body.reasoning_effort).toBe("high")
+		expect(body.reasoning?.effort).toBe("high")
 	})
 
 	it("sends no level for a subagent at default under a parent at high", async () => {
 		const parent = parentOf(await build("high"))
 		const body = await sent(selectSubagentModel({}, policy("default", "parent"), parent), parent)
-		expect(body.reasoning_effort).toBeUndefined()
+		expect(body.reasoning?.effort).toBeUndefined()
 	})
 
 	it("sends the parent's level when the subagent inherits it", async () => {
 		const parent = parentOf(await build("high"))
 		const body = await sent(selectSubagentModel({}, policy("inherit", "parent"), parent), parent)
-		expect(body.reasoning_effort).toBe("high")
+		expect(body.reasoning?.effort).toBe("high")
 	})
 
 	it("applies the selected level on a Responses-format connection too", async () => {
@@ -571,7 +574,7 @@ describe("subagent levels on the wire", () => {
 		)
 		const parent = parentOf(await build("default"))
 		const body = await sent(selectSubagentModel({}, policy("low", "row", row), parent), parent)
-		expect(body).toMatchObject({ reasoning_effort: "low", temperature: 0.3, seed: 7 })
+		expect(body).toMatchObject({ reasoning: { effort: "low" }, temperature: 0.3, seed: 7 })
 	})
 })
 
@@ -605,13 +608,13 @@ describe("a deployment that says which model it is", () => {
 		const body = await captureWithTools(config)
 		expect(body.model).toBe("gpt-41-prod")
 		expect(body.tools?.length).toBeGreaterThan(0)
-		expect(JSON.stringify(body.messages)).toContain("image_url")
+		expect(JSON.stringify(body.input)).toContain("input_image")
 	})
 	it("without one, starts careful, as before", async () => {
 		const config = await build()
 		const body = await captureWithTools(config)
 		expect(body.tools).toBeUndefined()
-		expect(JSON.stringify(body.messages)).not.toContain("image_url")
+		expect(JSON.stringify(body.input)).not.toContain("input_image")
 	})
 })
 
@@ -627,7 +630,7 @@ describe("Tools and Images answers reach the request", () => {
 			{ secrets: noSecrets(), environment: {} },
 		)
 	const session = (config: Awaited<ReturnType<typeof build>>) => config.knownModels![config.modelId!]
-	const hasImage = (body: { messages: Array<{ content: unknown }> }) => JSON.stringify(body.messages).includes("image_url")
+	const hasImage = (body: { input: unknown }) => JSON.stringify(body.input).includes("input_image")
 
 	it.each([
 		["no", false],
@@ -679,7 +682,7 @@ describe("Tools and Images answers reach the request", () => {
 })
 
 describe("a migrated Default-only row", () => {
-	it("sends no effort and no thinking setting, on either API", async () => {
+	it("sends no effort and no thinking setting, even from a connection saved on Chat", async () => {
 		for (const apiFormat of ["chat", "responses"]) {
 			const settings = settingsFor(compatibleConnection({ kind: "none" }), "local", {
 				reasoning: undefined,
@@ -695,8 +698,8 @@ describe("a migrated Default-only row", () => {
 					),
 				)
 			).body
-			expect(body).not.toHaveProperty("reasoning_effort")
 			expect(body).not.toHaveProperty("reasoning")
+			expect(body).not.toHaveProperty("reasoning_effort")
 		}
 	})
 })
@@ -740,7 +743,7 @@ describe('"Same as the thread" on the allowed list', () => {
 		const parent = await parentFor("high")
 		const selection = selectSubagentModel({ model: "parent" }, policy, parent)
 		expect(selection.error).toBeUndefined()
-		expect((await childBody(selection, parent)).reasoning_effort).toBe("high")
+		expect((await childBody(selection, parent)).reasoning?.effort).toBe("high")
 	})
 
 	it("at a fixed level, sends that level on the thread's model", async () => {
@@ -749,7 +752,7 @@ describe('"Same as the thread" on the allowed list', () => {
 		expect(selection.error).toBeUndefined()
 		const body = await childBody(selection, parent)
 		expect(body.model).toBe("local")
-		expect(body.reasoning_effort).toBe("low")
+		expect(body.reasoning?.effort).toBe("low")
 	})
 
 	it("refuses a level off the list, naming what's allowed", async () => {

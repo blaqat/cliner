@@ -115,8 +115,6 @@ export function sdkModelValues(info: Record<string, unknown>, onInvalid?: (field
 				})),
 			]
 	}
-	if (info.apiFormat === "default") values.apiFormat = "chat"
-	if (info.apiFormat === "openai-responses") values.apiFormat = "responses"
 	return validModelValues(values, onInvalid)
 }
 

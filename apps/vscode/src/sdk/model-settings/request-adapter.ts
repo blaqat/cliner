@@ -8,6 +8,7 @@ import {
 	type ModelValues,
 	ModelValuesSchema,
 } from "@shared/model-settings"
+import { refusesTemperature } from "@shared/model-settings-cleanup"
 import type { ConnectionSecretStore } from "./connection-secret-store"
 import { connectionProviderOptions } from "./provider-options"
 
@@ -72,12 +73,8 @@ export async function resolveConnectionConfig(
 	if (connection.auth.kind === "azure-identity" && apiKey.trim()) headers.Authorization = `Bearer ${apiKey}`
 	return {
 		...account,
-		providerId:
-			connection.kind === "provider"
-				? connection.providerId
-				: connection.apiFormat === "responses"
-					? "openai-native"
-					: "openai-compatible",
+		// Every compatible connection talks Responses, through OpenAI's adapter.
+		providerId: connection.kind === "provider" ? connection.providerId : "openai-native",
 		...(connection.baseUrl !== null ? { baseUrl: connection.baseUrl } : {}),
 		...(account
 			? {}
@@ -119,9 +116,11 @@ async function assembleModelRequest(input: PrepareModelRequestInput, deps: Conne
 	const level = values.levels.find((l) => l.id === levelId)
 	if (!level) throw new Error("Saved level is unavailable")
 	if (values.reasoning !== "yes" && level.request.kind !== "default") throw new Error("Reasoning is unknown or unsupported")
+	// OpenAI's reasoning models refuse a temperature, so one set or shared by the connection isn't sent to them.
+	const dropTemperature = refusesTemperature(model.upstreamId, model.catalogModelId)
 	const intent: ModelRequestIntent = {
 		level: level.request,
-		temperature: values.temperature,
+		temperature: dropTemperature ? null : values.temperature,
 		verbosity: values.verbosity,
 		maxOutputTokens: values.maxOutputTokens,
 		thinkingBudgetTokens: values.thinkingBudgetTokens,
@@ -136,7 +135,6 @@ async function assembleModelRequest(input: PrepareModelRequestInput, deps: Conne
 	}
 	config.timeoutMs = connection.requestTimeoutMs ?? input.requestTimeoutMs ?? undefined
 	const request = { ...input.request, providerId: config.providerId, modelId: model.upstreamId, reasoning: undefined }
-	const format = values.apiFormat ?? (connection.kind === "openai-compatible" ? connection.apiFormat : null)
 	const transportFetch = input.fetch ?? globalThis.fetch
 	// A rotated key is used by the next request, even one already inside a running turn.
 	const builtKey = connection.auth.kind === "keychain" ? config.apiKey : undefined
@@ -175,17 +173,17 @@ async function assembleModelRequest(input: PrepareModelRequestInput, deps: Conne
 		const fetchAtLevel = (selected: LevelRequest): typeof fetch => {
 			if (values.reasoning !== "yes" && selected.kind !== "default") throw new Error("Reasoning is unknown or unsupported")
 			const levelIntent = { ...intent, level: selected }
-			applyCompatibleRequestIntent({}, format!, levelIntent, input.context)
+			applyCompatibleRequestIntent({}, "responses", levelIntent, input.context)
 			return (async (url, init) => {
 				if (typeof init?.body !== "string") throw new Error("Expected a serialized compatible request")
-				const body = applyCompatibleRequestIntent(JSON.parse(init.body), format!, levelIntent, input.context)
+				const body = applyCompatibleRequestIntent(JSON.parse(init.body), "responses", levelIntent, input.context)
 				const headers = new Headers(init.headers)
 				if (sendsNoCredential) dropUnconfiguredAuth(headers)
 				return baseFetch(url, { ...init, headers, body: JSON.stringify(body) })
 			}) as typeof fetch
 		}
 		config.fetch = fetchAtLevel(level.request)
-		config.providerId = format === "responses" ? "openai-native" : "openai-compatible"
+		config.providerId = "openai-native"
 		request.providerId = config.providerId
 		return { connectionId: connection.id, modelId: model.id, request, config, intent, fetchAtLevel }
 	}

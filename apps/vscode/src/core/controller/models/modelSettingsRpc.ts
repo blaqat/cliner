@@ -10,6 +10,7 @@ import {
 	RoleSettingsSchema,
 	SubagentPolicySchema,
 } from "@shared/model-settings"
+import { cleanCompatibleConnection } from "@shared/model-settings-cleanup"
 import { z } from "zod"
 import {
 	assertConnectionAllowed,
@@ -100,7 +101,10 @@ export async function mutateSettings(
 				const input = schemas.saveConnection.parse(parsed)
 				previousConnection = next.connections.find((c) => c.id === input.connection.id)
 				const patched = applyConnectionPatch(previousConnection, input.connection)
-				const connection = previousConnection ? patched : managedConnectionForSave(controller.stateManager, patched)
+				const saved = previousConnection ? patched : managedConnectionForSave(controller.stateManager, patched)
+				// Every compatible connection talks Responses, at a base URL the SDK can add its own paths to.
+				const connection =
+					saved.kind === "openai-compatible" ? (cleanCompatibleConnection(saved)?.connection ?? saved) : saved
 				// Asked to keep a locked header as text, so its value comes out of the keychain with it.
 				for (const mutation of input.secrets) {
 					if (mutation.operation !== "unlock") continue

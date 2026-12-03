@@ -48,12 +48,8 @@ export async function configuredProviderConfig(
 						)
 				}
 			: undefined
-	const providerId =
-		resolved.connection.kind === "provider"
-			? resolved.connection.providerId
-			: resolved.connection.apiFormat === "responses"
-				? "openai-native"
-				: "openai-compatible"
+	// Every compatible connection talks Responses, through OpenAI's adapter.
+	const providerId = resolved.connection.kind === "provider" ? resolved.connection.providerId : "openai-native"
 	const gateway = createGateway()
 	const gatewayProvider = gateway.listProviders().find((p) => p.id === providerId)
 	// Host handlers are registered in the SDK compatibility registry rather
@@ -189,7 +185,7 @@ export async function configuredProviderConfig(
 			providerId === "ollama"
 				? (contextWindow ?? undefined)
 				: (resolved.values.maxInputTokens ?? contextWindow ?? undefined),
-		temperature: resolved.values.temperature ?? undefined,
+		temperature: prepared.intent.temperature ?? undefined,
 		region: typeof options.region === "string" ? options.region : undefined,
 		aws:
 			providerId === "bedrock"

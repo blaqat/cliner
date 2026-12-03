@@ -8,6 +8,7 @@ import {
 	type ModelValues,
 	resolveModelValues,
 } from "@shared/model-settings"
+import { refusesTemperature } from "@shared/model-settings-cleanup"
 import { useEffect, useMemo, useState } from "react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { ManagedTag } from "../shell/SettingRow"
@@ -44,6 +45,7 @@ import {
 	levelTitle,
 	listWords,
 	MORE_FIELD_KEYS,
+	modelName,
 	overridesShared,
 	previewPick,
 	ROLE_LABELS,
@@ -71,8 +73,10 @@ export const ModelForm = ({ row, connection, isDraft }: { row: ModelRow; connect
 	const [blockedBy, setBlockedBy] = useState<{ text: string; roles: (keyof typeof ROLE_LABELS)[] }>()
 	const moreOpen = page.isMoreOpen(row.id)
 
-	const apiFormat = effective.apiFormat.value ?? (connection.kind === "openai-compatible" ? connection.apiFormat : null)
-	const effortName = apiFormat === "responses" ? "reasoning.effort" : "reasoning_effort"
+	// Compatible connections all talk Responses, which nests the effort.
+	const effortName = connection.kind === "openai-compatible" ? "reasoning.effort" : "reasoning_effort"
+	// OpenAI's reasoning models refuse a temperature, so there's nothing to set for them.
+	const noTemperature = refusesTemperature(row.upstreamId, row.catalogModelId)
 	const hasId = !!row.upstreamId
 
 	/** Saved models change from the latest row at write time, so two quick edits never undo each other. */
@@ -370,42 +374,6 @@ export const ModelForm = ({ row, connection, isDraft }: { row: ModelRow; connect
 			{moreOpen && (
 				<div className="pb-1">
 					<div>
-						<ControlRow
-							id={fieldAnchor(row.id, "temperature")}
-							label="Temperature"
-							tag={tag("temperature", "Temperature")}>
-							<CommitInput
-								className="w-[96px] text-right"
-								disabled={isManagedField("temperature")}
-								id={fieldControl(row.id, "temperature")}
-								label="Temperature"
-								mono
-								onCommit={(text) => {
-									const parsed = parseAmount(text)
-									if ("error" in parsed) {
-										return parsed.error
-									}
-									return parsed.value === null ? reset("temperature") : set("temperature", parsed.value)
-								}}
-								placeholder={placeholderFor("temperature", "Not sent")}
-								value={
-									hasOverride(row, "temperature") && row.overrides.temperature != null
-										? String(row.overrides.temperature)
-										: ""
-								}
-							/>
-						</ControlRow>
-						{knowledgeRow("streaming", "Streaming")}
-						{knowledgeRow("promptCache", "Prompt cache")}
-						{effective.promptCache.value === "yes" && (
-							<FieldGrid className="mt-0 mb-1">
-								{numberField("cacheReadPrice", "Cache read price", "amount")}
-								{numberField("cacheWritePrice", "Cache write price", "amount")}
-							</FieldGrid>
-						)}
-						{knowledgeRow("files", "Can read files")}
-						{capabilityRow("tools", "Can use tools")}
-						{capabilityRow("images", "Can see images")}
 						<ControlRow id={fieldAnchor(row.id, "verbosity")} label="Verbosity" tag={tag("verbosity", "Verbosity")}>
 							<Segmented<"default" | "low" | "medium" | "high">
 								controlId={fieldControl(row.id, "verbosity")}
@@ -421,22 +389,51 @@ export const ModelForm = ({ row, connection, isDraft }: { row: ModelRow; connect
 								wrap
 							/>
 						</ControlRow>
-						{connection.kind === "openai-compatible" && (
-							<ControlRow id={fieldAnchor(row.id, "apiFormat")} label="API type" tag={tag("apiFormat", "API type")}>
-								<Segmented<"same" | "chat" | "responses">
-									controlId={fieldControl(row.id, "apiFormat")}
-									label="API type"
-									onChange={(value) => void (value === "same" ? reset("apiFormat") : set("apiFormat", value))}
-									options={[
-										{ value: "same", label: "Default", quiet: true },
-										{ value: "chat", label: "Chat" },
-										{ value: "responses", label: "Responses" },
-									]}
-									value={effective.apiFormat.value ?? "same"}
-									wrap
+						{noTemperature ? (
+							hasOverride(row, "temperature") && (
+								<Why tone="warn">
+									{modelName(row)} doesn't take a temperature, so the one set here isn't sent.{" "}
+									<LinkButton onClick={() => void reset("temperature")}>Clear it</LinkButton>
+								</Why>
+							)
+						) : (
+							<ControlRow
+								id={fieldAnchor(row.id, "temperature")}
+								label="Temperature"
+								tag={tag("temperature", "Temperature")}>
+								<CommitInput
+									className="w-[96px] text-right"
+									disabled={isManagedField("temperature")}
+									id={fieldControl(row.id, "temperature")}
+									label="Temperature"
+									mono
+									onCommit={(text) => {
+										const parsed = parseAmount(text)
+										if ("error" in parsed) {
+											return parsed.error
+										}
+										return parsed.value === null ? reset("temperature") : set("temperature", parsed.value)
+									}}
+									placeholder={placeholderFor("temperature", "Not sent")}
+									value={
+										hasOverride(row, "temperature") && row.overrides.temperature != null
+											? String(row.overrides.temperature)
+											: ""
+									}
 								/>
 							</ControlRow>
 						)}
+						{knowledgeRow("streaming", "Streaming")}
+						{knowledgeRow("promptCache", "Prompt cache")}
+						{effective.promptCache.value === "yes" && (
+							<FieldGrid className="mt-0 mb-1">
+								{numberField("cacheReadPrice", "Cache read price", "amount")}
+								{numberField("cacheWritePrice", "Cache write price", "amount")}
+							</FieldGrid>
+						)}
+						{knowledgeRow("files", "Can read files")}
+						{capabilityRow("tools", "Can use tools")}
+						{capabilityRow("images", "Can see images")}
 					</div>
 					<FieldGrid>
 						{numberField("maxInputTokens", "Max input tokens", "tokens", undefined, "No limit")}

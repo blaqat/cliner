@@ -22,7 +22,6 @@ const FIELD_LABELS: Partial<Record<keyof ModelValues, string>> = {
 	cacheReadPrice: "Cache read price",
 	cacheWritePrice: "Cache write price",
 	files: "Files",
-	apiFormat: "API type",
 }
 
 const resetOverride = async (modelId: string, key: keyof ModelValues) => {

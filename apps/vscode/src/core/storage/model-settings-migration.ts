@@ -18,6 +18,7 @@ import {
 	type ModelSettingsMigration,
 	ModelSettingsSchema,
 } from "@shared/model-settings"
+import { cleanUpCompatibleConnections } from "@shared/model-settings-cleanup"
 import type { ModelSettingsMigrationIssue } from "@shared/model-settings-migration-status"
 import type { ClineMemento } from "@shared/storage/ClineStorage"
 import { getProviderDefaultModelId, getProviderModelIdKey } from "@shared/storage/provider-keys"
@@ -266,13 +267,16 @@ export type MigrationResult = "disabled" | "complete"
  * never reads or writes them again. Edits made in an older version after a downgrade aren't imported.
  */
 const MOVED_TEMPERATURE_REPAIR = "moved-temperature-0"
+/** Chat connections move to Responses, and base URLs lose what the SDK adds itself. Runs on kept settings too. */
+const RESPONSES_REPAIR = "responses-and-base-urls-1"
+const REPAIRS = [MOVED_TEMPERATURE_REPAIR, RESPONSES_REPAIR]
 /**
  * One-time fixes to settings already moved, so they never touch a later choice. The starting temperature
  * of 0 was never sent by the old path, and only rows and connections the move created can hold it.
  */
 async function repairMovedSettings(state: MigrationDependencies["state"], journal: ModelSettingsMigration) {
 	const done = journal.repairs ?? []
-	const pending = [MOVED_TEMPERATURE_REPAIR].filter((repair) => !done.includes(repair))
+	const pending = REPAIRS.filter((repair) => !done.includes(repair))
 	if (!pending.length) return
 	const settings = state.get<ModelSettings>("modelSettings")
 	if (settings) {
@@ -288,6 +292,7 @@ async function repairMovedSettings(state: MigrationDependencies["state"], journa
 				}
 			}
 		}
+		if (pending.includes(RESPONSES_REPAIR) && cleanUpCompatibleConnections(settings)) changed = true
 		if (changed) await state.update("modelSettings", { ...settings, revision: settings.revision + 1 })
 	}
 	await state.update("modelSettingsMigration", { ...journal, repairs: [...done, ...pending] })
@@ -315,6 +320,7 @@ export async function migrateModelSettings(deps: MigrationDependencies): Promise
 			completedAt: Date.now(),
 			repairs: [MOVED_TEMPERATURE_REPAIR],
 		})
+		await repairMovedSettings(state, state.get<ModelSettingsMigration>("modelSettingsMigration")!)
 		return "complete"
 	}
 	const sdkInput = typeof deps.sdkInput === "function" ? await deps.sdkInput() : (deps.sdkInput ?? {})
@@ -857,12 +863,13 @@ export async function migrateModelSettings(deps: MigrationDependencies): Promise
 		if ((await deps.secrets!.get(ref)) !== value)
 			throw new ModelSettingsMigrationError("Connection keychain verification failed")
 	}
+	cleanUpCompatibleConnections(settings)
 	await state.update("modelSettings", settings)
 	await state.update("modelSettingsMigration", {
 		...journal,
 		status: "complete",
 		completedAt: Date.now(),
-		repairs: [MOVED_TEMPERATURE_REPAIR],
+		repairs: REPAIRS,
 	})
 	return "complete"
 }

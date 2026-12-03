@@ -523,13 +523,15 @@ it("preserves every compatible form override and nested SDK metadata through mig
 		},
 		{ secrets: f.secrets, environment: {} },
 	)
-	await prepared.config.fetch!("https://example.test/v1/chat/completions", {
-		body: JSON.stringify({ model: row.upstreamId, messages: [{ role: "system", content: "System" }] }),
+	// The profile was on Chat; it moved to Responses with everything else.
+	expect(s.connections[0]).toMatchObject({ apiFormat: "responses" })
+	await prepared.config.fetch!("https://example.test/v1/responses", {
+		body: JSON.stringify({ model: row.upstreamId, input: [{ role: "system", content: "System" }] }),
 	})
 	expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toMatchObject({
 		temperature: 0.7,
-		max_tokens: 1234,
-		reasoning_effort: "high",
+		max_output_tokens: 1234,
+		reasoning: { effort: "high" },
 	})
 })
 

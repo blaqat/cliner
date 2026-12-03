@@ -102,8 +102,10 @@ export const UnknownModelForm = story({ settings: gatewaySettings(), availabilit
 	await userEvent.click(await canvas.findByRole("button", { name: "Request preview" }))
 })
 
-export const SharedDefaultsOpen = story({ settings: gatewaySettings(), availability: ready }, async ({ canvasElement }) => {
-	await userEvent.click(await canvasOf(canvasElement).findByRole("button", { name: /Shared defaults/ }))
+export const ModelDefaultsOpen = story({ settings: gatewaySettings(), availability: ready }, async ({ canvasElement }) => {
+	const canvas = canvasOf(canvasElement)
+	await userEvent.click(await canvas.findByRole("button", { name: "Edit connection" }))
+	await userEvent.click(await canvas.findByRole("button", { name: /Model defaults/ }))
 })
 
 export const ConnectionForm = story({ settings: gatewaySettings(), availability: ready }, async ({ canvasElement }) => {
@@ -148,7 +150,7 @@ const azureSettings = (): ModelSettings => {
 		baseUrl: "https://contoso-ai.openai.azure.com/openai/v1",
 		auth: { kind: "keychain", secretRef: "settings:v1:connection:gateway:apiKey" },
 		headers: [],
-		apiFormat: "chat",
+		apiFormat: "responses",
 		keyHeader: "api-key",
 	} as ModelSettings["connections"][number]
 	settings.models = [

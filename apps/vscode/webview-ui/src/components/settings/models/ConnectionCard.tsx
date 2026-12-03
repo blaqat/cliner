@@ -4,7 +4,7 @@ import { cn } from "@/lib/utils"
 import { settingsConnectionElementId, settingsModelElementId } from "../settingsTargets"
 import { AddModelsPanel } from "./AddModelsPanel"
 import { ConnectionForm, RequestTimeoutField } from "./ConnectionForm"
-import { ActionButton, Chevron, FieldGrid, GroupHeading, LinkButton, LockedIcon, SmallSwitch, Status, Why } from "./fields"
+import { ActionButton, Chevron, FieldGrid, GroupHeading, LockedIcon, SmallSwitch, Status, Why } from "./fields"
 import { ModelForm } from "./ModelForm"
 import { useModelsPage } from "./modelsPageContext"
 import {
@@ -21,7 +21,6 @@ import { signOutProvider } from "./ProviderChooser"
 import { ProviderConnectionFields } from "./ProviderFields"
 import { providerSpec } from "./providerSpecs"
 import { RemoveFlow } from "./RemoveFlow"
-import { SharedDefaults } from "./SharedDefaults"
 
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`
 
@@ -226,22 +225,7 @@ export const ConnectionCard = ({ connection, isDraft }: { connection: Connection
 						</span>
 					</span>
 				</button>
-				{(status || !isDraft) && (
-					<div className="ml-auto flex shrink-0 flex-col items-end gap-1.5 py-2 pr-3 pl-2">
-						{status}
-						{!isDraft && (
-							<ActionButton
-								icon={open && editing ? "check" : "edit"}
-								onClick={() => {
-									const closing = open && editing
-									page.setOpenConnection(connection.id)
-									page.setEditingConnection(connection.id, !closing)
-								}}>
-								{open && editing ? "Done editing" : "Edit connection"}
-							</ActionButton>
-						)}
-					</div>
-				)}
+				{status && <div className="ml-auto flex shrink-0 items-center py-2 pr-3 pl-2">{status}</div>}
 			</div>
 			{open && (
 				<div className="px-3 pb-3">
@@ -268,26 +252,25 @@ export const ConnectionCard = ({ connection, isDraft }: { connection: Connection
 						{connection.kind === "provider" && editing && <ProviderEdit connection={connection} />}
 						{!isDraft && !editing && (
 							<div className="text-[12px] text-description" data-testid={`connection-summary-${connection.id}`}>
-								{connectionSummary(connection, store.state?.configuredSecrets ?? {})}.{" "}
-								<LinkButton
-									onClick={() => {
-										page.setOpenModel(null)
-										page.setEditingConnection(connection.id, true)
-									}}>
-									Edit
-								</LinkButton>
+								{connectionSummary(connection, store.state?.configuredSecrets ?? {})}.
 							</div>
 						)}
 					</section>
 					{!isDraft && (
 						<>
-							<div className="mt-4 flex items-center justify-between gap-2 pb-1.5">
-								<GroupHeading className="flex items-center gap-1.5 p-0">
-									Models
-									{allRows.length > 0 && (
-										<span className="normal-case tracking-normal">· {allRows.length}</span>
-									)}
-								</GroupHeading>
+							{/* The two things to do here, side by side, right above what they change. */}
+							<div
+								className="mt-3 flex flex-wrap items-center gap-2"
+								data-testid={`connection-actions-${connection.id}`}>
+								<ActionButton
+									aria-expanded={editing}
+									icon={editing ? "check" : "edit"}
+									onClick={() => {
+										page.setOpenModel(null)
+										page.setEditingConnection(connection.id, !editing)
+									}}>
+									{editing ? "Done editing" : "Edit connection"}
+								</ActionButton>
 								<ActionButton
 									aria-expanded={adding}
 									icon="add"
@@ -298,7 +281,10 @@ export const ConnectionCard = ({ connection, isDraft }: { connection: Connection
 									Add models
 								</ActionButton>
 							</div>
-							{!isProvider && <SharedDefaults connection={connection} />}
+							<GroupHeading className="mt-4 flex items-center gap-1.5 p-0 pb-1.5">
+								Models
+								{allRows.length > 0 && <span className="normal-case tracking-normal">· {allRows.length}</span>}
+							</GroupHeading>
 							{adding && (
 								<AddModelsPanel
 									connection={connection}

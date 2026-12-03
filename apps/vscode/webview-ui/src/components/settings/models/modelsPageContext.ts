@@ -14,7 +14,7 @@ export const createDraftConnection = (id: string): Connection => ({
 	headers: [],
 	requestTimeoutMs: null,
 	defaults: {},
-	apiFormat: "chat",
+	apiFormat: "responses",
 	azureApiVersion: null,
 })
 

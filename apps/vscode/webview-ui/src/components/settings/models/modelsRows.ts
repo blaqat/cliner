@@ -183,6 +183,7 @@ export const MODELS_ROWS: readonly SettingsRow[] = [
 			"temperature",
 			"verbosity",
 			"price",
+			"model defaults",
 			"shared defaults",
 			"duplicate",
 		],

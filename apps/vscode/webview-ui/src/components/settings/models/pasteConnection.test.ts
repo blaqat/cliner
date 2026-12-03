@@ -23,13 +23,12 @@ describe("reading a pasted URL or curl command", () => {
 			baseUrl: "https://contoso-ai.cognitiveservices.azure.com/openai/v1",
 			azureApiVersion: null,
 			keyHeader: "api-key",
-			apiFormat: "chat",
 			model: "gpt-41-prod",
 			rich: true,
 		})
 	})
 
-	it("reads an Azure curl: Responses, the key from an env var, the model from the body", () => {
+	it("reads an Azure curl: the key from an env var, the model from the body", () => {
 		const pasted = read(`curl -X POST "https://contoso.openai.azure.com/openai/responses?api-version=2025-04-01-preview" \\
   -H "Content-Type: application/json" \\
   -H "api-key: $AZURE_API_KEY" \\
@@ -37,13 +36,15 @@ describe("reading a pasted URL or curl command", () => {
 		expect(pasted).toMatchObject({
 			kind: "azure",
 			baseUrl: "https://contoso.openai.azure.com/openai/v1",
-			apiFormat: "responses",
 			key: { variable: "AZURE_API_KEY" },
 			keyHeader: "api-key",
 			model: "o4-mini-eu",
 			headers: [],
 		})
 		expect(pasted.notes.join(" ")).toContain("yours was 2025-04-01-preview")
+		// Every connection talks Responses, so the endpoint pasted doesn't pick an API.
+		expect(pasted).not.toHaveProperty("apiFormat")
+		expect(pasted.notes).not.toContain("Responses")
 		expect(pasted.notes).toContain("the key from $AZURE_API_KEY, sent in api-key")
 	})
 
@@ -88,7 +89,6 @@ describe("reading a pasted URL or curl command", () => {
 		expect(pasted).toMatchObject({
 			kind: "gateway",
 			baseUrl: "https://llm.acme.internal/v1",
-			apiFormat: "responses",
 			key: { variable: "ACME_LLM_KEY" },
 			keyHeader: null,
 			model: "claude-sonnet-4-5",
@@ -115,7 +115,6 @@ describe("reading a pasted URL or curl command", () => {
 		expect(read(`curl https://api.openai.com/v1/chat/completions -H "Authorization: Bearer ${FAKE_KEY}"`)).toMatchObject({
 			kind: "openai",
 			baseUrl: "https://api.openai.com/v1",
-			apiFormat: "chat",
 			key: { value: FAKE_KEY },
 		})
 	})

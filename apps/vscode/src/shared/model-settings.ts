@@ -7,6 +7,7 @@ export type ModelId = string // configured row UUID, not the upstream model ID
 export type LevelId = string // stable token within one model; labels can change
 export type SecretRef = string // opaque keychain key, never a value
 export type Json = null | boolean | number | string | Json[] | { [key: string]: Json }
+/** Every compatible connection talks Responses. "chat" is only ever read from older saved settings, which move off it. */
 export type ApiFormat = "chat" | "responses"
 export type Knowledge = "yes" | "no" | "unknown"
 export type { LevelRequest } from "@cline/llms"
@@ -53,7 +54,7 @@ export type ModelValues = {
 	cacheWritePrice: number | null
 	free: boolean
 	systemRole: "system" | "developer"
-	apiFormat: ApiFormat | null // null inherits connection transport
+	apiFormat: ApiFormat | null // no longer read: requests always use Responses
 }
 export type ConnectionBase = {
 	id: ConnectionId
@@ -665,7 +666,7 @@ export function createCompatibleConnection(id: ConnectionId, name = ""): Compati
 		headers: [],
 		requestTimeoutMs: null,
 		defaults: {},
-		apiFormat: "chat",
+		apiFormat: "responses",
 		azureApiVersion: null,
 	}
 }
