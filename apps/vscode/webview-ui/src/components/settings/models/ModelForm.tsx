@@ -8,7 +8,7 @@ import {
 	type ModelValues,
 	resolveModelValues,
 } from "@shared/model-settings"
-import { refusesTemperature } from "@shared/model-settings-cleanup"
+import { compatibleApiFormat, refusesTemperature } from "@shared/model-settings-cleanup"
 import { useEffect, useMemo, useState } from "react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { ManagedTag } from "../shell/SettingRow"
@@ -73,8 +73,11 @@ export const ModelForm = ({ row, connection, isDraft }: { row: ModelRow; connect
 	const [blockedBy, setBlockedBy] = useState<{ text: string; roles: (keyof typeof ROLE_LABELS)[] }>()
 	const moreOpen = page.isMoreOpen(row.id)
 
-	// Compatible connections all talk Responses, which nests the effort.
-	const effortName = connection.kind === "openai-compatible" ? "reasoning.effort" : "reasoning_effort"
+	// Responses (OpenAI and Azure) nests the effort; Chat and providers send it flat.
+	const effortName =
+		connection.kind === "openai-compatible" && compatibleApiFormat(connection.baseUrl) === "responses"
+			? "reasoning.effort"
+			: "reasoning_effort"
 	// OpenAI's reasoning models refuse a temperature, so there's nothing to set for them.
 	const noTemperature = refusesTemperature(row.upstreamId, row.catalogModelId)
 	const hasId = !!row.upstreamId

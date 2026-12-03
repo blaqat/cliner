@@ -3,9 +3,40 @@ import {
 	cleanBaseUrl,
 	cleanCompatibleConnection,
 	cleanUpCompatibleConnections,
+	compatibleApiFormat,
 	refusesTemperature,
 } from "@shared/model-settings-cleanup"
 import { describe, expect, it } from "vitest"
+
+describe("compatibleApiFormat", () => {
+	it.each([
+		[null, "responses"],
+		[undefined, "responses"],
+		["", "responses"],
+		["  ", "responses"],
+		["https://api.openai.com/v1", "responses"],
+		["https://API.OpenAI.com", "responses"],
+		["https://r.openai.azure.com/openai/v1", "responses"],
+		["https://r.openai.azure.com", "responses"],
+		["https://r.cognitiveservices.azure.com/openai", "responses"],
+		["https://acme.azure-api.net", "responses"],
+		["https://acme.azure-api.net/team/openai", "responses"],
+		["https://gw.test/openai", "responses"],
+		["https://gw.test/team/openai/v1", "responses"],
+		["https://gw.test/OpenAI/v1", "responses"],
+		["https://x.services.ai.azure.com/models", "chat"],
+		["https://x.services.ai.azure.com/models/", "chat"],
+		["https://gw.test/v1", "chat"],
+		["https://gw.test", "chat"],
+		["http://localhost:11434/v1", "chat"],
+		["https://api.deepseek.com", "chat"],
+		["https://gw.test/openai-compat/v1", "chat"],
+		["https://gw.test/myopenai/v1", "chat"],
+		["not a url", "chat"],
+	] as const)("%s uses %s", (baseUrl, expected) => {
+		expect(compatibleApiFormat(baseUrl)).toBe(expected)
+	})
+})
 
 describe("cleanBaseUrl", () => {
 	it.each([
@@ -114,11 +145,27 @@ describe("cleanCompatibleConnection", () => {
 		baseUrl: "https://gw.test/v1",
 		...change,
 	})
-	it("moves Chat to Responses", () => {
-		expect(cleanCompatibleConnection(connection({ apiFormat: "chat" }))?.connection.apiFormat).toBe("responses")
+	it("moves Chat to Responses on an OpenAI or Azure URL", () => {
+		for (const baseUrl of [
+			"https://api.openai.com/v1",
+			"https://r.openai.azure.com/openai/v1",
+			"https://gw.test/team/openai/v1",
+		]) {
+			expect(cleanCompatibleConnection(connection({ baseUrl, apiFormat: "chat" }))?.connection.apiFormat).toBe("responses")
+		}
+	})
+	it("moves a stored Responses connection to Chat on any other server", () => {
+		for (const baseUrl of ["https://gw.test/v1", "http://localhost:11434/v1", "https://x.services.ai.azure.com/models"]) {
+			expect(cleanCompatibleConnection(connection({ baseUrl, apiFormat: "responses" }))?.connection.apiFormat).toBe("chat")
+		}
 	})
 	it("changes nothing on a clean Responses connection", () => {
-		expect(cleanCompatibleConnection(connection({}))).toBeUndefined()
+		expect(
+			cleanCompatibleConnection(connection({ baseUrl: "https://api.openai.com/v1", apiFormat: "responses" })),
+		).toBeUndefined()
+	})
+	it("changes nothing on a clean Chat connection", () => {
+		expect(cleanCompatibleConnection(connection({ apiFormat: "chat" }))).toBeUndefined()
 	})
 	it("keeps a version already saved over the one in the URL", () => {
 		const cleaned = cleanCompatibleConnection(
@@ -150,7 +197,11 @@ describe("cleanCompatibleConnection", () => {
 		})
 	})
 	it("leaves a Foundry models connection's version alone", () => {
-		const foundry = connection({ baseUrl: "https://x.services.ai.azure.com/models", azureApiVersion: "2024-05-01-preview" })
+		const foundry = connection({
+			baseUrl: "https://x.services.ai.azure.com/models",
+			apiFormat: "chat",
+			azureApiVersion: "2024-05-01-preview",
+		})
 		expect(cleanCompatibleConnection(foundry)).toBeUndefined()
 	})
 	it("moves an Azure host whose URL is already clean onto v1 when its saved version predates Responses", () => {

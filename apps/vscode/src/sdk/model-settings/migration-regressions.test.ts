@@ -196,10 +196,11 @@ describe("Responses everywhere", () => {
 		})
 		expect(f.journal().repairs).toContain("responses-and-base-urls-2")
 	})
-	it("a fresh move lands on Responses with the repair already done", async () => {
+	it("a fresh move lands on the API its base URL means, with the repair already done", async () => {
 		const f = fixture(base(), keys())
 		await f.run()
-		for (const connection of f.settings().connections) expect(connection).toMatchObject({ apiFormat: "responses" })
+		// These profiles point at a generic server (a.test/v1), which talks Chat.
+		for (const connection of f.settings().connections) expect(connection).toMatchObject({ apiFormat: "chat" })
 		expect(f.journal().repairs).toEqual(["moved-temperature-0", "responses-and-base-urls-2"])
 		expect(f.settings().revision).toBe(0)
 	})

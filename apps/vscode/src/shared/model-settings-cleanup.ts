@@ -1,4 +1,4 @@
-import { type CompatibleConnection, MODEL_ID_NEEDED, type ModelRow, type ModelSettings } from "./model-settings"
+import { type ApiFormat, type CompatibleConnection, MODEL_ID_NEEDED, type ModelRow, type ModelSettings } from "./model-settings"
 
 /** Azure's own hosts, the same list the SDK sends `api-key` to. */
 const AZURE_HOSTS = [".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"]
@@ -31,6 +31,34 @@ export function responsesApiVersion(version: string): string {
  */
 const isFoundryModels = (url: URL) =>
 	url.hostname.toLowerCase().endsWith(".services.ai.azure.com") && /^\/models(\/|$)/.test(url.pathname)
+
+/**
+ * The API a compatible connection talks, decided by its base URL; there's no setting. OpenAI and Azure
+ * (Azure's hosts, API Management gateways, and any gateway with an /openai segment in its path) use Responses.
+ * Every other server (DeepSeek, Gemini, Mistral, Ollama, LM Studio, vLLM, Foundry's /models) uses Chat,
+ * which nearly all of them speak and few speak Responses. No base URL means OpenAI itself.
+ */
+export function compatibleApiFormat(baseUrl: string | null | undefined): ApiFormat {
+	const text = baseUrl?.trim()
+	if (!text) return "responses"
+	let url: URL
+	try {
+		url = new URL(text)
+	} catch {
+		return "chat"
+	}
+	if (isFoundryModels(url)) return "chat"
+	const host = url.hostname.toLowerCase()
+	if (
+		host === "api.openai.com" ||
+		host.endsWith(".openai.azure.com") ||
+		host.endsWith(".cognitiveservices.azure.com") ||
+		host.endsWith(".azure-api.net")
+	)
+		return "responses"
+	// A gateway in front of Azure keeps its /openai segment, sometimes under a prefix of its own.
+	return /(^|\/)openai(\/|$)/i.test(url.pathname) ? "responses" : "chat"
+}
 
 export type CleanedBaseUrl = {
 	baseUrl: string
@@ -123,7 +151,7 @@ export function cleanCompatibleConnection(
 	connection: CompatibleConnection,
 	options: { keepBaseUrl?: boolean } = {},
 ): { connection: CompatibleConnection; deployment?: string } | undefined {
-	const next: CompatibleConnection = { ...connection, apiFormat: "responses" }
+	const next: CompatibleConnection = { ...connection }
 	let deployment: string | undefined
 	if (connection.baseUrl && !options.keepBaseUrl) {
 		const cleaned = cleanBaseUrl(connection.baseUrl, connection.azureApiVersion)
@@ -139,6 +167,8 @@ export function cleanCompatibleConnection(
 			next.azureApiVersion = cleaned.apiVersion
 		}
 	}
+	// Kept in step with the URL for anything that still reads it; requests decide from the URL alone.
+	next.apiFormat = compatibleApiFormat(next.baseUrl)
 	if (connection.defaults.apiFormat !== undefined) {
 		const { apiFormat: _chat, ...defaults } = connection.defaults
 		next.defaults = defaults

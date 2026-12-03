@@ -457,6 +457,8 @@ it("preserves every compatible form override and nested SDK metadata through mig
 				...configuration("a"),
 				options: {
 					...configuration("a").options,
+					// An /openai path means Responses, which the body checks below depend on.
+					openAiBaseUrl: "https://example.test/openai/v1",
 					openAiHeaders: { "X-Custom": "kept" },
 					azureApiVersion: "test-version",
 				},
@@ -477,7 +479,7 @@ it("preserves every compatible form override and nested SDK metadata through mig
 		{ secrets: f.secrets, environment: {} },
 	)
 	expect(config).toMatchObject({
-		baseUrl: "https://example.test/v1",
+		baseUrl: "https://example.test/openai/v1",
 		apiKey: "own-a",
 		headers: { "X-Custom": "kept" },
 		temperature: 0.7,
@@ -523,9 +525,9 @@ it("preserves every compatible form override and nested SDK metadata through mig
 		},
 		{ secrets: f.secrets, environment: {} },
 	)
-	// The profile was on Chat; it moved to Responses with everything else.
+	// The profile was on Chat; its /openai base URL means Responses.
 	expect(s.connections[0]).toMatchObject({ apiFormat: "responses" })
-	await prepared.config.fetch!("https://example.test/v1/responses", {
+	await prepared.config.fetch!("https://example.test/openai/v1/responses", {
 		body: JSON.stringify({ model: row.upstreamId, input: [{ role: "system", content: "System" }] }),
 	})
 	expect(JSON.parse(String(transport.mock.calls[0][1]?.body))).toMatchObject({

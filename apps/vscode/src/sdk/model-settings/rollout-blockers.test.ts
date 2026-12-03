@@ -122,7 +122,13 @@ describe("B1: model info as the editor saves it", () => {
 	}
 	it.each(["planMode", "actMode"])("keeps every field saved under %s, with no issue", async (prefix) => {
 		const f = await migrated(
-			{ apiConfigProfiles: [profile("p", "m", { [`${prefix}OpenAiModelInfo`]: info })], ...assign("p") },
+			{
+				apiConfigProfiles: [
+					// An /openai path means Responses, whose body names the output limit max_output_tokens.
+					profile("p", "m", { openAiBaseUrl: "https://ai.acme.example/openai/v1", [`${prefix}OpenAiModelInfo`]: info }),
+				],
+				...assign("p"),
+			},
 			{ "profile:p:openAiApiKey": "K" },
 		)
 		expect(f.values("m")).toMatchObject(expected)
@@ -136,7 +142,7 @@ describe("B1: model info as the editor saves it", () => {
 		})
 		expect(config.knownModels?.m.capabilities).not.toContain("images")
 		const { body } = await wire(config)
-		// Every compatible connection talks Responses now, whatever the old profile used.
+		// The /openai base URL means Responses, whatever API the old profile used.
 		expect(body).toMatchObject({ max_output_tokens: 9000, temperature: 0.7 })
 	})
 	it("survives lifting shared values to a grouped connection", async () => {

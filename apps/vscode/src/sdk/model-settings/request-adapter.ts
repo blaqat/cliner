@@ -8,7 +8,7 @@ import {
 	type ModelValues,
 	ModelValuesSchema,
 } from "@shared/model-settings"
-import { refusesTemperature } from "@shared/model-settings-cleanup"
+import { compatibleApiFormat, refusesTemperature } from "@shared/model-settings-cleanup"
 import type { ConnectionSecretStore } from "./connection-secret-store"
 import { connectionProviderOptions } from "./provider-options"
 
@@ -73,8 +73,13 @@ export async function resolveConnectionConfig(
 	if (connection.auth.kind === "azure-identity" && apiKey.trim()) headers.Authorization = `Bearer ${apiKey}`
 	return {
 		...account,
-		// Every compatible connection talks Responses, through OpenAI's adapter.
-		providerId: connection.kind === "provider" ? connection.providerId : "openai-native",
+		// OpenAI and Azure talk Responses through OpenAI's adapter; other servers talk Chat (see compatibleApiFormat).
+		providerId:
+			connection.kind === "provider"
+				? connection.providerId
+				: compatibleApiFormat(connection.baseUrl) === "responses"
+					? "openai-native"
+					: "openai-compatible",
 		...(connection.baseUrl !== null ? { baseUrl: connection.baseUrl } : {}),
 		...(account
 			? {}
@@ -163,6 +168,7 @@ async function assembleModelRequest(input: PrepareModelRequestInput, deps: Conne
 		for (const name of ["authorization", "api-key"]) if (!configuredHeaders.has(name)) headers.delete(name)
 	}
 	if (connection.kind === "openai-compatible") {
+		const format = compatibleApiFormat(connection.baseUrl)
 		// A key in its own header is the only copy sent: the SDK's Bearer and api-key lines go.
 		const sendsNoCredential =
 			connection.auth.kind === "none" ||
@@ -173,17 +179,17 @@ async function assembleModelRequest(input: PrepareModelRequestInput, deps: Conne
 		const fetchAtLevel = (selected: LevelRequest): typeof fetch => {
 			if (values.reasoning !== "yes" && selected.kind !== "default") throw new Error("Reasoning is unknown or unsupported")
 			const levelIntent = { ...intent, level: selected }
-			applyCompatibleRequestIntent({}, "responses", levelIntent, input.context)
+			applyCompatibleRequestIntent({}, format, levelIntent, input.context)
 			return (async (url, init) => {
 				if (typeof init?.body !== "string") throw new Error("Expected a serialized compatible request")
-				const body = applyCompatibleRequestIntent(JSON.parse(init.body), "responses", levelIntent, input.context)
+				const body = applyCompatibleRequestIntent(JSON.parse(init.body), format, levelIntent, input.context)
 				const headers = new Headers(init.headers)
 				if (sendsNoCredential) dropUnconfiguredAuth(headers)
 				return baseFetch(url, { ...init, headers, body: JSON.stringify(body) })
 			}) as typeof fetch
 		}
 		config.fetch = fetchAtLevel(level.request)
-		config.providerId = "openai-native"
+		config.providerId = format === "responses" ? "openai-native" : "openai-compatible"
 		request.providerId = config.providerId
 		return { connectionId: connection.id, modelId: model.id, request, config, intent, fetchAtLevel }
 	}

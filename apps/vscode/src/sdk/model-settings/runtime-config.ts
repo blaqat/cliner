@@ -7,6 +7,7 @@ import {
 } from "@cline/llms"
 import { type ModelCapability, ModelCapabilitySchema, ModelInfoSchema } from "@cline/shared"
 import type { ModelLevel, ModelPick, ModelSettings } from "@shared/model-settings"
+import { compatibleApiFormat } from "@shared/model-settings-cleanup"
 import type { StateManager } from "@/core/storage/StateManager"
 import { fetch } from "@/shared/net"
 import { resolveConfiguredPick } from "../model-settings-resolver"
@@ -48,8 +49,13 @@ export async function configuredProviderConfig(
 						)
 				}
 			: undefined
-	// Every compatible connection talks Responses, through OpenAI's adapter.
-	const providerId = resolved.connection.kind === "provider" ? resolved.connection.providerId : "openai-native"
+	// OpenAI and Azure talk Responses through OpenAI's adapter; other servers talk Chat (see compatibleApiFormat).
+	const providerId =
+		resolved.connection.kind === "provider"
+			? resolved.connection.providerId
+			: compatibleApiFormat(resolved.connection.baseUrl) === "responses"
+				? "openai-native"
+				: "openai-compatible"
 	const gateway = createGateway()
 	const gatewayProvider = gateway.listProviders().find((p) => p.id === providerId)
 	// Host handlers are registered in the SDK compatibility registry rather

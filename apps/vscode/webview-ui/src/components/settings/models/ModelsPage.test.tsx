@@ -433,7 +433,10 @@ describe("the model form", () => {
 	})
 
 	it("keeps model fields up front and additional controls under More", async () => {
-		setup({ settings: gatewaySettings(), availability: envAvailable })
+		// An /openai path means Responses, which nests the effort as reasoning.effort.
+		const settings = gatewaySettings()
+		settings.connections[0].baseUrl = "https://ai.acme.example/openai/v1"
+		setup({ settings, availability: envAvailable })
 		await flush()
 		const form = await openModel("sol")
 		// Up front: what you set a model up with.
@@ -469,7 +472,7 @@ describe("the model form", () => {
 			const options = within(form.getByRole("radiogroup", { name: group })).getAllByRole("radio")
 			expect(options.map((option) => option.textContent)).toEqual(["Yes", "No"])
 		}
-		// GPT-6 refuses a temperature, so there's none to set; every connection talks Responses, so no API type.
+		// GPT-6 refuses a temperature, so there's none to set; the base URL decides the API, so no API type.
 		expect(form.queryByLabelText("Temperature")).toBeNull()
 		expect(form.queryByRole("radiogroup", { name: "API type" })).toBeNull()
 		expect(form.getByRole("button", { name: "Add param" })).toBeInTheDocument()
@@ -479,6 +482,16 @@ describe("the model form", () => {
 		for (const group of ["Streaming", "Prompt cache", "Can read files"]) {
 			expect(form.getByRole("radiogroup", { name: group })).toBeInTheDocument()
 		}
+	})
+
+	it("sends the effort flat as reasoning_effort on a Chat server, which a generic gateway is", async () => {
+		setup({ settings: gatewaySettings(), availability: envAvailable })
+		await flush()
+		const form = await openModel("sol")
+		const table = within(form.getByTestId("level-table"))
+		expect(table.getByText("reasoning_effort")).toBeInTheDocument()
+		expect(table.queryByText("reasoning.effort")).toBeNull()
+		expect(table.getByLabelText("High is sent as")).toHaveValue("high")
 	})
 
 	it("offers a temperature only to models that take one, and says why a set one isn't sent", async () => {

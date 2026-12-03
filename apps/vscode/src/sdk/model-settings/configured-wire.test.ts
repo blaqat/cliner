@@ -37,7 +37,8 @@ function compatibleConnection(auth: Connection["auth"], headers: Connection["hea
 		name: "Local",
 		kind: "openai-compatible",
 		apiFormat: "responses",
-		baseUrl: "https://wire.test/v1",
+		// The base URL decides the API: an /openai path means Responses.
+		baseUrl: "https://wire.test/openai/v1",
 		azureApiVersion: null,
 		auth,
 		headers,
@@ -184,7 +185,7 @@ describe("keyless and identity connections", () => {
 			{ secrets: noSecrets(), environment: {} },
 		)
 		const { url, headers, body } = await capture(config)
-		expect(url).toBe("https://wire.test/v1/responses")
+		expect(url).toBe("https://wire.test/openai/v1/responses")
 		expect(headers.get("authorization")).toBeNull()
 		expect(headers.get("api-key")).toBeNull()
 		expect(body.model).toBe("local")
@@ -249,11 +250,34 @@ describe("Azure API version", () => {
 		["https://r.openai.azure.com/openai", "/openai/responses", "gpt"],
 		["https://r.openai.azure.com", "/openai/responses", "gpt"],
 		["https://gw.test/team/openai/deployments/fixed", "/team/openai/responses", "fixed"],
-		["https://gw.test/v1", "/v1/responses", "gpt"],
+		["https://gw.test/openai/v1", "/openai/v1/responses", "gpt"],
 	])("adding models to %s posts to %s as %s", async (base, path, model) => {
 		const { url, body } = await capture(await configFor(base))
 		expect(new URL(url).pathname).toBe(path)
 		expect(body.model).toBe(model)
+	})
+	it("a generic gateway talks Chat: /v1/chat/completions, as openai-compatible", async () => {
+		const config = await configFor("https://gw.test/v1", null)
+		expect(config).toMatchObject({ providerId: "openai-compatible", routingProviderId: "openai-compatible" })
+		const { url, body } = await capture(config)
+		expect(new URL(url).pathname).toBe("/v1/chat/completions")
+		expect(body.model).toBe("gpt")
+		expect(body).toHaveProperty("messages")
+		expect(body).not.toHaveProperty("input")
+	})
+	it("an OpenAI or Azure host talks Responses, as openai-native", async () => {
+		for (const base of ["https://api.openai.com/v1", "https://r.openai.azure.com/openai/v1"]) {
+			const config = await configFor(base, null)
+			expect(config.routingProviderId, base).toBe("openai-native")
+			const { url, body } = await capture(config)
+			expect(new URL(url).pathname, base).toMatch(/\/responses$/)
+			expect(body, base).toHaveProperty("input")
+		}
+	})
+	it("a Foundry /models connection talks Chat", async () => {
+		const config = await configFor("https://r.services.ai.azure.com/models", null)
+		expect(config.routingProviderId).toBe("openai-compatible")
+		expect(new URL((await capture(config)).url).pathname).toBe("/models/chat/completions")
 	})
 	it("a bare Azure base with no version uses the versionless API", async () => {
 		const { url } = await capture(await configFor("https://r.openai.azure.com/openai", null))
