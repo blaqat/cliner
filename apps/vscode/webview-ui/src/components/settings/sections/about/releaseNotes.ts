@@ -137,7 +137,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 				notes: [
 					"Each connection shows what it sends. Pasting a URL or curl fills the form, and picking the OpenAI model behind a deployment fills its prices and limits",
 					"Edit connection and Add models sit above a connection's models. Model defaults fold into the connection, and the Azure api-version shows when it applies",
-					"OpenAI-compatible connections all use the Responses API, and Chat ones move over. Base URLs are trimmed to what Cline needs: anything after /openai goes, except /openai/v1",
+					"No API type to pick: OpenAI and Azure connections use Responses, and other servers (DeepSeek, Gemini, Mistral, Ollama, LM Studio) use Chat, decided by the base URL. Base URLs are trimmed to what Cline needs, and an Azure API version too old for Responses is moved up",
 					"Temperature is hidden for reasoning models, and verbosity comes first in a model's More",
 				],
 			},
