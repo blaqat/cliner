@@ -140,6 +140,7 @@ import {
 	toActiveSessionRecord,
 } from "./local/session-record";
 import {
+	getMethod,
 	invokeBackend,
 	invokeBackendOptional,
 	invokeBackendOptionalValue,
@@ -3289,6 +3290,14 @@ export class LocalRuntimeHost implements RuntimeHost {
 	private async getRow(sessionId: string): Promise<SessionRow | undefined> {
 		const target = sessionId.trim();
 		if (!target) return undefined;
+		// One row by id. Listing every row to find one cost ~250 ms per lookup with a few hundred sessions
+		// on Windows, and opening a thread looks a session up several times.
+		if (getMethod(this.sessionService, "getSession")) {
+			return (
+				(await this.invokeOptionalValue<SessionRow>("getSession", target)) ??
+				undefined
+			);
+		}
 		const rows = await this.listRows(MAX_SCAN_LIMIT);
 		return rows.find((row) => row.sessionId === target);
 	}

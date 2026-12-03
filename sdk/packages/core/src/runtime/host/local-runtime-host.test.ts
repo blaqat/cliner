@@ -612,6 +612,24 @@ describe("LocalRuntimeHost", () => {
 		});
 	});
 
+	it("reads one stored session by id instead of listing them all", async () => {
+		const sessionService = {
+			ensureSessionsDir: vi.fn().mockReturnValue("/tmp/sessions"),
+			getSession: vi.fn().mockResolvedValue(undefined),
+			listSessions: vi.fn().mockResolvedValue([]),
+			readSessionManifest: vi.fn().mockResolvedValue(undefined),
+		};
+		const manager = new RuntimeHostUnderTest({
+			distinctId,
+			sessionService: sessionService as never,
+		});
+
+		await expect(manager.getSession("sess-missing")).resolves.toBeUndefined();
+
+		expect(sessionService.getSession).toHaveBeenCalledWith("sess-missing");
+		expect(sessionService.listSessions).not.toHaveBeenCalled();
+	});
+
 	it("emits session lifecycle telemetry when configured", async () => {
 		const sessionId = "sess-telemetry";
 		const manifest = createManifest(sessionId);

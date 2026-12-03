@@ -678,7 +678,16 @@ export class Controller {
 	// search view runs its notes and messages searches in parallel.
 	private readonly historySearchGenerations = new Map<string, number>()
 	private taskGroupsWatcher?: FSWatcher
-	private taskGroupsSummaryCache?: { summaries: TaskGroupSummary[]; at: number }
+	private taskGroupsSummaries?: { summaries: TaskGroupSummary[]; at: number }
+	/** Bumped whenever the summaries are cleared, so a read that raced a change isn't kept. */
+	private taskGroupsSummaryGeneration = 0
+	private get taskGroupsSummaryCache() {
+		return this.taskGroupsSummaries
+	}
+	private set taskGroupsSummaryCache(value: { summaries: TaskGroupSummary[]; at: number } | undefined) {
+		if (!value) this.taskGroupsSummaryGeneration++
+		this.taskGroupsSummaries = value
+	}
 	// User-mentioned `thread:` ids per conversation (owner thread id), kept in
 	// memory for immediate access and mirrored into the thread's session
 	// metadata so the transcript-tool allow-list survives session rebuilds.
@@ -5820,14 +5829,20 @@ export class Controller {
 		}
 	}
 
-	/** Group summaries for ExtensionState, cached briefly — state posts run on a 50ms debounce. */
+	/**
+	 * Group summaries for ExtensionState. Reading every task's file and counting its notes took ~200-350 ms
+	 * on Windows, so while the task-groups folder is watched (any change there, and every write here, clears
+	 * this) the summaries are kept; without the watcher they're re-read after 2 s.
+	 */
 	async listTaskGroups(): Promise<TaskGroupSummary[]> {
 		const cached = this.taskGroupsSummaryCache
-		if (cached && Date.now() - cached.at < 2000) {
+		const maxAge = this.taskGroupsWatcher ? 5 * 60_000 : 2000
+		if (cached && Date.now() - cached.at < maxAge) {
 			return cached.summaries
 		}
+		const generation = this.taskGroupsSummaryGeneration
 		const summaries = await this.taskGroupStore.listGroupSummaries()
-		this.taskGroupsSummaryCache = { summaries, at: Date.now() }
+		if (generation === this.taskGroupsSummaryGeneration) this.taskGroupsSummaryCache = { summaries, at: Date.now() }
 		return summaries
 	}
 
@@ -5881,12 +5896,13 @@ export class Controller {
 			return undefined
 		}
 		const cached = this.currentBranchCache
-		if (cached && cached.cwd === cwd && Date.now() - cached.at < 5000) {
-			return cached.branch || undefined
+		// Running git takes ~700 ms on Windows, and every state post asks. The HEAD watcher and window focus
+		// refresh the branch (and post) when it changes, so a state post never waits for git: it uses what's
+		// known and, when that's missing or old, refreshes in the background.
+		if (cached?.cwd !== cwd || Date.now() - cached.at > 60_000) {
+			void this.refreshCurrentBranch().catch(() => {})
 		}
-		const branch = await getCurrentBranch(cwd)
-		this.currentBranchCache = { cwd, branch, at: Date.now() }
-		return branch || undefined
+		return cached?.cwd === cwd ? cached.branch || undefined : undefined
 	}
 
 	/** The effective group of a thread (see {@link effectiveTaskGroupId}). */
