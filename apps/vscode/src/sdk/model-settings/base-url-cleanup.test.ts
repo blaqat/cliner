@@ -22,16 +22,76 @@ describe("cleanBaseUrl", () => {
 			"https://r.openai.azure.com/openai/v1/chat/completions",
 			{ baseUrl: "https://r.openai.azure.com/openai/v1", clearApiVersion: true },
 		],
-		// A gateway keeps its prefix and the version the URL carried.
+		// An Azure host with an old version in the URL, even with no path after /openai.
+		[
+			"https://r.cognitiveservices.azure.com/openai?api-version=2024-06-01",
+			{ baseUrl: "https://r.cognitiveservices.azure.com/openai/v1", clearApiVersion: true },
+		],
+		[
+			"https://r.openai.azure.com?api-version=2024-02-15-preview",
+			{ baseUrl: "https://r.openai.azure.com/openai/v1", clearApiVersion: true },
+		],
+		[
+			"https://r.openai.azure.com/openai/v1?api-version=2025-04-01-preview",
+			{ baseUrl: "https://r.openai.azure.com/openai/v1", clearApiVersion: true },
+		],
+		// One Responses takes stays.
+		[
+			"https://r.openai.azure.com/openai?api-version=2025-04-01-preview",
+			{ baseUrl: "https://r.openai.azure.com/openai", apiVersion: "2025-04-01-preview" },
+		],
+		// A gateway keeps its prefix and the version the URL carried, when Responses takes it.
 		[
 			"https://acme.azure-api.net/team/openai/deployments/gpt/chat/completions?api-version=2025-04-01-preview",
 			{ baseUrl: "https://acme.azure-api.net/team/openai", apiVersion: "2025-04-01-preview", deployment: "gpt" },
 		],
+		// One picked for Chat moves up.
+		[
+			"https://acme.azure-api.net/openai/deployments/prod-41/chat/completions?api-version=2024-10-21",
+			{ baseUrl: "https://acme.azure-api.net/openai", apiVersion: "2025-04-01-preview", deployment: "prod-41" },
+		],
 		["https://gw.test/team/openai/v1/responses", { baseUrl: "https://gw.test/team/openai/v1" }],
 		["https://gw.test/v1/chat/completions", { baseUrl: "https://gw.test/v1" }],
-		["https://gw.test/v1?api-version=2025-01-01", { baseUrl: "https://gw.test/v1", apiVersion: "2025-01-01" }],
+		["https://gw.test/v1?api-version=2025-01-01", { baseUrl: "https://gw.test/v1", apiVersion: "2025-04-01-preview" }],
+		[
+			"https://gw.test/v1?api-version=2025-03-01-preview",
+			{ baseUrl: "https://gw.test/v1", apiVersion: "2025-03-01-preview" },
+		],
 	])("%s becomes what requests build on", (input, expected) => {
 		expect(cleanBaseUrl(input)).toEqual(expected)
+	})
+
+	it.each([
+		// Azure: an old saved version moves a clean URL to v1, and v1 drops any saved version.
+		[
+			"https://r.openai.azure.com/openai",
+			"2024-06-01",
+			{ baseUrl: "https://r.openai.azure.com/openai/v1", clearApiVersion: true },
+		],
+		["https://r.openai.azure.com", "2024-10-21", { baseUrl: "https://r.openai.azure.com/openai/v1", clearApiVersion: true }],
+		[
+			"https://r.openai.azure.com/openai/v1",
+			"2025-04-01-preview",
+			{ baseUrl: "https://r.openai.azure.com/openai/v1", clearApiVersion: true },
+		],
+		["https://r.openai.azure.com/openai", "2025-04-01-preview", { baseUrl: "https://r.openai.azure.com/openai" }],
+		// Elsewhere an old saved version moves up, and one Responses takes, or someone's own word, stays.
+		[
+			"https://acme.azure-api.net/team/openai",
+			"2024-10-21",
+			{ baseUrl: "https://acme.azure-api.net/team/openai", apiVersion: "2025-04-01-preview" },
+		],
+		["https://acme.azure-api.net/team/openai", "2025-04-01-preview", { baseUrl: "https://acme.azure-api.net/team/openai" }],
+		["https://acme.azure-api.net/team/openai", "preview", { baseUrl: "https://acme.azure-api.net/team/openai" }],
+	])("%s with %s saved", (input, saved, expected) => {
+		expect(cleanBaseUrl(input, saved)).toEqual(expected)
+	})
+
+	it.each([
+		["https://x.services.ai.azure.com/models/chat/completions?api-version=2024-05-01-preview", undefined],
+		["https://x.services.ai.azure.com/models", "2024-05-01-preview"],
+	])("leaves Azure AI Foundry's %s exactly as it is", (input, saved) => {
+		expect(cleanBaseUrl(input, saved)).toEqual({ baseUrl: input })
 	})
 
 	it.each([
@@ -79,6 +139,30 @@ describe("cleanCompatibleConnection", () => {
 			deployment: "x",
 		})
 	})
+	it("leaves the base URL and version to an organization that sets them", () => {
+		const locked = connection({
+			apiFormat: "chat",
+			baseUrl: "https://r.openai.azure.com/openai/deployments/x?api-version=2024-10-21",
+			azureApiVersion: "2024-10-21",
+		})
+		expect(cleanCompatibleConnection(locked, { keepBaseUrl: true })).toEqual({
+			connection: { ...locked, apiFormat: "responses" },
+		})
+	})
+	it("leaves a Foundry models connection's version alone", () => {
+		const foundry = connection({ baseUrl: "https://x.services.ai.azure.com/models", azureApiVersion: "2024-05-01-preview" })
+		expect(cleanCompatibleConnection(foundry)).toBeUndefined()
+	})
+	it("moves an Azure host whose URL is already clean onto v1 when its saved version predates Responses", () => {
+		const cleaned = cleanCompatibleConnection(
+			connection({ baseUrl: "https://r.openai.azure.com/openai", azureApiVersion: "2024-06-01" }),
+		)
+		expect(cleaned?.connection).toMatchObject({
+			baseUrl: "https://r.openai.azure.com/openai/v1",
+			azureApiVersion: null,
+			keyHeader: "api-key",
+		})
+	})
 	it("keeps a key header someone chose", () => {
 		const cleaned = cleanCompatibleConnection(
 			connection({ baseUrl: "https://r.openai.azure.com/openai/deployments/x", keyHeader: "x-team-key" }),
@@ -112,7 +196,7 @@ describe("cleanUpCompatibleConnections", () => {
 		expect(settings.connections[0]).toMatchObject({
 			apiFormat: "responses",
 			baseUrl: "https://acme.azure-api.net/openai",
-			azureApiVersion: "2024-10-21",
+			azureApiVersion: "2025-04-01-preview",
 			defaults: { temperature: 0.2 },
 		})
 		expect(settings.connections[0].defaults).not.toHaveProperty("apiFormat")

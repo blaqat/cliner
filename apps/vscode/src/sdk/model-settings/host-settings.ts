@@ -204,6 +204,33 @@ export function validateConnectionSecretRefs(connection: ModelSettings["connecti
 }
 
 type Managed = Record<string, unknown>
+
+/**
+ * The IDs organization policy (a model table, a locked model ID) knows a model by. A compatible connection's
+ * model on an Azure URL sends a deployment name, so it also goes by the catalog model it runs: the settings
+ * move renames such models to the deployment their base URL named and keeps the old ID there. That's no
+ * wider than before, when a deployment in the base URL was sent whatever the model's ID said. Only on Azure
+ * URLs, and with a locked base URL only one naming its own deployment, so the endpoint can't serve other models.
+ */
+export function policyModelIds(state: StateManager, row: ModelRow, connection: ModelSettings["connections"][number]): string[] {
+	const ids = [row.upstreamId]
+	if (connection.kind !== "openai-compatible" || !row.catalogModelId || row.catalogModelId === row.upstreamId) return ids
+	const locked = (state.getRemoteConfigSettings() as Managed).openAiBaseUrl
+	const baseUrl = typeof locked === "string" ? locked : connection.baseUrl
+	let url: URL
+	try {
+		url = new URL(baseUrl ?? "")
+	} catch {
+		return ids
+	}
+	const azure = typeof locked === "string" ? /\/openai\/deployments\/[^/]+/.test(url.pathname) : isAzureShaped(url)
+	return azure ? [...ids, row.catalogModelId] : ids
+}
+
+const isAzureShaped = (url: URL) =>
+	[".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"].some((suffix) =>
+		url.hostname.toLowerCase().endsWith(suffix),
+	) || /\/openai(\/|$)/.test(url.pathname)
 const MANAGED_OPTION_PREFIXES: Record<string, string> = { bedrock: "aws", vertex: "vertex", litellm: "liteLlm" }
 const managedProviderKeys = (managed: Managed, providerId: string) => {
 	const prefix = MANAGED_OPTION_PREFIXES[toLegacyApiProvider(providerId)]
@@ -382,7 +409,7 @@ export function assertModelSettingsUnlocked(state: StateManager, next: ModelSett
 		if (previousPick?.modelId === pick.modelId && previousModel?.upstreamId === model.upstreamId) return
 		const provider = toLegacyApiProvider(connection.kind === "provider" ? connection.providerId : "openai")
 		const lockedId = managed[getProviderModelIdKey(provider, mode)]
-		if (typeof lockedId === "string" && model.upstreamId !== lockedId)
+		if (typeof lockedId === "string" && !policyModelIds(state, model, connection).includes(lockedId))
 			throw new Error("This model is managed by your organization")
 	})
 }
@@ -593,9 +620,9 @@ export function managedModelValues(
 	const managed = state.getRemoteConfigSettings() as Record<string, unknown>
 	const values: Partial<ModelValues> = {}
 	const table = remoteProviderTable(state, connection)
-	const entry = [...(table?.models ?? []), ...(table?.customModels ?? [])].find(
-		(entry) => (entry.id ?? entry.name) === row.upstreamId,
-	)
+	const ids = policyModelIds(state, row, connection)
+	const entries = [...(table?.models ?? []), ...(table?.customModels ?? [])]
+	const entry = ids.map((id) => entries.find((entry) => (entry.id ?? entry.name) === id)).find(Boolean)
 	if (entry) {
 		for (const [source, target] of [
 			["contextWindow", "contextWindow"],
@@ -619,7 +646,8 @@ export function managedModelValues(
 	const provider = toLegacyApiProvider(connection.kind === "provider" ? connection.providerId : "openai")
 	for (const mode of ["act", "plan"] as const) {
 		const key = getProviderModelIdKey(provider, mode)
-		if (managed[key] !== row.upstreamId) continue
+		const lockedId = managed[key]
+		if (typeof lockedId !== "string" || !ids.includes(lockedId)) continue
 		const info = managed[key.replace(/Id$/, "Info")] as Record<string, unknown> | undefined
 		if (!info) continue
 		for (const [source, target] of [
@@ -675,13 +703,16 @@ export async function assertConfiguredModelRequestAllowed(
 	}
 	if (providers?.length && !providers.includes(provider)) fail()
 	const table = remoteProviderTable(state, connection)
+	const ids = policyModelIds(state, model, connection)
 	if (
 		table &&
 		(table.models !== undefined || table.customModels !== undefined) &&
-		![...(table.models ?? []), ...(table.customModels ?? [])].some((entry) => (entry.id ?? entry.name) === model.upstreamId)
+		![...(table.models ?? []), ...(table.customModels ?? [])].some((entry) =>
+			ids.some((id) => id === (entry.id ?? entry.name)),
+		)
 	)
 		fail()
-	const customModel = table?.customModels?.find((entry) => entry.name === model.upstreamId)
+	const customModel = ids.map((id) => table?.customModels?.find((entry) => entry.name === id)).find(Boolean)
 	if (
 		customModel?.baseModelId !== undefined &&
 		connectionProviderOptions(connection, {}, model).customModelBaseId !== customModel.baseModelId
@@ -691,7 +722,7 @@ export async function assertConfiguredModelRequestAllowed(
 	const lockedIds = modes
 		.map((m) => managed[getProviderModelIdKey(provider, m)])
 		.filter((id): id is string => typeof id === "string")
-	if (lockedIds.length && !lockedIds.includes(model.upstreamId)) fail()
+	if (lockedIds.length && !lockedIds.some((id) => ids.includes(id))) fail()
 	const equal = (key: string, value: unknown) => {
 		if (managed[key] !== undefined && JSON.stringify(managed[key]) !== JSON.stringify(value)) fail()
 	}

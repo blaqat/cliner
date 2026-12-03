@@ -56,7 +56,8 @@ describe("reading a pasted URL or curl command", () => {
 		).toMatchObject({
 			kind: "apim",
 			baseUrl: "https://acme-ai.azure-api.net/openai-gw/openai",
-			azureApiVersion: "2024-10-21",
+			// The version picked for Chat moves up: Responses refuses it.
+			azureApiVersion: "2025-04-01-preview",
 			keyHeader: "Ocp-Apim-Subscription-Key",
 			key: { value: "fake-apim-key" },
 			model: "gpt-4o",
@@ -100,15 +101,18 @@ describe("reading a pasted URL or curl command", () => {
 		expect(pasted.notes).toContain("header X-Trace (type its value)")
 	})
 
-	it("treats a company gateway in front of Azure like one, keeping its version", () => {
+	it("treats a company gateway in front of Azure like one, keeping a version Responses takes", () => {
 		expect(
-			read("https://ai.corp.example/azure/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21"),
+			read("https://ai.corp.example/azure/openai/deployments/gpt-4o/chat/completions?api-version=2025-04-01-preview"),
 		).toMatchObject({
 			kind: "gateway",
 			baseUrl: "https://ai.corp.example/azure/openai",
-			azureApiVersion: "2024-10-21",
+			azureApiVersion: "2025-04-01-preview",
 			model: "gpt-4o",
 		})
+		const old = read("https://ai.corp.example/azure/openai/deployments/gpt-4o/chat/completions?api-version=2024-10-21")
+		expect(old).toMatchObject({ azureApiVersion: "2025-04-01-preview" })
+		expect(old.notes).toContain("API version 2025-04-01-preview, since Responses needs it (yours was 2024-10-21)")
 	})
 
 	it("reads api.openai.com and a key someone pasted with it", () => {

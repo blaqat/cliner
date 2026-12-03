@@ -57,6 +57,8 @@ export interface SkillsetEnvironment {
 	listWorkflows(): Promise<{ path: string; isGlobal: boolean; enabled: boolean }[]>
 	setSkillEnabled(skillMdPath: string, isGlobal: boolean, enabled: boolean): Promise<void>
 	setWorkflowEnabled(workflowPath: string, isGlobal: boolean, enabled: boolean): Promise<void>
+	/** A rule's on/off entry, kept by its path next to the one in its front matter. */
+	setRuleToggle(rulePath: string, isGlobal: boolean, enabled: boolean): Promise<void>
 	additionalFiles?: {
 		list(): Promise<AdditionalSkillItem[]>
 		directories(kind: AdditionalSkillItemKind): Promise<{ path: string; isGlobal: boolean }[]>
@@ -834,6 +836,29 @@ export function skillsetFileName(name: string): string {
 	return `${slugifySkillName(name) || "skillset"}${SKILLSET_SUFFIX}`
 }
 
+/** Two paths to one file or folder: a case-only rename on a file system that ignores case (macOS, Windows). */
+async function isSameFile(a: string, b: string): Promise<boolean> {
+	try {
+		const [first, second] = await Promise.all([fs.stat(a), fs.stat(b)])
+		return first.ino !== 0 && first.ino === second.ino && first.dev === second.dev
+	} catch {
+		return false
+	}
+}
+
+/** A rename that also changes only the case of a name, by way of a temporary name when the two are one file. */
+async function renameAllowingCase(from: string, to: string): Promise<void> {
+	if (!(await isSameFile(from, to))) return fs.rename(from, to)
+	const temporary = path.join(path.dirname(to), `.rename-${randomUUID()}`)
+	await fs.rename(from, temporary)
+	try {
+		await fs.rename(temporary, to)
+	} catch (error) {
+		await fs.rename(temporary, from).catch(() => {})
+		throw error
+	}
+}
+
 /** A front matter block at the top of a SKILL.md, fences and the blank lines after them included. */
 const SKILL_FRONT_MATTER = /^﻿?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)(?:[ \t]*\r?\n)*/
 
@@ -856,7 +881,8 @@ export async function renameSkillItem(
 		if (path.basename(dir) === name) return { path: input.path, name }
 		await assertSafePath(parent, path.basename(dir))
 		const target = await assertSafePath(parent, name)
-		if (await exists(target)) throw new Error(`${name} is already used in that folder. Pick another name.`)
+		if ((await exists(target)) && !(await isSameFile(dir, target)))
+			throw new Error(`${name} is already used in that folder. Pick another name.`)
 		const text = await fs.readFile(input.path, "utf8")
 		const head = text.match(SKILL_FRONT_MATTER)?.[0] ?? ""
 		const parsed = parseSkillMarkdown(text)
@@ -867,7 +893,7 @@ export async function renameSkillItem(
 			: buildSkillMarkdown(parsed.body, { name, description, disabled: !input.enabled, extra: parsed.extra })
 		await fs.writeFile(input.path, renamed)
 		try {
-			await fs.rename(dir, target)
+			await renameAllowingCase(dir, target)
 		} catch (error) {
 			await fs.writeFile(input.path, text)
 			throw error
@@ -880,12 +906,13 @@ export async function renameSkillItem(
 		next = path.join(dir, `${name}${extension}`)
 		if (path.resolve(next) === path.resolve(input.path)) return { path: input.path, name }
 		await assertSafePath(dir, path.basename(input.path))
-		if (await exists(next)) throw new Error(`${name}${extension} is already used in that folder. Pick another name.`)
-		await fs.rename(input.path, next)
-		if (input.kind === "workflow") {
-			await env.forgetToggle("workflow", input.path, input.isGlobal)
-			await env.setWorkflowEnabled(next, input.isGlobal, input.enabled)
-		}
+		if ((await exists(next)) && !(await isSameFile(input.path, next)))
+			throw new Error(`${name}${extension} is already used in that folder. Pick another name.`)
+		await renameAllowingCase(input.path, next)
+		await env.forgetToggle(input.kind, input.path, input.isGlobal)
+		if (input.kind === "workflow") await env.setWorkflowEnabled(next, input.isGlobal, input.enabled)
+		// Its front matter moves with the file; the entry kept by path has to be moved by hand.
+		else await env.setRuleToggle(next, input.isGlobal, input.enabled)
 	}
 	const registry = await readRegistry(env)
 	let changed = false

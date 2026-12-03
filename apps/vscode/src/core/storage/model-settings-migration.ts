@@ -267,8 +267,13 @@ export type MigrationResult = "disabled" | "complete"
  * never reads or writes them again. Edits made in an older version after a downgrade aren't imported.
  */
 const MOVED_TEMPERATURE_REPAIR = "moved-temperature-0"
-/** Chat connections move to Responses, and base URLs lose what the SDK adds itself. Runs on kept settings too. */
-const RESPONSES_REPAIR = "responses-and-base-urls-1"
+/**
+ * Chat connections move to Responses, base URLs lose what the SDK adds itself, and an `api-version` older than
+ * Responses takes is cleared (Azure's own hosts, onto the v1 path) or moved up. Runs on kept settings too.
+ * The `-1` repair kept those old versions, so it runs again as `-2`; on settings it already cleaned, only the
+ * versions change.
+ */
+const RESPONSES_REPAIR = "responses-and-base-urls-2"
 const REPAIRS = [MOVED_TEMPERATURE_REPAIR, RESPONSES_REPAIR]
 /**
  * One-time fixes to settings already moved, so they never touch a later choice. The starting temperature

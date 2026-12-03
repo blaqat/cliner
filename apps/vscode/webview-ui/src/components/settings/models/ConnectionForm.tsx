@@ -1,5 +1,5 @@
 import type { CompatibleConnection, Connection, ConnectionAuth, Header } from "@shared/model-settings"
-import { cleanBaseUrl } from "@shared/model-settings-cleanup"
+import { cleanBaseUrl, isPreResponsesApiVersion, RESPONSES_API_VERSION } from "@shared/model-settings-cleanup"
 import { useState } from "react"
 import { cn } from "@/lib/utils"
 import { settingsConnectionElementId } from "../settingsTargets"
@@ -231,6 +231,7 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 	 * that carries a key, so editing its URL never changes where an existing key goes.
 	 */
 	const fillFrom = async (pasted: PastedConnection) => {
+		const rows = store.state?.settings.models.filter((row) => row.connectionId === connection.id) ?? []
 		const taken = new Set(connection.headers.map((header) => header.name.toLowerCase()))
 		const keyHeader =
 			pasted.keyHeader !== undefined && (isDraft || pasted.key) && !taken.has(pasted.keyHeader?.toLowerCase() ?? "")
@@ -270,17 +271,25 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 		}
 		setAuthDraft(undefined)
 		const model = pasted.model
-		if (
-			model &&
-			!store.state?.settings.models.some((row) => row.connectionId === connection.id && row.upstreamId === model)
-		) {
+		const had = !!model && rows.some((row) => row.upstreamId === model)
+		if (model && !had) {
 			const saved = await store.saveModels([newModelRow(connection.id, model)])
 			if (!saved.ok) {
 				setError(saved.message)
 			}
 		}
 		setTrimmed(undefined)
-		setFilled(listWords(pasted.notes))
+		// A connection with models already gets the deployment as one more, so say which.
+		const first = `${model} as its first model`
+		setFilled(
+			listWords(
+				rows.length
+					? pasted.notes.map((note) =>
+							note === first ? (had ? `${model}, already one of its models` : `${model} as a new model`) : note,
+						)
+					: pasted.notes,
+			),
+		)
 		return undefined
 	}
 
@@ -334,13 +343,15 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 								return save({ baseUrl: null })
 							}
 							// Requests add their own path, so the URL stops where they start.
-							const cleaned = cleanBaseUrl(value)
+							// A URL with a deployment, endpoint or version in it was read as a paste above, so the deployment
+							// became a model. What's left only loses a trailing path, or moves Azure off an old version.
+							const cleaned = cleanBaseUrl(value, connection.azureApiVersion)
 							setTrimmed(cleaned.baseUrl !== value ? cleaned.baseUrl : undefined)
 							return save({
 								baseUrl: cleaned.baseUrl,
 								...(cleaned.clearApiVersion
 									? { azureApiVersion: null }
-									: cleaned.apiVersion && !connection.azureApiVersion
+									: cleaned.apiVersion
 										? { azureApiVersion: cleaned.apiVersion }
 										: {}),
 							})
@@ -549,7 +560,12 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 							disabled={versionLocked}
 							label="Azure API version"
 							mono
-							onCommit={(text) => save({ azureApiVersion: text.trim() || null })}
+							onCommit={(text) =>
+								// Saved, it would only be cleared again: Responses refuses it, so requests would fail.
+								isPreResponsesApiVersion(text)
+									? `Responses needs ${RESPONSES_API_VERSION} or a later version.`
+									: save({ azureApiVersion: text.trim() || null })
+							}
 							placeholder={
 								versionNotNeeded(connection.baseUrl) ? "None needed on the v1 path" : "e.g. 2025-04-01-preview"
 							}

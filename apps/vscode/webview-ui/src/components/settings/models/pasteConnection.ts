@@ -1,3 +1,5 @@
+import { responsesApiVersion } from "@shared/model-settings-cleanup"
+
 /** Azure's own hosts, the same list the SDK sends `api-key` to. */
 const AZURE_HOSTS = [".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"]
 const KEY_HEADERS = ["authorization", "api-key", "x-api-key", "ocp-apim-subscription-key"]
@@ -54,6 +56,18 @@ const readKey = (value: string): PastedConnection["key"] => {
 	return reference ? { variable: reference[1] } : { value: bare }
 }
 
+/** The version a pasted URL carried, moved up when it's older than Responses takes. Undefined leaves it. */
+const takeVersion = (version: string | undefined, notes: string[]) => {
+	if (!version) {
+		return undefined
+	}
+	const taken = responsesApiVersion(version)
+	notes.push(
+		taken === version ? `API version ${version}` : `API version ${taken}, since Responses needs it (yours was ${version})`,
+	)
+	return taken
+}
+
 /**
  * Reads a pasted endpoint URL (Azure, API Management, a gateway, api.openai.com) or a curl command into the
  * connection fields it names. A problem says why it can't be read; undefined is text that isn't a paste.
@@ -106,18 +120,15 @@ export function readPastedConnection(text: string): PastedConnection | { problem
 		if (openAiPrefix) {
 			const v1 = !!openAiPrefix[2]
 			pasted.baseUrl = `${url.origin}${openAiPrefix[1]}/openai${v1 ? "/v1" : ""}`
-			pasted.azureApiVersion = v1 ? null : version
 			if (v1) {
+				pasted.azureApiVersion = null
 				notes.push("no API version")
-			} else if (version) {
-				notes.push(`API version ${version}`)
+			} else {
+				pasted.azureApiVersion = takeVersion(version, notes)
 			}
 		} else {
 			pasted.baseUrl = `${url.origin}${path.replace(ENDPOINT, "")}`
-			if (version) {
-				pasted.azureApiVersion = version
-				notes.push(`API version ${version}`)
-			}
+			pasted.azureApiVersion = takeVersion(version, notes)
 		}
 	} else if (host === "api.openai.com") {
 		pasted.kind = "openai"
@@ -126,10 +137,7 @@ export function readPastedConnection(text: string): PastedConnection | { problem
 	} else {
 		notes.push(`a gateway at ${url.host}`)
 		pasted.baseUrl = deployment ? `${url.origin}${deployment[1]}/openai` : `${url.origin}${path.replace(ENDPOINT, "")}`
-		if (version) {
-			pasted.azureApiVersion = version
-			notes.push(`API version ${version}`)
-		}
+		pasted.azureApiVersion = takeVersion(version, notes)
 	}
 	if (deployment) {
 		notes.push("the base URL split from the deployment URL")

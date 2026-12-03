@@ -93,6 +93,9 @@ async function tempProfile(root: string) {
 		setWorkflowEnabled: async (file, _isGlobal, enabled) => {
 			toggles[file] = enabled
 		},
+		setRuleToggle: async (file, _isGlobal, enabled) => {
+			toggles[file] = enabled
+		},
 		additionalFiles: {
 			directories: async (kind) => [{ path: directory(kind), isGlobal: true }],
 			list: async () => [
@@ -456,6 +459,67 @@ describe("skillsets", () => {
 		})
 		expect(await fs.readFile(workflow.path, "utf8")).toBe("# Deploy\n")
 		expect(profile.toggles[workflow.path]).toBe(true)
+	})
+
+	it("keeps a switched-off rule off when it's renamed", async () => {
+		const profile = await tempProfile(root)
+		const rules = profile.directory("rule")
+		await fs.mkdir(rules, { recursive: true })
+		const rule = path.join(rules, "style.md")
+		await fs.writeFile(rule, "---\ndisabled: true\n---\nUse tabs.\n")
+		profile.toggles[rule] = false
+		const renamed = await renameSkillItem(profile.env, {
+			kind: "rule",
+			path: rule,
+			isGlobal: true,
+			enabled: false,
+			name: "style-old",
+		})
+		expect(renamed.path).toBe(path.join(rules, "style-old.md"))
+		expect(profile.toggles[renamed.path]).toBe(false)
+		expect(profile.toggles).not.toHaveProperty(rule)
+		expect(await fs.readFile(renamed.path, "utf8")).toContain("disabled: true")
+	})
+
+	it("renames to a name that differs only in case, for skills, workflows and rules", async () => {
+		const profile = await tempProfile(root)
+		await profile.addSkill(profile.globalSkills, "Review", "mine")
+		const skill = await renameSkillItem(profile.env, {
+			kind: "skill",
+			path: path.join(profile.globalSkills, "Review", "SKILL.md"),
+			isGlobal: true,
+			enabled: true,
+			name: "review",
+		})
+		expect(skill.path).toBe(path.join(profile.globalSkills, "review", "SKILL.md"))
+		expect(await fs.readdir(profile.globalSkills)).toEqual(["review"])
+		expect(parseSkillMarkdown(await fs.readFile(skill.path, "utf8")).name).toBe("review")
+
+		await fs.writeFile(path.join(profile.globalWorkflows, "Deploy.md"), "# Deploy\n")
+		const workflow = await renameSkillItem(profile.env, {
+			kind: "workflow",
+			path: path.join(profile.globalWorkflows, "Deploy.md"),
+			isGlobal: true,
+			enabled: false,
+			name: "deploy",
+		})
+		expect(workflow.path).toBe(path.join(profile.globalWorkflows, "deploy.md"))
+		expect(await fs.readdir(profile.globalWorkflows)).toContain("deploy.md")
+		expect(await fs.readdir(profile.globalWorkflows)).not.toContain("Deploy.md")
+		expect(profile.toggles[workflow.path]).toBe(false)
+
+		const rules = profile.directory("rule")
+		await fs.mkdir(rules, { recursive: true })
+		await fs.writeFile(path.join(rules, "Style.md"), "Use tabs.\n")
+		const rule = await renameSkillItem(profile.env, {
+			kind: "rule",
+			path: path.join(rules, "Style.md"),
+			isGlobal: true,
+			enabled: true,
+			name: "style",
+		})
+		expect(await fs.readdir(rules)).toEqual(["style.md"])
+		expect(await fs.readFile(rule.path, "utf8")).toBe("Use tabs.\n")
 	})
 
 	it("accepts a single skill zipped on its own, and explains a zip with none", async () => {

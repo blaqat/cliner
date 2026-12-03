@@ -907,12 +907,17 @@ describe("secrets", () => {
 		change("Base URL", "https://my.openai.azure.com/openai", form)
 		await flush()
 		expect(form.getByLabelText("Azure API version")).toBeInTheDocument()
-		change("Azure API version", "2025-01-01-preview", form)
+		// One picked for Chat is refused, since Responses would refuse every request.
+		change("Azure API version", "2024-10-21", form)
+		await flush()
+		expect(form.getByText("Responses needs 2025-04-01-preview or a later version.")).toBeInTheDocument()
+		expect(host.state().settings.connections[0]).not.toMatchObject({ azureApiVersion: "2024-10-21" })
+		change("Azure API version", "2025-04-01-preview", form)
 		await flush()
 		change("Base URL", "https://gateway.test/v1", form)
 		await flush()
 		// Still set, so it stays where it can be cleared.
-		expect(form.getByLabelText("Azure API version")).toHaveValue("2025-01-01-preview")
+		expect(form.getByLabelText("Azure API version")).toHaveValue("2025-04-01-preview")
 		change("Azure API version", "", form)
 		await flush()
 		expect(form.queryByLabelText("Azure API version")).toBeNull()
@@ -1977,7 +1982,7 @@ describe("pasting into Add connection", () => {
 		const [connection] = host.state().settings.connections
 		expect(connection).toMatchObject({
 			baseUrl: "https://acme-ai.azure-api.net/openai-gw/openai",
-			azureApiVersion: "2024-10-21",
+			azureApiVersion: "2025-04-01-preview",
 			apiFormat: "responses",
 			keyHeader: "Ocp-Apim-Subscription-Key",
 			auth: { kind: "keychain" },
@@ -1986,7 +1991,7 @@ describe("pasting into Add connection", () => {
 		expect(host.state().settings.models).toMatchObject([{ connectionId: connection.id, upstreamId: "gpt-4o" }])
 		const form = within(screen.getByTestId(`connection-form-${connection.id}`))
 		expect(form.getByText(/Filled from your paste: Azure API Management/)).toHaveTextContent(
-			"API version 2024-10-21, the base URL split from the deployment URL, your key, sent in Ocp-Apim-Subscription-Key and gpt-4o as its first model.",
+			"API version 2025-04-01-preview, since Responses needs it (yours was 2024-10-21), the base URL split from the deployment URL, your key, sent in Ocp-Apim-Subscription-Key and gpt-4o as its first model.",
 		)
 		expect(form.getByText(/Sent in the Ocp-Apim-Subscription-Key header/)).toBeInTheDocument()
 		fireEvent.click(form.getByRole("button", { name: "Change" }))
@@ -2057,9 +2062,41 @@ describe("pasting into Add connection", () => {
 		)
 		await flush()
 		const [connection] = host.state().settings.connections
-		expect(connection).toMatchObject({ baseUrl: "https://acme.azure-api.net/team/openai", azureApiVersion: "2024-10-21" })
+		expect(connection).toMatchObject({
+			baseUrl: "https://acme.azure-api.net/team/openai",
+			azureApiVersion: "2025-04-01-preview",
+		})
 		expect(connection).not.toHaveProperty("keyHeader")
 		expect(connection.auth).toEqual({ kind: "environment", variable: "AI_GATEWAY_KEY" })
+	})
+
+	it("a deployment URL typed into a saved connection becomes one more model, and says so", async () => {
+		setup({ settings: gatewaySettings(), availability: envAvailable })
+		await flush()
+		fireEvent.click(page().getByRole("button", { name: "Edit connection" }))
+		await flush()
+		const before = host
+			.state()
+			.settings.models.filter((row) => row.connectionId === "gateway")
+			.map((row) => row.upstreamId)
+		const form = within(screen.getByTestId("connection-form-gateway"))
+		change("Base URL", "https://contoso.openai.azure.com/openai/deployments/prod-gpt4o", form)
+		await flush()
+		await flush()
+		expect(host.state().settings.connections[0]).toMatchObject({ baseUrl: "https://contoso.openai.azure.com/openai/v1" })
+		expect(
+			host
+				.state()
+				.settings.models.filter((row) => row.connectionId === "gateway")
+				.map((row) => row.upstreamId),
+		).toEqual([...before, "prod-gpt4o"])
+		expect(form.getByText(/Filled from your paste:/)).toHaveTextContent("prod-gpt4o as a new model")
+		// Typed again, it's already there.
+		change("Base URL", "https://contoso.openai.azure.com/openai/deployments/prod-gpt4o", form)
+		await flush()
+		await flush()
+		expect(host.state().settings.models.filter((row) => row.upstreamId === "prod-gpt4o")).toHaveLength(1)
+		expect(form.getByText(/Filled from your paste:/)).toHaveTextContent("prod-gpt4o, already one of its models")
 	})
 
 	it("says a pasted key isn't a URL", async () => {

@@ -6,9 +6,35 @@ const ENDPOINT = /\/(chat\/completions|responses|completions)$/
 
 const isAzureHost = (host: string) => AZURE_HOSTS.some((suffix) => host.toLowerCase().endsWith(suffix))
 
+/**
+ * The oldest `api-version` Azure's Responses API takes. A version picked for Chat Completions is older, and
+ * Responses answers it with a 400 or 404.
+ */
+const OLDEST_RESPONSES_VERSION = "2025-03-01"
+/** What an older version becomes. The same one the form suggests. */
+export const RESPONSES_API_VERSION = "2025-04-01-preview"
+
+/** A dated version older than Responses takes. Anything not shaped like a date is someone's own choice. */
+export function isPreResponsesApiVersion(version: string | null | undefined): boolean {
+	const date = /^(\d{4}-\d{2}-\d{2})(?:-preview)?$/.exec(version?.trim() ?? "")?.[1]
+	return !!date && date < OLDEST_RESPONSES_VERSION
+}
+
+/** A version Responses takes: an older dated one moves to {@link RESPONSES_API_VERSION}. */
+export function responsesApiVersion(version: string): string {
+	return isPreResponsesApiVersion(version) ? RESPONSES_API_VERSION : version.trim()
+}
+
+/**
+ * Azure AI Foundry's serverless models (`<name>.services.ai.azure.com/models`) serve Llama, DeepSeek and the
+ * like on Chat Completions only. Left exactly as they are until it's settled how those connect.
+ */
+const isFoundryModels = (url: URL) =>
+	url.hostname.toLowerCase().endsWith(".services.ai.azure.com") && /^\/models(\/|$)/.test(url.pathname)
+
 export type CleanedBaseUrl = {
 	baseUrl: string
-	/** A version the URL carried, for a connection that has none. */
+	/** The version to save: one the URL carried for a connection that has none, or a newer one for a version Responses refuses. */
 	apiVersion?: string
 	/**
 	 * Moved to Azure's v1 path, which takes no version (so one saved would only mislead) and is where a
@@ -23,59 +49,84 @@ export type CleanedBaseUrl = {
  * Every compatible connection talks Responses, and the SDK builds each request path itself: `<base>/responses`,
  * Azure's `<prefix>/openai/responses?api-version=…`, or the versionless `<prefix>/openai/v1/responses`. So a base
  * URL stops at `/openai` (or `/openai/v1`), never a deployment, an endpoint or a query. Azure's own hosts go to
- * the v1 path, which serves every deployment with no version to keep current. Anything else is left as it is.
+ * the v1 path, which serves every deployment with no version to keep current; they stay put only with a
+ * version Responses takes. Anywhere else, a version older than Responses takes is moved up. `savedVersion` is
+ * the connection's own, which wins over one in the URL. Anything else is left as it is.
  */
-export function cleanBaseUrl(baseUrl: string): CleanedBaseUrl {
+export function cleanBaseUrl(baseUrl: string, savedVersion?: string | null): CleanedBaseUrl {
 	let url: URL
 	try {
 		url = new URL(baseUrl)
 	} catch {
 		return { baseUrl }
 	}
+	if (isFoundryModels(url)) {
+		return { baseUrl }
+	}
 	const path = url.pathname.replace(/\/+$/, "")
-	const version = url.searchParams.get("api-version")?.trim() || undefined
+	const urlVersion = url.searchParams.get("api-version")?.trim() || undefined
+	const saved = savedVersion?.trim() || undefined
 	const at = /^(.*?)\/openai(\/.*)?$/.exec(path)
 	const result: CleanedBaseUrl = { baseUrl }
+	/** The version requests would send, moved up when Responses refuses it. */
+	const keepVersion = () => {
+		if (saved ? isPreResponsesApiVersion(saved) : urlVersion) {
+			result.apiVersion = responsesApiVersion(saved ?? urlVersion!)
+		}
+	}
 	let next: string
-	if (at) {
+	if (isAzureHost(url.hostname) && (at || path === "")) {
+		const prefix = at?.[1] ?? ""
+		const rest = at?.[2] ?? ""
+		const deployment = /^\/deployments\/([^/]+)/.exec(rest)?.[1]
+		if (deployment) {
+			result.deployment = decodeURIComponent(deployment)
+		}
+		const version = saved ?? urlVersion
+		if (rest || isPreResponsesApiVersion(version)) {
+			next = `${url.origin}${prefix}/openai/v1`
+			// Already on v1 with no version, there's nothing to clear.
+			if (rest !== "/v1" || version) {
+				result.clearApiVersion = true
+			}
+		} else {
+			next = path === "" ? url.origin : `${url.origin}${prefix}/openai`
+			keepVersion()
+		}
+	} else if (at) {
 		const rest = at[2] ?? ""
 		const deployment = /^\/deployments\/([^/]+)/.exec(rest)?.[1]
 		if (deployment) {
 			result.deployment = decodeURIComponent(deployment)
 		}
-		if (isAzureHost(url.hostname) && rest && rest !== "/v1") {
-			next = `${url.origin}${at[1]}/openai/v1`
-			result.clearApiVersion = true
-		} else {
-			next = `${url.origin}${at[1]}/openai${/^\/v1(\/|$)/.test(rest) ? "/v1" : ""}`
-			if (version) {
-				result.apiVersion = version
-			}
-		}
+		next = `${url.origin}${at[1]}/openai${/^\/v1(\/|$)/.test(rest) ? "/v1" : ""}`
+		keepVersion()
 	} else {
 		const params = new URLSearchParams(url.search)
 		params.delete("api-version")
 		const query = params.toString()
 		next = `${url.origin}${path.replace(ENDPOINT, "")}${query ? `?${query}` : ""}`
-		if (version) {
-			result.apiVersion = version
-		}
+		keepVersion()
 	}
 	// A trailing slash alone isn't worth rewriting what someone typed.
-	if (next !== baseUrl.replace(/\/+$/, "") || result.apiVersion || result.deployment) {
+	if (next !== baseUrl.replace(/\/+$/, "") || result.apiVersion || result.deployment || result.clearApiVersion) {
 		result.baseUrl = next
 	}
 	return result
 }
 
-/** The connection with its base URL cleaned and its API on Responses. Undefined when nothing changes. */
+/**
+ * The connection with its base URL cleaned and its API on Responses. Undefined when nothing changes.
+ * `keepBaseUrl` leaves the base URL, version and key header alone, for an organization that sets them.
+ */
 export function cleanCompatibleConnection(
 	connection: CompatibleConnection,
+	options: { keepBaseUrl?: boolean } = {},
 ): { connection: CompatibleConnection; deployment?: string } | undefined {
 	const next: CompatibleConnection = { ...connection, apiFormat: "responses" }
 	let deployment: string | undefined
-	if (connection.baseUrl) {
-		const cleaned = cleanBaseUrl(connection.baseUrl)
+	if (connection.baseUrl && !options.keepBaseUrl) {
+		const cleaned = cleanBaseUrl(connection.baseUrl, connection.azureApiVersion)
 		next.baseUrl = cleaned.baseUrl
 		deployment = cleaned.deployment
 		if (cleaned.clearApiVersion) {
@@ -84,7 +135,7 @@ export function cleanCompatibleConnection(
 			if (!connection.keyHeader && !connection.headers.some((header) => header.name.toLowerCase() === "api-key")) {
 				next.keyHeader = "api-key"
 			}
-		} else if (cleaned.apiVersion && !connection.azureApiVersion) {
+		} else if (cleaned.apiVersion) {
 			next.azureApiVersion = cleaned.apiVersion
 		}
 	}

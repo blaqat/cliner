@@ -150,7 +150,8 @@ describe("Responses everywhere", () => {
 		expect(f.settings().connections[0]).toMatchObject({
 			apiFormat: "responses",
 			baseUrl: "https://gw.test/team/openai",
-			azureApiVersion: "2024-10-21",
+			// Responses refuses the version picked for Chat, so it moves up.
+			azureApiVersion: "2025-04-01-preview",
 		})
 		expect(f.settings().models[0].overrides).not.toHaveProperty("apiFormat")
 		expect(f.settings().revision).toBe(before + 1)
@@ -160,11 +161,46 @@ describe("Responses everywhere", () => {
 		await f.run()
 		expect(f.settings().connections[0].baseUrl).toBe("https://gw.test/team/openai/v1")
 	})
+	it("runs again on settings the first Responses repair moved, so an old api-version doesn't stay", async () => {
+		const f = fixture(base(), keys())
+		await f.run()
+		const moved = f.settings()
+		const [azure] = moved.connections
+		if (azure.kind !== "openai-compatible") throw new Error("expected a compatible connection")
+		Object.assign(azure, { baseUrl: "https://r.openai.azure.com/openai", azureApiVersion: "2024-06-01" })
+		moved.connections.push({
+			...structuredClone(azure),
+			id: "apim",
+			baseUrl: "https://acme.azure-api.net/openai",
+			azureApiVersion: "2024-10-21",
+			keyHeader: "Ocp-Apim-Subscription-Key",
+		})
+		moved.connections.push({
+			...structuredClone(azure),
+			id: "foundry",
+			baseUrl: "https://x.services.ai.azure.com/models",
+			azureApiVersion: "2024-05-01-preview",
+		})
+		f.data.modelSettingsMigration = {
+			...f.data.modelSettingsMigration,
+			repairs: ["moved-temperature-0", "responses-and-base-urls-1"],
+		}
+		await f.run()
+		const byId = (id: string) => f.settings().connections.find((c) => c.id === id)
+		const [first, apim, foundry] = [byId(azure.id), byId("apim"), byId("foundry")]
+		expect(first).toMatchObject({ baseUrl: "https://r.openai.azure.com/openai/v1", azureApiVersion: null })
+		expect(apim).toMatchObject({ baseUrl: "https://acme.azure-api.net/openai", azureApiVersion: "2025-04-01-preview" })
+		expect(foundry).toMatchObject({
+			baseUrl: "https://x.services.ai.azure.com/models",
+			azureApiVersion: "2024-05-01-preview",
+		})
+		expect(f.journal().repairs).toContain("responses-and-base-urls-2")
+	})
 	it("a fresh move lands on Responses with the repair already done", async () => {
 		const f = fixture(base(), keys())
 		await f.run()
 		for (const connection of f.settings().connections) expect(connection).toMatchObject({ apiFormat: "responses" })
-		expect(f.journal().repairs).toEqual(["moved-temperature-0", "responses-and-base-urls-1"])
+		expect(f.journal().repairs).toEqual(["moved-temperature-0", "responses-and-base-urls-2"])
 		expect(f.settings().revision).toBe(0)
 	})
 })

@@ -4,8 +4,10 @@ import {
 	type Connection,
 	ConnectionPatchSchema,
 	clearModelReferences,
+	MODEL_ID_NEEDED,
 	ModelPickSchema,
 	ModelRowSchema,
+	type ModelSettings,
 	ModelSettingsSchema,
 	RoleSettingsSchema,
 	SubagentPolicySchema,
@@ -71,6 +73,26 @@ const schemas = {
 }
 export type SettingsMutation = keyof typeof schemas
 
+/** The deployment a base URL named, as a model of its connection: a row still waiting for an ID takes it. */
+function addDeploymentModel(settings: ModelSettings, connectionId: string, deployment: string): void {
+	const rows = settings.models.filter((row) => row.connectionId === connectionId)
+	if (rows.some((row) => row.upstreamId === deployment)) return
+	const waiting = rows.find((row) => row.upstreamId === MODEL_ID_NEEDED)
+	if (waiting) {
+		waiting.upstreamId = deployment
+		return
+	}
+	settings.models.push({
+		id: randomUUID(),
+		connectionId,
+		upstreamId: deployment,
+		name: "",
+		kind: "unknown",
+		overrides: {},
+		providerOptions: {},
+	})
+}
+
 export async function mutateSettings(
 	controller: Controller,
 	operation: SettingsMutation,
@@ -102,9 +124,18 @@ export async function mutateSettings(
 				previousConnection = next.connections.find((c) => c.id === input.connection.id)
 				const patched = applyConnectionPatch(previousConnection, input.connection)
 				const saved = previousConnection ? patched : managedConnectionForSave(controller.stateManager, patched)
-				// Every compatible connection talks Responses, at a base URL the SDK can add its own paths to.
-				const connection =
-					saved.kind === "openai-compatible" ? (cleanCompatibleConnection(saved)?.connection ?? saved) : saved
+				// Every compatible connection talks Responses, at a base URL the SDK can add its own paths to. A base URL
+				// or version the organization sets is theirs, and requests take the deployment from it as they are.
+				const managed = controller.stateManager.getRemoteConfigSettings()
+				const cleaned =
+					saved.kind === "openai-compatible"
+						? cleanCompatibleConnection(saved, {
+								keepBaseUrl: managed.openAiBaseUrl !== undefined || managed.azureApiVersion !== undefined,
+							})
+						: undefined
+				const connection = cleaned?.connection ?? saved
+				// A deployment URL saved here loses its deployment to the clean-up, so it becomes a model, as a paste does.
+				if (cleaned?.deployment) addDeploymentModel(next, connection.id, cleaned.deployment)
 				// Asked to keep a locked header as text, so its value comes out of the keychain with it.
 				for (const mutation of input.secrets) {
 					if (mutation.operation !== "unlock") continue

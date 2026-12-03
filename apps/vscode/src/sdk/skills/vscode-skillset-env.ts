@@ -76,6 +76,9 @@ export async function vscodeSkillsetEnvironment(controller: Controller): Promise
 		setWorkflowEnabled: async (workflowPath, isGlobal, enabled) => {
 			await setInstructionFileToggle(state, "workflow", workflowPath, isGlobal, enabled)
 		},
+		setRuleToggle: async (rulePath, isGlobal, enabled) => {
+			await setInstructionFileToggle(state, "rule", rulePath, isGlobal, enabled)
+		},
 		additionalFiles: {
 			...additionalFiles,
 			setEnabled: async (kind, file, enabled) => {
@@ -94,7 +97,8 @@ export async function vscodeSkillsetEnvironment(controller: Controller): Promise
 			},
 		},
 		forgetToggle: async (kind, itemPath, isGlobal) => {
-			if (kind === "skill" || kind === "workflow") await setInstructionFileToggle(state, kind, itemPath, isGlobal)
+			if (kind === "skill" || kind === "workflow" || kind === "rule")
+				await setInstructionFileToggle(state, kind, itemPath, isGlobal)
 			if (kind === "automation") await places.automationStore!.forgetTrust(itemPath)
 			if (kind === "hook") await HookDiscoveryCache.getInstance().invalidateAll()
 		},

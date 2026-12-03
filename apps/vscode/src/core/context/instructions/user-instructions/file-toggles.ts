@@ -12,7 +12,7 @@ function updatedToggles(current: Record<string, boolean> | undefined, file: stri
 /** Update one local file's toggle. Without an enabled value, forget a removed file. */
 export async function setInstructionFileToggle(
 	state: StateManager,
-	kind: Extract<SkillItemKind, "skill" | "workflow">,
+	kind: Extract<SkillItemKind, "skill" | "workflow" | "rule">,
 	file: string,
 	isGlobal: boolean,
 	enabled?: boolean,
@@ -22,11 +22,12 @@ export async function setInstructionFileToggle(
 
 	let toggles: Record<string, boolean>
 	if (isGlobal) {
-		const key = kind === "skill" ? "globalSkillsToggles" : "globalWorkflowToggles"
+		const key =
+			kind === "skill" ? "globalSkillsToggles" : kind === "rule" ? "globalClineRulesToggles" : "globalWorkflowToggles"
 		toggles = updatedToggles(state.getGlobalSettingsKey(key), file, enabled)
 		state.setGlobalState(key, toggles)
 	} else {
-		const key = kind === "skill" ? "localSkillsToggles" : "workflowToggles"
+		const key = kind === "skill" ? "localSkillsToggles" : kind === "rule" ? "localClineRulesToggles" : "workflowToggles"
 		toggles = updatedToggles(state.getWorkspaceStateKey(key), file, enabled)
 		state.setWorkspaceState(key, toggles)
 	}

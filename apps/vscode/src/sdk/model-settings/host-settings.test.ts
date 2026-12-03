@@ -562,6 +562,136 @@ describe("a value the organization locks", () => {
 	})
 })
 
+describe("base URL clean-up on save", () => {
+	it("leaves a base URL and version the organization sets as they are, so saves still go through", async () => {
+		const f = fixture()
+		f.managed.openAiBaseUrl = "https://r.openai.azure.com/openai/deployments/x/chat/completions?api-version=2024-10-21"
+		f.managed.azureApiVersion = "2024-10-21"
+		const connection = createCompatibleConnection("c")
+		await f.call("saveConnection", { expectedRevision: 0, connection })
+		expect(f.get().connections[0]).toMatchObject({
+			baseUrl: f.managed.openAiBaseUrl,
+			azureApiVersion: "2024-10-21",
+			apiFormat: "responses",
+		})
+		await f.call("saveConnection", { expectedRevision: 1, connection: { id: "c", name: "Renamed" } })
+		expect(f.get().connections[0]).toMatchObject({ name: "Renamed", baseUrl: f.managed.openAiBaseUrl })
+		// Requests take the deployment from the organization's URL, so nothing becomes a model.
+		expect(f.get().models).toEqual([])
+	})
+	it("a locked version alone keeps the clean-up away too", async () => {
+		const f = fixture()
+		const connection = createCompatibleConnection("c")
+		await f.call("saveConnection", { expectedRevision: 0, connection })
+		// Stored before the clean-up existed.
+		Object.assign(f.get().connections[0], { baseUrl: "https://r.openai.azure.com/openai", azureApiVersion: "2024-06-01" })
+		f.managed.azureApiVersion = "2024-06-01"
+		await f.call("saveConnection", { expectedRevision: 1, connection: { id: "c", name: "Renamed" } })
+		expect(f.get().connections[0]).toMatchObject({ name: "Renamed", azureApiVersion: "2024-06-01" })
+	})
+	it("a deployment URL becomes a model of its connection, as a paste does, and its old version moves up", async () => {
+		const f = fixture()
+		const connection = createCompatibleConnection("c")
+		connection.baseUrl = "https://acme.azure-api.net/openai/deployments/prod-41/chat/completions?api-version=2024-10-21"
+		await f.call("saveConnection", { expectedRevision: 0, connection })
+		expect(f.get().connections[0]).toMatchObject({
+			baseUrl: "https://acme.azure-api.net/openai",
+			azureApiVersion: "2025-04-01-preview",
+		})
+		expect(f.get().models).toEqual([expect.objectContaining({ connectionId: "c", upstreamId: "prod-41" })])
+		// Saving it again adds nothing, and another deployment joins the models already there.
+		await f.call("saveConnection", {
+			expectedRevision: 1,
+			connection: { id: "c", baseUrl: "https://acme.azure-api.net/openai/deployments/prod-41" },
+		})
+		await f.call("saveConnection", {
+			expectedRevision: 2,
+			connection: { id: "c", baseUrl: "https://acme.azure-api.net/openai/deployments/prod-5" },
+		})
+		expect(f.get().models.map((row) => row.upstreamId)).toEqual(["prod-41", "prod-5"])
+	})
+	it("a model still waiting for its ID takes the deployment", async () => {
+		const f = fixture()
+		const connection = createCompatibleConnection("c")
+		connection.baseUrl = "https://r.openai.azure.com/openai/v1"
+		await f.call("saveConnection", { expectedRevision: 0, connection })
+		await f.call("saveConfiguredModels", {
+			expectedRevision: 1,
+			models: [
+				{
+					id: "m",
+					connectionId: "c",
+					upstreamId: MODEL_ID_NEEDED,
+					name: "",
+					kind: "chat",
+					overrides: {},
+					providerOptions: {},
+				},
+			],
+		})
+		await f.call("saveConnection", {
+			expectedRevision: 2,
+			connection: { id: "c", baseUrl: "https://r.openai.azure.com/openai/deployments/gpt-41-prod" },
+		})
+		expect(f.get().models).toEqual([expect.objectContaining({ id: "m", upstreamId: "gpt-41-prod" })])
+		expect(f.get().connections[0]).toMatchObject({ baseUrl: "https://r.openai.azure.com/openai/v1", azureApiVersion: null })
+	})
+})
+
+describe("a deployment's model under the organization's model policy", () => {
+	const pick = { modelId: "m", levelId: "default" }
+	const deployed = (baseUrl: string) => {
+		const settings = createDefaultModelSettings()
+		settings.connections = [{ ...createCompatibleConnection("c"), baseUrl }]
+		// What the settings move leaves: the deployment as its ID, the model it ran as its catalog model.
+		settings.models = [
+			{
+				id: "m",
+				connectionId: "c",
+				upstreamId: "contoso-gpt4o",
+				name: "gpt-4o",
+				catalogModelId: "gpt-4o",
+				kind: "chat",
+				overrides: {},
+				providerOptions: {},
+			},
+		]
+		return settings
+	}
+	it("goes by its catalog model on an Azure URL, for the model table, a locked model ID and managed values", async () => {
+		const f = fixture()
+		const settings = deployed("https://acme.azure-api.net/openai")
+		f.managed.remoteProviderSettings = { OpenAiCompatible: { models: [{ id: "gpt-4o", contextWindow: 4321 }] } }
+		await expect(assertConfiguredModelRequestAllowed(f.state as never, settings, pick)).resolves.toBeUndefined()
+		expect(managedModelValues(f.state as never, settings.models[0], settings.connections[0])).toMatchObject({
+			contextWindow: 4321,
+		})
+		f.managed.actModeOpenAiModelId = "gpt-4o"
+		await expect(assertConfiguredModelRequestAllowed(f.state as never, settings, pick, "act")).resolves.toBeUndefined()
+		f.managed.remoteProviderSettings = { OpenAiCompatible: { models: [{ id: "gpt-4.1" }] } }
+		await expect(assertConfiguredModelRequestAllowed(f.state as never, settings, pick)).rejects.toThrow(/organization/)
+	})
+	it("can be made the default under a locked model ID", async () => {
+		const f = fixture()
+		const settings = deployed("https://r.openai.azure.com/openai/v1")
+		Object.assign(f.get(), { connections: settings.connections, models: settings.models })
+		f.managed.actModeOpenAiModelId = "gpt-4o"
+		await f.call("makeModelDefault", { expectedRevision: 0, mode: "act", pick })
+		expect(f.get().roles.chat).toEqual(pick)
+	})
+	it("goes by its own ID alone off Azure, or under a locked URL that names no deployment", async () => {
+		const f = fixture()
+		f.managed.remoteProviderSettings = { OpenAiCompatible: { models: [{ id: "gpt-4o" }] } }
+		const elsewhere = deployed("https://api.openai.com/v1")
+		await expect(assertConfiguredModelRequestAllowed(f.state as never, elsewhere, pick)).rejects.toThrow(/organization/)
+		const azure = deployed("https://r.openai.azure.com/openai/v1")
+		f.managed.openAiBaseUrl = "https://r.openai.azure.com/openai/v1"
+		await expect(assertConfiguredModelRequestAllowed(f.state as never, azure, pick)).rejects.toThrow(/organization/)
+		f.managed.openAiBaseUrl = "https://r.openai.azure.com/openai/deployments/contoso-gpt4o"
+		await expect(assertConfiguredModelRequestAllowed(f.state as never, azure, pick)).resolves.toBeUndefined()
+	})
+})
+
 describe("clearing values and the request timeout", () => {
 	const seeded = async () => {
 		const f = fixture()
