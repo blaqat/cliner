@@ -37,6 +37,8 @@ export interface AgentRow {
 	access?: "read" | "write"
 	previewOnly?: boolean
 	parentTaskId?: string
+	/** An automation step thread's step, so a step's threads that run together show as one group. */
+	stepId?: string
 	cost?: number
 	toolCalls?: number
 	tokens?: number
@@ -70,6 +72,7 @@ export function buildAgentRows(
 			status: threadStatusFor(derived, item.id),
 			tucked: !item.automationStep && (!!item.sideClosedAt || item.sideKind === "btw"),
 			ts: item.ts,
+			stepId: item.automationStep?.stepId,
 		}))
 	const byId = new Map(history.map((item) => [item.id, item]))
 	const agents: AgentRow[] = subagents.map((row) => ({
@@ -87,6 +90,30 @@ export function buildAgentRows(
 		tokens: row.tokens,
 	}))
 	return [...sides, ...agents].sort((a, b) => b.ts - a.ts)
+}
+
+/**
+ * Rows in list order, with the threads of one automation step (threads that run together) moved next to
+ * the first of them. Each group of two or more is returned as one entry so the panel can show them together.
+ */
+export function groupStepRows(rows: readonly AgentRow[]): (AgentRow | { stepId: string; rows: AgentRow[] })[] {
+	const byStep = new Map<string, AgentRow[]>()
+	for (const row of rows) {
+		if (row.kind === "step" && row.stepId) byStep.set(row.stepId, [...(byStep.get(row.stepId) ?? []), row])
+	}
+	const out: (AgentRow | { stepId: string; rows: AgentRow[] })[] = []
+	const placed = new Set<string>()
+	for (const row of rows) {
+		const group = row.kind === "step" && row.stepId ? byStep.get(row.stepId) : undefined
+		if (!group || group.length < 2) {
+			out.push(row)
+			continue
+		}
+		if (placed.has(row.stepId!)) continue
+		placed.add(row.stepId!)
+		out.push({ stepId: row.stepId!, rows: group })
+	}
+	return out
 }
 
 export function isLiveAgent(row: AgentRow): boolean {

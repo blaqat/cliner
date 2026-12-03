@@ -26,6 +26,7 @@ import {
 	agentUsage,
 	buildAgentRows,
 	changedFiles,
+	groupStepRows,
 	isLiveAgent,
 	isSideRow,
 	shortTokens,
@@ -415,15 +416,24 @@ const AgentListSection = ({
 			count={rows.length || undefined}
 			right={attention ? <span className="text-[11px] text-warning">{attention} needs you</span> : undefined}
 			section={section}>
-			{listed.map((row) => (
-				<AgentRowView
-					decision={pendingSubagentDecisions?.find((pending) => pending.taskId === row.id)?.message}
-					key={row.id}
-					mainId={item.id}
-					onOpenPreview={onOpenSubagentPreview}
-					row={row}
-				/>
-			))}
+			{groupStepRows(listed).map((entry) => {
+				const view = (row: AgentRow) => (
+					<AgentRowView
+						decision={pendingSubagentDecisions?.find((pending) => pending.taskId === row.id)?.message}
+						key={row.id}
+						mainId={item.id}
+						onOpenPreview={onOpenSubagentPreview}
+						row={row}
+					/>
+				)
+				if (!("stepId" in entry && "rows" in entry)) return view(entry)
+				return (
+					<div className="min-w-0" data-step-group={entry.stepId} key={`step:${entry.stepId}`}>
+						<div className={cn(SUB_CLASS, "pl-3")}>{entry.rows.length} threads side by side</div>
+						<div className="ml-3 border-l border-(--vscode-panel-border)">{entry.rows.map(view)}</div>
+					</div>
+				)
+			})}
 			{rows.length === 0 && <div className={cn(SUB_CLASS, "pl-3")}>{empty}</div>}
 			{more.length > 0 && (
 				<button className={ACTION_ROW_CLASS} onClick={() => setShowMore((value) => !value)} type="button">

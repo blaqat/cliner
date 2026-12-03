@@ -1,7 +1,7 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { describe, expect, it } from "vitest"
-import { type AgentRow, buildAgentRows, changedFiles, shortTokens, splitAgentRows } from "./threadPanelModel"
+import { type AgentRow, buildAgentRows, changedFiles, groupStepRows, shortTokens, splitAgentRows } from "./threadPanelModel"
 
 const item = (id: string, fields: Partial<HistoryItem> = {}): HistoryItem => ({
 	id,
@@ -86,5 +86,24 @@ describe("shortTokens", () => {
 		expect(shortTokens(412_345)).toBe("412k")
 		expect(shortTokens(1_000_000)).toBe("1m")
 		expect(shortTokens(1_500_000)).toBe("1.5m")
+	})
+})
+
+describe("groupStepRows", () => {
+	const row = (id: string, kind: AgentRow["kind"], stepId?: string) =>
+		({ id, kind, title: id, status: "done", tucked: false, ts: 0, stepId }) as AgentRow
+
+	it("puts a step's threads that run together into one group where the first one was", () => {
+		const grouped = groupStepRows([
+			row("a1", "step", "a"),
+			row("sub", "subagent"),
+			row("b", "step", "b"),
+			row("a2", "step", "a"),
+		])
+		expect(grouped.map((entry) => ("rows" in entry ? entry.rows.map((r) => r.id) : entry.id))).toEqual([
+			["a1", "a2"],
+			"sub",
+			"b",
+		])
 	})
 })
