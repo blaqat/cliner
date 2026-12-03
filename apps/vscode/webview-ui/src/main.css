@@ -279,6 +279,12 @@ vscode-dropdown::part(listbox) {
 	border-bottom-left-radius: 3px;
 	border-bottom-right-radius: 3px;
 }
+/* Syntax colors in a fenced block (fenceHighlight.ts) use the chat's hljs colors,
+ * but colors only: the chat's bold and italic tokens would change glyph advances. */
+.composer-ss-layer [class*="hljs-"] {
+	font-weight: inherit !important;
+	font-style: inherit !important;
+}
 .composer-ss-layer .ss-quote {
 	background-color: var(--vscode-textBlockQuote-background, transparent);
 	box-shadow: inset 2px 0 0 var(--vscode-textBlockQuote-border, var(--vscode-descriptionForeground));

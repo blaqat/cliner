@@ -11,6 +11,10 @@
 
 import { mentionRegexGlobal } from "@shared/context-mentions"
 import { slashCommandRegexGlobal } from "@/utils/slash-commands"
+import { fenceLanguage, highlightFenceBodyCached } from "./fenceHighlight"
+
+/** Colors a fence body: one HTML string per line, holding exactly that line's text. */
+export type FenceHighlighter = (lines: string[], lang: string) => string[] | undefined
 
 /** A range on one line that must keep its existing mention/command look. */
 export interface TokenRange {
@@ -457,16 +461,45 @@ export class StyledSourceRenderer {
 	private cache = new Map<string, string>()
 	private shown = new WeakMap<Element, string[]>()
 
-	constructor(private readonly findTokens: TokenFinder) {}
+	/**
+	 * `highlight` colors a closed fence's body by its language (pass `null` for
+	 * none). Its HTML must hold exactly each line's text; see fenceHighlight.ts.
+	 */
+	constructor(
+		private readonly findTokens: TokenFinder,
+		private readonly highlight: FenceHighlighter | null = highlightFenceBodyCached,
+	) {}
 
 	/** Each line's HTML, one block per line. */
 	renderLines(text: string): string[] {
 		const lines = text.split("\n")
 		const kinds = classifyLines(lines)
 		const out: string[] = new Array(lines.length)
+		// Syntax colors for each closed fence's body, by line index.
+		let colored: Map<number, string> | undefined
+		if (this.highlight) {
+			for (let i = 0; i < lines.length; i++) {
+				if (kinds[i] !== "fence-open") continue
+				let end = i + 1
+				while (kinds[end] === "fence-body") end++
+				const lang = fenceLanguage(lines[i])
+				const html = lang ? this.highlight(lines.slice(i + 1, end), lang) : undefined
+				if (html) {
+					colored ??= new Map()
+					for (let k = 0; k < html.length; k++) colored.set(i + 1 + k, html[k])
+				}
+				i = end
+			}
+		}
 		for (let i = 0; i < lines.length; i++) {
 			const kind = kinds[i]
 			const edge = kind === "fence-open" ? " ss-fence-top" : kind === "fence-close" ? " ss-fence-bottom" : ""
+			const tokens = colored?.get(i)
+			// Mentions keep their look, so a code line holding one stays uncolored.
+			if (tokens !== undefined && this.findTokens(lines[i]).length === 0) {
+				out[i] = `<div class="ss-fence">${tokens || "<br>"}</div>`
+				continue
+			}
 			const key = `${kind}${edge}\u0000${lines[i]}`
 			let lineHtml = this.cache.get(key)
 			if (lineHtml === undefined) {

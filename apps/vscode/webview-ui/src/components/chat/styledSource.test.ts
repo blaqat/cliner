@@ -106,6 +106,34 @@ describe("styled source", () => {
 		expect(classifyLines(["~~~", "x", "~~~~"])).toEqual(["fence-open", "fence-body", "fence-close"])
 	})
 
+	it("colors a closed fence's code by its language, keeping every character in place", () => {
+		const text = 'a\n```ts\nconst s = "x" // note\n\nreturn 1 < 2\n```\nb'
+		const html = render(text)
+		expect(plainText(html)).toBe(text)
+		expect(textsWith(html, "hljs-keyword")).toEqual(["const", "return"])
+		expect(textsWith(html, "hljs-string")).toEqual(['"x"'])
+		expect(textsWith(html, "hljs-comment")).toEqual(["// note"])
+		// The body lines keep the block tint; the empty line keeps its height.
+		expect(textsWith(html, "ss-fence")).toHaveLength(5)
+		expect(html).toContain('<div class="ss-fence"><br></div>')
+		// A multi-line comment colors each of its lines.
+		expect(textsWith(render("```js\n/* one\ntwo */\n```"), "hljs-comment")).toEqual(["/* one", "two */"])
+	})
+
+	it("leaves fences plain with no language, an unknown one, or no highlighter", () => {
+		for (const text of ["```\nconst a = 1\n```", "```nosuchlang\nconst a = 1\n```"]) {
+			expect(render(text)).not.toContain("hljs-")
+		}
+		expect(new StyledSourceRenderer(finder, null).render("```ts\nconst a = 1\n```")).not.toContain("hljs-")
+		// "file.ts" names TypeScript, as in the chat.
+		expect(render("```src/a.ts\nconst a = 1\n```")).toContain("hljs-keyword")
+	})
+
+	it("keeps mentions in a code line looking like mentions", () => {
+		const html = render("```ts\nconst a = '@/src/a.ts'\n```")
+		expect(textsWith(html, "mention-context-textarea-highlight")).toEqual(["@/src/a.ts'"])
+	})
+
 	it("leaves an unclosed fence plain, so typing one doesn't flip the rest to code", () => {
 		const text = "```\n**still bold**"
 		expect(classifyLines(text.split("\n"))).toEqual(["text", "text"])
