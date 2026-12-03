@@ -1,5 +1,6 @@
 import { useLayoutEffect, useRef } from "react"
 import MarkdownBlock from "@/components/common/MarkdownBlock"
+import { StyledTextarea } from "@/components/common/StyledTextarea"
 import { FormatBar } from "@/components/docEditor/DocEditor"
 import { applyFormat, continueList, type FormatAction, type TextEdit } from "@/components/docEditor/docFormat"
 import { cn } from "@/lib/utils"
@@ -86,10 +87,11 @@ export function NoteEditor({
 		<div
 			className={cn("mt-2 rounded-xs border border-solid border-input-border bg-input-background", className)}
 			data-testid="note-editor">
-			<textarea
+			<StyledTextarea
 				aria-label={label}
 				autoFocus
-				className="block w-full resize-none border-0 bg-transparent px-2 pt-1.5 pb-1 font-[inherit] text-xs leading-normal text-input-foreground outline-none! placeholder:text-input-placeholder"
+				boxClassName="block w-full border-0 px-2 pt-1.5 pb-1 font-[inherit] text-xs leading-normal"
+				className="resize-none bg-transparent outline-none! placeholder:text-input-placeholder"
 				onChange={(event) => onChange(event.target.value)}
 				onKeyDown={(event) => {
 					if (onAsk && event.key === "Enter" && event.shiftKey && (event.metaKey || event.ctrlKey)) {

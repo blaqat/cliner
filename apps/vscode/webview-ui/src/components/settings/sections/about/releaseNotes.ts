@@ -55,7 +55,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"A run is one thread in your list, with a pill per step and its step threads under it. It pauses, resumes after a restart, stops, retries from any step, settles and stashes like any thread",
 					"Arguments are chips in the composer (Tab between them), and text under them is the run's context. A ticket argument fills itself from the thread's or task's tags, or the chip says why it can't",
 					"Steps can name outputs that later steps use ({{steps.research.plan}}), and Change with a prompt… shows its edit as a diff to Keep or Drop",
-					"Threads that run together show as one group under their step, in the run and in the thread list",
+					"Threads that run together show as one group under their step: in the run, in the thread list and in This thread",
 					"Automations open in the MCP and Rules panel like skills and workflows, with a full page and full screen. Back goes to the tab, then to where you were",
 					"The automations chip by the composer shows what's running, what needs you and what failed, and clears failed runs one at a time or all at once",
 				],
@@ -125,7 +125,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 				],
 			},
 			{
-				heading: "Walkthroughs: Ask why",
+				heading: "Walkthroughs",
 				notes: [
 					"Ask why about any lines: hover a line, select lines, turn a line note into a question, or ask about one of Cline's review notes. The answer shows under them and can continue as a side thread",
 					"Update from chat revises the same walkthrough from what you discussed, keeps your notes where they still fit, and marks what changed",
@@ -137,7 +137,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 				notes: [
 					"Each connection shows what it sends. Pasting a URL or curl fills the form, and picking the OpenAI model behind a deployment fills its prices and limits",
 					"Edit connection and Add models sit above a connection's models. Model defaults fold into the connection, and the Azure api-version shows when it applies",
-					"OpenAI-compatible connections all use the Responses API, and Chat ones move over. Base URLs drop anything after openai/",
+					"OpenAI-compatible connections all use the Responses API, and Chat ones move over. Base URLs are trimmed to what Cline needs: anything after /openai goes, except /openai/v1",
 					"Temperature is hidden for reasoning models, and verbosity comes first in a model's More",
 				],
 			},
