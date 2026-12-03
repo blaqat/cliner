@@ -164,7 +164,7 @@ interface MarkdownBlockProps {
  * within their parent elements (like paragraphs, list items, etc.).
  * This caused the entire content to disappear because the structure became invalid.
  */
-const remarkUrlToLink = () => {
+export const remarkUrlToLink = () => {
 	return (tree: Node) => {
 		// Visit all "text" nodes in the markdown AST (Abstract Syntax Tree)
 		visit(tree, "text", (node: any, index, parent) => {
@@ -273,7 +273,7 @@ const remarkHighlightActMode = () => {
  * For example: __init__.py should not be rendered as bold "init" followed by ".py"
  * Solves https://github.com/cline/cline/issues/1028
  */
-const remarkPreventBoldFilenames = () => {
+export const remarkPreventBoldFilenames = () => {
 	return (tree: any) => {
 		visit(tree, "strong", (node: any, index: number | undefined, parent: any) => {
 			// Only process if there's a next node (potential file extension)
@@ -316,7 +316,7 @@ const remarkPreventBoldFilenames = () => {
 	}
 }
 
-const PreWithCopyButton = ({ children, ...preProps }: React.HTMLAttributes<HTMLPreElement>) => {
+export const PreWithCopyButton = ({ children, ...preProps }: React.HTMLAttributes<HTMLPreElement>) => {
 	const preRef = useRef<HTMLPreElement>(null)
 
 	const handleCopy = () => {
@@ -348,7 +348,7 @@ const FILE_PATH_REGEX = /^(?!\/)[\w\-./]+(?<!\/)$/
  * Custom remark plugin that marks potential file paths in inline code blocks
  * This is synchronous - actual file existence checking happens in the React component
  */
-const remarkMarkPotentialFilePaths = () => {
+export const remarkMarkPotentialFilePaths = () => {
 	return (tree: Node) => {
 		visit(tree, "inlineCode", (node: Node & { value: string; data?: any }) => {
 			if (FILE_PATH_REGEX.test(node.value) && !node.value.includes("\n")) {
@@ -365,7 +365,7 @@ const remarkMarkPotentialFilePaths = () => {
  * Component that renders inline code and checks if it's a valid file path asynchronously
  * Shows the code immediately, then adds the file link icon when confirmed
  */
-const InlineCodeWithFileCheck: React.FC<ComponentProps<"code"> & { [key: string]: any }> = (props) => {
+export const InlineCodeWithFileCheck: React.FC<ComponentProps<"code"> & { [key: string]: any }> = (props) => {
 	const [isFilePath, setIsFilePath] = useState<boolean | null>(null)
 	const filePath = typeof props.children === "string" ? props.children : String(props.children || "")
 	const isPotentialFilePath = props["data-potential-file-path"] === "true"

@@ -1,9 +1,10 @@
 import { type MessageReferenceInfo, parseMessageReferences } from "@shared/message-references"
 import { ComposerProvenance, Int64Request, MessageLinkRef } from "@shared/proto/cline/common"
 import { EditMessageAndRegenerateRequest } from "@shared/proto/cline/task"
-import { PencilIcon } from "lucide-react"
+import { CheckIcon, CopyIcon, PencilIcon } from "lucide-react"
 import type React from "react"
-import { useEffect, useMemo, useState } from "react"
+import { useEffect, useMemo, useRef, useState } from "react"
+import { StyledTextarea } from "@/components/common/StyledTextarea"
 import Thumbnails from "@/components/common/Thumbnails"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { Tooltip, TooltipContent, TooltipTrigger } from "@/components/ui/tooltip"
@@ -11,7 +12,11 @@ import { useExtensionState } from "@/context/ExtensionStateContext"
 import { CheckpointsServiceClient, TaskServiceClient } from "@/services/grpc-client"
 import MessageLinkButton from "./MessageLinkButton"
 import { MessageReferenceTags } from "./MessageTag"
-import { highlightText } from "./task-header/Highlights"
+import { makeTokenFinder } from "./styledSource"
+import { UserMarkdown } from "./UserMarkdown"
+
+// Mentions keep their highlight while editing; commands only count at the start, so none here.
+const mentionTokens = makeTokenFinder(() => false)
 
 interface UserMessageProps {
 	text?: string
@@ -66,7 +71,9 @@ const UserMessage: React.FC<UserMessageProps> = ({
 	const [hasWorkspaceCheckpoint, setHasWorkspaceCheckpoint] = useState<boolean | undefined>()
 	// Why files can't be reset although a checkpoint exists (a worktree other threads share).
 	const [restoreBlock, setRestoreBlock] = useState("")
-	const highlightedText = useMemo(() => highlightText(text), [text])
+	const [copied, setCopied] = useState(false)
+	const copiedTimer = useRef<ReturnType<typeof setTimeout>>()
+	useEffect(() => () => clearTimeout(copiedTimer.current), [])
 	const workspaceRestoreAvailability: WorkspaceRestoreAvailability | undefined = !canRestoreWorkspace
 		? undefined
 		: hasWorkspaceCheckpoint === undefined
@@ -125,6 +132,21 @@ const UserMessage: React.FC<UserMessageProps> = ({
 			cancelled = true
 		}
 	}, [isEditing, canRestoreWorkspace, messageTs])
+
+	const editable = !!messageTs && !isEditing && !subagentView
+
+	// Copies what the user typed, not the rendered page.
+	const copyRaw = () => {
+		if (!text) return
+		navigator.clipboard
+			.writeText(text)
+			.then(() => {
+				setCopied(true)
+				clearTimeout(copiedTimer.current)
+				copiedTimer.current = setTimeout(() => setCopied(false), 1500)
+			})
+			.catch((error) => console.error("Copy failed", error))
+	}
 
 	const startEditing = () => {
 		setEditedText(text ?? "")
@@ -215,12 +237,23 @@ const UserMessage: React.FC<UserMessageProps> = ({
 	return (
 		<div
 			className={`group relative p-2.5 my-1 text-badge-foreground rounded-xs ${
-				messageTs && !isEditing && !subagentView ? "cursor-pointer pr-12" : ""
+				editable ? "cursor-pointer pr-16" : !isEditing && text ? "pr-7" : ""
 			}`}
-			onClick={messageTs && !isEditing && !subagentView ? startEditing : undefined}
-			onKeyDown={
-				messageTs && !isEditing && !subagentView
+			onClick={
+				editable
 					? (event) => {
+							// Links, mentions and code buttons do their own thing; selecting text is for copying.
+							const target = event.target as HTMLElement
+							if (target.closest?.("a, button, [data-user-mention]")) return
+							if (window.getSelection?.()?.toString()) return
+							startEditing()
+						}
+					: undefined
+			}
+			onKeyDown={
+				editable
+					? (event) => {
+							if (event.target !== event.currentTarget) return
 							if (event.key === "Enter" || event.key === " ") {
 								event.preventDefault()
 								startEditing()
@@ -228,40 +261,65 @@ const UserMessage: React.FC<UserMessageProps> = ({
 						}
 					: undefined
 			}
-			role={messageTs && !isEditing && !subagentView ? "button" : undefined}
+			role={editable ? "button" : undefined}
 			style={{
 				backgroundColor: "var(--vscode-badge-background)",
-				whiteSpace: "pre-line",
 				wordWrap: "break-word",
 			}}
-			tabIndex={messageTs && !isEditing && !subagentView ? 0 : undefined}
-			title={messageTs && !isEditing && !subagentView ? "Edit and regenerate from here" : undefined}>
-			{messageTs && !isEditing && !subagentView && (
-				// One small toolbar: both actions are 20px buttons with 12px icons, side by side.
+			tabIndex={editable ? 0 : undefined}
+			title={editable ? "Edit and regenerate from here" : undefined}>
+			{!isEditing && (editable || text) && (
+				// One small toolbar: every action is a 20px button with a 12px icon, side by side.
 				<span className="absolute right-1.5 top-1.5 flex items-center gap-0.5 text-badge-foreground">
-					<Tooltip>
-						<TooltipContent side="left">Copy link to this message</TooltipContent>
-						<TooltipTrigger asChild>
-							<span className="flex size-5 items-center justify-center opacity-0 group-hover:opacity-80 hover:opacity-100">
-								<MessageLinkButton className="scale-100" iconClassName="size-3!" messageTs={messageTs} />
-							</span>
-						</TooltipTrigger>
-					</Tooltip>
-					<Tooltip>
-						<TooltipContent side="left">Edit and regenerate from here</TooltipContent>
-						<TooltipTrigger asChild>
-							<button
-								aria-label="Edit and regenerate from this message"
-								className="flex size-5 items-center justify-center opacity-0 group-hover:opacity-80 hover:opacity-100 bg-transparent border-0 text-badge-foreground cursor-pointer p-0"
-								onClick={(event) => {
-									event.stopPropagation()
-									startEditing()
-								}}
-								type="button">
-								<PencilIcon aria-hidden className="size-3" />
-							</button>
-						</TooltipTrigger>
-					</Tooltip>
+					{text && (
+						<Tooltip>
+							<TooltipContent side="left">{copied ? "Copied" : "Copy message"}</TooltipContent>
+							<TooltipTrigger asChild>
+								<button
+									aria-label={copied ? "Copied" : "Copy message"}
+									className="flex size-5 items-center justify-center opacity-0 group-hover:opacity-80 hover:opacity-100 focus-visible:opacity-100 bg-transparent border-0 text-badge-foreground cursor-pointer p-0"
+									data-testid="user-message-copy"
+									onClick={(event) => {
+										event.stopPropagation()
+										copyRaw()
+									}}
+									type="button">
+									{copied ? (
+										<CheckIcon aria-hidden className="size-3" />
+									) : (
+										<CopyIcon aria-hidden className="size-3" />
+									)}
+								</button>
+							</TooltipTrigger>
+						</Tooltip>
+					)}
+					{editable && (
+						<>
+							<Tooltip>
+								<TooltipContent side="left">Copy link to this message</TooltipContent>
+								<TooltipTrigger asChild>
+									<span className="flex size-5 items-center justify-center opacity-0 group-hover:opacity-80 hover:opacity-100">
+										<MessageLinkButton className="scale-100" iconClassName="size-3!" messageTs={messageTs} />
+									</span>
+								</TooltipTrigger>
+							</Tooltip>
+							<Tooltip>
+								<TooltipContent side="left">Edit and regenerate from here</TooltipContent>
+								<TooltipTrigger asChild>
+									<button
+										aria-label="Edit and regenerate from this message"
+										className="flex size-5 items-center justify-center opacity-0 group-hover:opacity-80 hover:opacity-100 bg-transparent border-0 text-badge-foreground cursor-pointer p-0"
+										onClick={(event) => {
+											event.stopPropagation()
+											startEditing()
+										}}
+										type="button">
+										<PencilIcon aria-hidden className="size-3" />
+									</button>
+								</TooltipTrigger>
+							</Tooltip>
+						</>
+					)}
 				</span>
 			)}
 			{isEditing ? (
@@ -272,12 +330,15 @@ const UserMessage: React.FC<UserMessageProps> = ({
 							references={editedReferences}
 						/>
 					)}
-					<textarea
-						className="w-full box-border rounded-xs border border-vscode-input-border bg-vscode-input-background text-vscode-input-foreground p-2 text-sm resize-vertical"
+					<StyledTextarea
+						boxClassName="block w-full box-border rounded-xs border border-solid p-2 text-sm"
+						className="border-vscode-input-border resize-vertical"
 						disabled={!!savingMode}
+						findTokens={mentionTokens}
 						onChange={(event) => setEditedText(event.target.value)}
 						rows={Math.max(3, editedText.split("\n").length)}
 						value={editedText}
+						wrapperClassName="rounded-xs bg-vscode-input-background"
 					/>
 					{(editedImages.length > 0 || editedFiles.length > 0) && (
 						<Thumbnails
@@ -344,9 +405,7 @@ const UserMessage: React.FC<UserMessageProps> = ({
 			) : (
 				<>
 					{references.length > 0 && <MessageReferenceTags references={references} />}
-					<span className="ph-no-capture text-sm" style={{ display: "block" }}>
-						{highlightedText}
-					</span>
+					{text && <UserMarkdown className="ph-no-capture" text={text} />}
 				</>
 			)}
 			{!isEditing && ((images && images.length > 0) || (files && files.length > 0)) && (

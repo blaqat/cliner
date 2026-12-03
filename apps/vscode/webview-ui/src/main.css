@@ -292,6 +292,64 @@ vscode-dropdown::part(listbox) {
 	padding-left: 7px;
 }
 
+/* A sent user message (UserMarkdown): rendered markdown in the bubble's own
+ * colors and size, with a tighter rhythm than Cline's replies. */
+.user-markdown {
+	color: inherit;
+	font-size: var(--text-sm);
+}
+/* The base layer gives every element the base size; the bubble's text is a step smaller. */
+.user-markdown :not(code, code *) {
+	font-size: inherit;
+}
+.user-markdown > :first-child {
+	margin-top: 0;
+}
+.user-markdown > :last-child {
+	margin-bottom: 0;
+}
+.user-markdown p {
+	margin: 0 0 0.5em;
+}
+.user-markdown :is(h1, h2, h3, h4, h5, h6) {
+	margin: 0.6em 0 0.3em;
+	font-weight: 600;
+	line-height: 1.25;
+}
+.user-markdown h1 {
+	font-size: 1.3em;
+}
+.user-markdown h2 {
+	font-size: 1.15em;
+}
+.user-markdown h3 {
+	font-size: 1.05em;
+}
+.user-markdown :is(ul, ol) {
+	margin-top: 0.25em;
+	margin-bottom: 0.5em;
+}
+.user-markdown ul {
+	list-style: disc;
+}
+.user-markdown ol {
+	list-style: decimal;
+}
+.user-markdown pre {
+	margin: 0.5em 0;
+}
+/* The bubble's own text color reads on its background; the link color may not. */
+.user-markdown a {
+	color: inherit;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.user-markdown blockquote {
+	margin: 0.25em 0 0.5em;
+	padding-left: 8px;
+	border-left: 2px solid color-mix(in srgb, currentColor 50%, transparent);
+}
+
 .mention-context-highlight {
 	background-color: color-mix(in srgb, var(--vscode-badge-foreground) 30%, transparent);
 	border-radius: 3px;
