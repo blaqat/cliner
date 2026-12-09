@@ -3995,6 +3995,77 @@ describe("apply_patch multi-file split (cline#9904)", () => {
 // ---------------------------------------------------------------------------
 
 describe("MCP tool rendering (serverName__toolName convention)", () => {
+	const imageData = "aW1hZ2UgYnl0ZXM="
+	const imageUrl = `data:image/png;base64,${imageData}`
+	const mcpTool = { toolName: "example__capture", toolCallId: "capture-1" }
+
+	it.each([
+		{ name: "mixed", caption: "Screenshot", errors: undefined },
+		{ name: "image only", caption: undefined, errors: undefined },
+		{ name: "error with image", caption: "Partial screenshot", errors: `tool error with ${imageData}` },
+	])("projects a live MCP $name response as text and thumbnails", ({ caption, errors }) => {
+		const state = new MessageTranslatorState()
+		const output = [
+			...(caption ? [{ type: "text", text: caption }] : []),
+			{ type: "image", data: imageData, mediaType: "image/png" },
+		]
+		const result = translateSessionEvent(
+			{
+				type: "agent_event",
+				payload: {
+					sessionId: "s1",
+					event: { type: "content_end", contentType: "tool", ...mcpTool, output, error: errors } as AgentEvent,
+				},
+			},
+			state,
+		)
+		expect(result.messages.find((message) => message.say === "mcp_server_response")).toMatchObject({
+			text: errors ? `Error: ${caption}` : (caption ?? ""),
+			images: [imageUrl],
+		})
+	})
+
+	it.each([
+		[
+			"canonical blocks",
+			[
+				{ type: "text", text: "Screenshot" },
+				{ type: "image", data: imageData, mediaType: "image/png" },
+			],
+		],
+		[
+			"legacy MCP JSON",
+			JSON.stringify({
+				content: [
+					{ type: "text", text: "Screenshot" },
+					{ type: "resource", resource: { uri: "file:///image.png", blob: imageData, mimeType: "image/png" } },
+				],
+			}),
+		],
+	] as const)("restores MCP images stored as %s", (_format, content) => {
+		const messages: MessageWithMetadata[] = [
+			{
+				role: "assistant",
+				content: [{ type: "tool_use", id: mcpTool.toolCallId, name: mcpTool.toolName, input: {} }],
+			},
+			{
+				role: "user",
+				content: [
+					{
+						type: "tool_result",
+						tool_use_id: mcpTool.toolCallId,
+						name: mcpTool.toolName,
+						content: typeof content === "string" ? content : [...content],
+					},
+				],
+			},
+		]
+		expect(sdkMessagesToClineMessages(messages).find((message) => message.say === "mcp_server_response")).toMatchObject({
+			text: "Screenshot",
+			images: [imageUrl],
+		})
+	})
+
 	it("content_start for MCP tool emits say='use_mcp_server' with ClineAskUseMcpServer payload", () => {
 		const state = new MessageTranslatorState()
 		const event: CoreSessionEvent = {

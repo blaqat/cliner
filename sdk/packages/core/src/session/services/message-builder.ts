@@ -19,11 +19,13 @@ import {
 	type Message,
 	normalizeUserInput,
 	type ResolvedMediaBudget,
+	readImageContent,
 	resolveMediaBudget,
 	type TextContent,
 	type ToolResultContent,
 	validateAndReserveImageMedia,
 } from "@cline/shared";
+import { readPersistedMcpToolResult } from "../../extensions/mcp/tool-result";
 import { prepareToolResultPreview } from "./tool-result-cache";
 
 export const DEFAULT_MAX_TOOL_RESULT_CHARS = 8_000;
@@ -258,6 +260,17 @@ export class MessageBuilder {
 		}
 
 		const toolName = this.resolveToolName(block);
+		const legacyMcpResult =
+			toolName?.includes("__") && typeof block.content === "string"
+				? readPersistedMcpToolResult(block.content)
+				: undefined;
+		if (legacyMcpResult) {
+			return {
+				...block,
+				content: this.truncateToolResultContent(legacyMcpResult.output),
+				is_error: block.is_error ?? legacyMcpResult.isError,
+			};
+		}
 		const recovery = this.getToolResultRecovery?.({
 			...block,
 			name: toolName ?? block.name,
@@ -1505,13 +1518,14 @@ export class MessageBuilder {
 		budget: ResolvedMediaBudget,
 		state: MediaBudgetState,
 	): ImageContent | TextContent {
-		if (!isImageContentWithData(image)) {
+		const content = readImageContent(image);
+		if (!content) {
 			return { type: "text", text: IMAGE_OMITTED_PLACEHOLDER };
 		}
 
 		const validation = validateAndReserveImageMedia(
-			image.mediaType,
-			image.data,
+			content.mediaType,
+			content.data,
 			{
 				maxImageEncodedBytes: budget.maxImageEncodedBytes,
 				maxImageDecodedBytes: budget.maxImageDecodedBytes,
@@ -1524,7 +1538,7 @@ export class MessageBuilder {
 		}
 
 		return {
-			...image,
+			type: "image",
 			data: validation.base64,
 			mediaType: validation.mediaType,
 		};
@@ -1683,18 +1697,8 @@ function isImageContentLike(value: unknown): boolean {
 	);
 }
 
-function isImageContentWithData(value: unknown): value is ImageContent {
-	return (
-		value !== null &&
-		typeof value === "object" &&
-		(value as { type?: unknown }).type === "image" &&
-		typeof (value as { data?: unknown }).data === "string" &&
-		typeof (value as { mediaType?: unknown }).mediaType === "string"
-	);
-}
-
 function isBinaryContentLike(value: unknown): boolean {
-	return isImageContentWithData(value);
+	return readImageContent(value) !== undefined;
 }
 
 function countNestedStringBytes(value: unknown): number {

@@ -1,6 +1,11 @@
-import { type AgentTool, createTool } from "@cline/shared";
+import {
+	type AgentTool,
+	AgentToolExecutionResult,
+	createTool,
+} from "@cline/shared";
 import { isMcpToolVisibleToModel } from "./apps";
 import { defaultMcpToolNameTransform } from "./name-transform";
+import { normalizeMcpToolResult } from "./tool-result";
 import type {
 	CreateMcpToolsOptions,
 	McpToolAnnotations,
@@ -58,8 +63,8 @@ export async function createMcpTools(
 			timeoutMs: options.timeoutMs,
 			retryable: options.retryable,
 			maxRetries: options.maxRetries,
-			execute: async (input: unknown, context) =>
-				options.provider.callTool({
+			execute: async (input: unknown, context) => {
+				const response = await options.provider.callTool({
 					serverName: options.serverName,
 					toolName: descriptor.name,
 					arguments:
@@ -67,7 +72,12 @@ export async function createMcpTools(
 							? (input as Record<string, unknown>)
 							: undefined,
 					context,
-				}),
+				});
+				const result = normalizeMcpToolResult(response);
+				return result
+					? new AgentToolExecutionResult(result.output, result.isError)
+					: response;
+			},
 		});
 	});
 }

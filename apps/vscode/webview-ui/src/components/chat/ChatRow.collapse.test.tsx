@@ -139,6 +139,18 @@ describe("tool responses start collapsed", () => {
 		)
 		expect(screen.getByText("small mcp result")).toBeInTheDocument()
 	})
+
+	it.each(["Screenshot attached", ""])("shows thumbnails in the expanded MCP response with text %j", (text) => {
+		const imageData = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC"
+		const imageUrl = `data:image/png;base64,${imageData}`
+		const { container } = renderRow(
+			{ ts: 1, type: "say", say: "mcp_server_response", text, images: [imageUrl] },
+			{ isExpanded: true },
+		)
+		expect(screen.getByRole("img", { name: "Thumbnail image-1" })).toHaveAttribute("src", imageUrl)
+		if (text) expect(screen.getByText(text)).toBeInTheDocument()
+		expect(container.textContent).not.toContain(imageData)
+	})
 })
 
 describe("rows that must stay visible", () => {

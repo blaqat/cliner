@@ -199,6 +199,29 @@ export interface AgentToolResult<TOutput = unknown> {
 	metadata?: Record<string, unknown>;
 }
 
+// Core and Agents can load separate bundles of this module.
+const TOOL_EXECUTION_RESULT = Symbol.for("@cline/agent-tool-execution-result");
+
+/** Return from a tool to set its error status while preserving its output. */
+export class AgentToolExecutionResult<TOutput>
+	implements AgentToolResult<TOutput>
+{
+	readonly [TOOL_EXECUTION_RESULT] = true;
+
+	constructor(
+		readonly output: TOutput,
+		readonly isError?: boolean,
+	) {}
+
+	static is(value: unknown): value is AgentToolExecutionResult<unknown> {
+		return (
+			value !== null &&
+			typeof value === "object" &&
+			TOOL_EXECUTION_RESULT in value
+		);
+	}
+}
+
 export interface AgentToolContext {
 	sessionId?: string;
 	agentId: string;

@@ -6,6 +6,7 @@ import styled from "styled-components"
 import ChatErrorBoundary from "@/components/chat/ChatErrorBoundary"
 import { CODE_BLOCK_BG_COLOR } from "@/components/common/CodeBlock"
 import MarkdownBlock from "@/components/common/MarkdownBlock"
+import Thumbnails from "@/components/common/Thumbnails"
 import { updateSetting } from "@/components/settings/utils/settingsHandlers"
 import { useExtensionState } from "../../../context/ExtensionStateContext"
 import ImagePreview from "./ImagePreview"
@@ -86,6 +87,7 @@ const UrlText = styled.div`
 
 interface McpResponseDisplayProps {
 	responseText: string
+	images?: string[]
 	/** Controlled expansion (kept by the chat list across remounts). Uncontrolled and collapsed when omitted. */
 	isExpanded?: boolean
 	onToggleExpand?: () => void
@@ -93,6 +95,7 @@ interface McpResponseDisplayProps {
 
 const McpResponseDisplay: React.FC<McpResponseDisplayProps> = ({
 	responseText,
+	images,
 	isExpanded: controlledExpanded,
 	onToggleExpand,
 }) => {
@@ -120,7 +123,7 @@ const McpResponseDisplay: React.FC<McpResponseDisplayProps> = ({
 	// Find all URLs in the text and determine if they're images
 	useEffect(() => {
 		// Skip all processing if in plain mode or markdown mode
-		if (!isExpanded || mcpDisplayMode === "plain" || mcpDisplayMode === "markdown") {
+		if (!isExpanded || !responseText || mcpDisplayMode === "plain" || mcpDisplayMode === "markdown") {
 			setIsLoading(false)
 			if (urlMatches.length > 0) {
 				setUrlMatches([]) // Clear any existing matches when not in rich mode
@@ -197,7 +200,7 @@ const McpResponseDisplay: React.FC<McpResponseDisplayProps> = ({
 
 	// Function to render content based on display mode
 	const renderContent = () => {
-		if (!isExpanded) {
+		if (!isExpanded || !responseText) {
 			return null
 		}
 
@@ -251,18 +254,27 @@ const McpResponseDisplay: React.FC<McpResponseDisplayProps> = ({
 						)}
 						Response
 					</div>
-					<DropdownContainer
-						style={{ minWidth: isExpanded ? "auto" : "0", visibility: isExpanded ? "visible" : "hidden" }}>
-						<McpDisplayModeDropdown
-							onChange={handleDisplayModeChange}
-							onClick={(e) => e.stopPropagation()}
-							style={{ minWidth: "120px" }}
-							value={mcpDisplayMode}
-						/>
-					</DropdownContainer>
+					{responseText && (
+						<DropdownContainer
+							style={{ minWidth: isExpanded ? "auto" : "0", visibility: isExpanded ? "visible" : "hidden" }}>
+							<McpDisplayModeDropdown
+								onChange={handleDisplayModeChange}
+								onClick={(e) => e.stopPropagation()}
+								style={{ minWidth: "120px" }}
+								value={mcpDisplayMode}
+							/>
+						</DropdownContainer>
+					)}
 				</ResponseHeader>
 
-				{isExpanded && <div className="response-content">{renderContent()}</div>}
+				{isExpanded && (
+					<div className="response-content">
+						{renderContent()}
+						{!!images?.length && (
+							<Thumbnails className={responseText ? "mt-2" : undefined} files={[]} images={images} />
+						)}
+					</div>
+				)}
 			</ResponseContainer>
 		)
 	} catch (_error) {

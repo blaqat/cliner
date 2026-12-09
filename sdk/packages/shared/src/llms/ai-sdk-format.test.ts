@@ -1218,6 +1218,22 @@ describe("formatMessagesForAiSdk", () => {
 		expect(serialized).not.toContain(hiddenPayload);
 	});
 
+	it("accepts MCP MIME types in a flat tool result", () => {
+		const data = imageData(32);
+		expect(
+			toAiSdkToolResultOutput([
+				{ type: "text", text: "Screenshot" },
+				{ type: "image", data, mimeType: "image/png" },
+			]),
+		).toEqual({
+			type: "content",
+			value: [
+				{ type: "text", text: "Screenshot" },
+				{ type: "file", data: { type: "data", data }, mediaType: "image/png" },
+			],
+		});
+	});
+
 	it("replaces image-shaped error tool-result objects with placeholders", () => {
 		const hiddenPayload = imageData(1024);
 		const messages = formatMessagesForAiSdk(undefined, [

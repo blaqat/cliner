@@ -33,6 +33,7 @@ import type {
 	ToolPolicy,
 } from "@cline/shared";
 import {
+	AgentToolExecutionResult,
 	captureAgentUnexpectedReasoningTokens,
 	captureSdkError,
 	captureTaskLifecycleEvent,
@@ -2698,7 +2699,7 @@ export class AgentRuntime {
 						});
 					},
 				});
-				result = { output };
+				result = AgentToolExecutionResult.is(output) ? output : { output };
 			} catch (error) {
 				result = {
 					output: {

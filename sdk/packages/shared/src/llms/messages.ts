@@ -45,6 +45,29 @@ export interface ImageContent {
 	mediaType: string;
 }
 
+/** Read image blocks in either Cline or MCP format. */
+export function readImageContent(value: unknown): ImageContent | undefined {
+	if (
+		!value ||
+		typeof value !== "object" ||
+		!("type" in value) ||
+		value.type !== "image" ||
+		!("data" in value) ||
+		typeof value.data !== "string"
+	) {
+		return undefined;
+	}
+	const mediaType =
+		"mediaType" in value && typeof value.mediaType === "string"
+			? value.mediaType
+			: "mimeType" in value && typeof value.mimeType === "string"
+				? value.mimeType
+				: undefined;
+	return mediaType === undefined
+		? undefined
+		: { type: "image", data: value.data, mediaType };
+}
+
 /** Model-generated binary media preserved independently of textual files. */
 export interface MediaContent {
 	type: "media";

@@ -208,6 +208,7 @@ export type {
 	ToolResultContent,
 	ToolUseContent,
 } from "./llms/messages";
+export { readImageContent } from "./llms/messages";
 export {
 	ApiFormat,
 	ApiFormatSchema,

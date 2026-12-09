@@ -933,6 +933,7 @@ export const ChatRowContent = memo(
 					case "mcp_server_response":
 						return (
 							<McpResponseDisplay
+								images={message.images}
 								isExpanded={isExpanded}
 								onToggleExpand={handleToggle}
 								responseText={message.text || ""}

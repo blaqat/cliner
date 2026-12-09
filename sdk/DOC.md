@@ -487,6 +487,10 @@ numeric exit is reported as `exitCode`.
 
 `createAskQuestionTool` and the question tool from `createDefaultTools` use this field to remind the model to continue after an answer, in both direct `Agent` and `ClineCore` sessions.
 
+### Tool failures with output
+
+Return `new AgentToolExecutionResult(output, true)` to mark a tool call as failed and keep its output in the transcript. Import `AgentToolExecutionResult` from `@cline/shared`. MCP tools use this result to preserve the server's error flag alongside its text and image blocks.
+
 ## Symlinked instruction files
 
 Rules and workflows can be symbolic links to regular files. Source paths and

@@ -88,7 +88,10 @@ import {
 } from "../config/connection-update";
 import { LoopDetectionTracker } from "../safety/loop-detection";
 import { MistakeTracker } from "../safety/mistake-tracker";
-import { RuntimeEventAdapter } from "./runtime-event-adapter";
+import {
+	formatToolResultError,
+	RuntimeEventAdapter,
+} from "./runtime-event-adapter";
 
 export const SESSION_RUN_IN_PROGRESS_ERROR_CODE = "session_run_in_progress";
 
@@ -111,20 +114,6 @@ export class SessionRunInProgressError extends Error {
 			}`,
 		);
 		this.name = "SessionRunInProgressError";
-	}
-}
-
-function formatToolResultError(output: unknown): string {
-	if (typeof output === "string") {
-		return output;
-	}
-	if (output instanceof Error) {
-		return output.message;
-	}
-	try {
-		return JSON.stringify(output);
-	} catch {
-		return String(output);
 	}
 }
 

@@ -28,13 +28,22 @@
 
 import type { CoreSessionEvent } from "@cline/core"
 import {
+	normalizeMcpToolResult,
 	PATCH_MARKERS,
 	projectSessionMessagesForDisplay,
+	readPersistedMcpToolResult,
 	resolveMessageDisplayRole,
 	truncateCommandOutput,
 } from "@cline/core/transcript-display"
 import type { MessageWithMetadata as SdkMessage } from "@cline/llms"
-import { type AgentEvent, formatDisplayUserInput, type ProviderErrorClass } from "@cline/shared"
+import {
+	type AgentEvent,
+	formatDisplayUserInput,
+	IMAGE_OMITTED_PLACEHOLDER,
+	type ProviderErrorClass,
+	readImageContent,
+	validateImageMedia,
+} from "@cline/shared"
 import { COMMAND_OUTPUT_STRING } from "@shared/combineCommandSequences"
 import type {
 	ClineApiReqInfo,
@@ -1203,14 +1212,18 @@ export function extractToolOutputText(output: unknown): string {
 	// Handle ToolOperationResult[] from SDK tools (run_commands, search_codebase, etc.)
 	if (Array.isArray(output)) {
 		const parts: string[] = []
-		let sawEmptyResult = false
+		let sawResult = false
 		for (const item of output) {
 			if (typeof item === "string") {
 				parts.push(item)
 			} else if (typeof item === "object" && item !== null) {
 				const record = item as Record<string, unknown>
 				// ToolOperationResult has { query, result, success, error? }
-				if ("result" in record && typeof record.result === "string" && record.result) {
+				if (record.type === "text" && typeof record.text === "string") {
+					parts.push(record.text)
+				} else if (record.type === "image") {
+					sawResult = true
+				} else if ("result" in record && typeof record.result === "string" && record.result) {
 					parts.push(record.result)
 				} else if ("error" in record && typeof record.error === "string" && record.error) {
 					parts.push(record.error)
@@ -1223,17 +1236,40 @@ export function extractToolOutputText(output: unknown): string {
 					// `mkdir`). Recognized as a ToolOperationResult so it must not
 					// fall through to the JSON fallback below and leak the envelope
 					// into the chat.
-					sawEmptyResult = true
+					sawResult = true
 				}
 			}
 		}
-		if (parts.length > 0 || sawEmptyResult) {
+		if (parts.length > 0 || sawResult) {
 			return parts.join("\n")
 		}
 	}
 
 	// Fallback for unknown structured output
 	return JSON.stringify(output)
+}
+
+function projectMcpToolOutput(output: unknown, error?: string): { text: string; images?: string[] } {
+	const normalized = typeof output === "string" ? readPersistedMcpToolResult(output) : normalizeMcpToolResult(output)
+	const content = normalized?.output ?? output
+	if (!Array.isArray(content)) {
+		return { text: error ? `Error: ${error}` : extractToolOutputText(content) }
+	}
+
+	const images: string[] = []
+	const displayContent = content.map((block) => {
+		if (block?.type !== "image") return block
+		const image = readImageContent(block)
+		const validated = image && validateImageMedia(image.mediaType, image.data)
+		if (!validated?.ok) return { type: "text", text: IMAGE_OMITTED_PLACEHOLDER }
+		images.push(`data:${validated.mediaType};base64,${validated.base64}`)
+		return block
+	})
+	const text = extractToolOutputText(displayContent)
+	return {
+		text: error || normalized?.isError ? `Error: ${text || "MCP tool failed."}` : text,
+		images: images.length ? images : undefined,
+	}
 }
 
 // ---------------------------------------------------------------------------
@@ -1967,13 +2003,14 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 						})
 
 						// Emit the MCP server response with the tool output
-						const mcpOutputStr = event.error ? `Error: ${event.error}` : extractToolOutputText(event.output)
-						if (mcpOutputStr) {
+						const { text, images } = projectMcpToolOutput(event.output, event.error)
+						if (text || images?.length) {
 							messages.push({
 								ts: state.nextTs(),
 								type: "say",
 								say: "mcp_server_response" as ClineSay,
-								text: mcpOutputStr,
+								text,
+								images,
 								partial: false,
 							})
 						}
@@ -2567,7 +2604,7 @@ function finalizePersistedToolUse(
 			toolName: toolUse.name,
 			toolCallId: toolUse.id,
 			output,
-			error: isError ? extractToolOutputText(output) : undefined,
+			error: isError ? extractToolOutputText(output) || "Tool failed." : undefined,
 		} as AgentEvent,
 		state,
 	).map((message) => ({ ...message, sdkToolCallId: toolUse.id, sdkMessageIndex: toolUse.sdkSourceIndex }))

@@ -63,6 +63,7 @@ import type {
 	AgentUsage,
 	LegacyAgentUsage,
 } from "@cline/shared";
+import { prepareToolResultPreview } from "../../session/services/tool-result-cache";
 
 // =============================================================================
 // Helpers
@@ -142,16 +143,24 @@ function deriveToolError(
 	if (!result || result.isError !== true) {
 		return undefined;
 	}
-	if (typeof result.output === "string") {
-		return result.output;
+	return formatToolResultError(result.output);
+}
+
+export function formatToolResultError(output: unknown): string {
+	if (typeof output === "string") {
+		return output;
 	}
-	if (result.output instanceof Error) {
-		return result.output.message;
+	if (output instanceof Error) {
+		return output.message;
 	}
 	try {
-		return JSON.stringify(result.output);
+		if (Array.isArray(output)) {
+			const { images, text } = prepareToolResultPreview(output);
+			if (images.length && text !== undefined) return text;
+		}
+		return JSON.stringify(output);
 	} catch {
-		return String(result.output);
+		return String(output);
 	}
 }
 
