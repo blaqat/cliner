@@ -26,4 +26,14 @@ describe("duplicateNames", () => {
 		expect(found.get(workspace.path)).toEqual([{ ...global, place: "Global .agents/skills" }])
 		expect(found.has(alone.path)).toBe(false)
 	})
+
+	it("pairs global and workspace automations by their name", () => {
+		const workspace = { path: "/w/.clinerules/automations/review.md", isGlobal: false, enabled: true, name: "review" }
+		const global = { path: "/h/.cline/automations/custom-file.md", isGlobal: true, enabled: true, name: "review" }
+		const alone = { path: "/h/.cline/automations/ship.md", isGlobal: true, enabled: true, name: "ship" }
+		const found = findDuplicates("automation", [workspace, global, alone])
+		expect(found.get(workspace.path)).toEqual([{ ...global, place: "Global .cline/automations" }])
+		expect(found.get(global.path)).toEqual([{ ...workspace, place: "Workspace .clinerules/automations" }])
+		expect(found.has(alone.path)).toBe(false)
+	})
 })

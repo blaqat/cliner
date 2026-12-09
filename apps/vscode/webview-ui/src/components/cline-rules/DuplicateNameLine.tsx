@@ -6,24 +6,28 @@ import { SkillsetServiceClient } from "@/services/grpc-client"
 import { type DuplicateKind, type DuplicatePeer, itemName, type NamedItem } from "./duplicateNames"
 
 /**
- * Under a skill, workflow or rule whose name another place also uses: which places, Keep this one (turns
- * it on and the others off) and Rename… in place (no dialog).
+ * Under a skill, workflow, rule or automation whose name another place also uses: which places,
+ * Keep this one (when items can be switched off, turning this one on and the others off; otherwise
+ * `note` explains why) and Rename… in place (no dialog).
  */
 export function DuplicateNameLine({
 	kind,
 	item,
 	others,
 	onKeep,
+	note,
 	onRenamed,
 }: {
 	kind: DuplicateKind
 	item: NamedItem
 	others: readonly DuplicatePeer[]
-	/** Turns this one on and every other off. */
-	onKeep: () => void
+	/** Turns this one on and every other off. Omit when items can't be switched off. */
+	onKeep?: () => void
+	/** Shown after the place list when `onKeep` is omitted (e.g. why Keep this one isn't available). */
+	note?: string
 	onRenamed?: () => void
 }) {
-	const name = itemName(kind, item.path)
+	const name = item.name || itemName(kind, item.path)
 	const [renaming, setRenaming] = useState(false)
 	const [draft, setDraft] = useState(name)
 	const [saving, setSaving] = useState(false)
@@ -86,9 +90,9 @@ export function DuplicateNameLine({
 					<span aria-hidden className="codicon codicon-warning shrink-0 text-[11px]! text-warning" />
 					<span className="ph-no-capture min-w-0">
 						Same name in {others.map((other) => other.place).join(", ")}
-						{onlyThisOn ? ". This is the one that's on." : "."}
+						{onKeep ? (onlyThisOn ? ". This is the one that's on." : ".") : note ? `. ${note}` : "."}
 					</span>
-					{!onlyThisOn && (
+					{onKeep && !onlyThisOn && (
 						<LinkButton data-testid="duplicate-keep" onClick={onKeep}>
 							Keep this one
 						</LinkButton>

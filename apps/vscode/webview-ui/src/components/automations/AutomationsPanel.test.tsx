@@ -5,7 +5,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { type AutomationEntry, resetAutomationsForTest } from "@/hooks/useAutomations"
 import AutomationsPanel from "./AutomationsPanel"
 
-const mocks = vi.hoisted(() => ({ list: vi.fn(), trust: vi.fn(), remove: vi.fn(), openFile: vi.fn() }))
+const mocks = vi.hoisted(() => ({ list: vi.fn(), trust: vi.fn(), remove: vi.fn(), openFile: vi.fn(), rename: vi.fn() }))
 vi.mock("@/services/grpc-client", () => ({
 	AutomationServiceClient: {
 		listAutomations: (request: unknown) => mocks.list(request),
@@ -13,6 +13,7 @@ vi.mock("@/services/grpc-client", () => ({
 		deleteAutomation: (request: unknown) => mocks.remove(request),
 	},
 	FileServiceClient: { openFile: (request: unknown) => mocks.openFile(request) },
+	SkillsetServiceClient: { renameSkillItem: (request: unknown) => mocks.rename(request) },
 }))
 
 const definition: AutomationDefinition = {
@@ -74,6 +75,7 @@ describe("AutomationsPanel", () => {
 		mocks.trust.mockReset()
 		mocks.remove.mockReset()
 		mocks.openFile.mockReset().mockResolvedValue({})
+		mocks.rename.mockReset().mockResolvedValue({ json: "{}" })
 	})
 
 	it("lists automations by scope with their steps; rows edit, Run starts, problems show", () => {
@@ -118,5 +120,37 @@ describe("AutomationsPanel", () => {
 		expect(confirm).toHaveTextContent("earlier runs stay")
 		fireEvent.click(within(confirm).getByRole("button", { name: "Delete" }))
 		await waitFor(() => expect(mocks.remove).toHaveBeenCalledWith(expect.objectContaining({ value: entry().path })))
+	})
+
+	it("marks duplicate global and workspace automations with why they can't be switched off and Rename…", async () => {
+		const workspaceCopy = entry({ path: "/repo/.clinerules/automations/review.md", scope: "workspace" })
+		const globalCopy = entry({ path: "/home/.cline/automations/review.md", scope: "global" })
+		resetAutomationsForTest([workspaceCopy, globalCopy])
+		mocks.list.mockResolvedValue(new Promise(() => {}))
+		render(<AutomationsPanel />)
+
+		const lines = screen.getAllByTestId("duplicate-name-line")
+		expect(lines).toHaveLength(2)
+		expect(lines[0]).toHaveTextContent("Same name in Global .cline/automations.")
+		expect(lines[0]).toHaveTextContent("This copy runs for /review (automations can't be switched off).")
+		expect(lines[1]).toHaveTextContent("Same name in Workspace .clinerules/automations.")
+		expect(lines[1]).toHaveTextContent("The workspace copy runs for /review (automations can't be switched off).")
+		expect(screen.queryByTestId("duplicate-keep")).not.toBeInTheDocument()
+
+		fireEvent.click(within(lines[1]).getByTestId("duplicate-rename"))
+		const input = within(lines[1]).getByTestId("duplicate-rename-input")
+		fireEvent.change(input, { target: { value: "review-global" } })
+		fireEvent.click(within(lines[1]).getByTestId("duplicate-rename-save"))
+		await waitFor(() =>
+			expect(mocks.rename).toHaveBeenCalledWith(
+				expect.objectContaining({
+					kind: "automation",
+					path: globalCopy.path,
+					isGlobal: true,
+					enabled: true,
+					name: "review-global",
+				}),
+			),
+		)
 	})
 })

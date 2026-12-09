@@ -70,6 +70,18 @@ export function editSkillFrontMatter(head: string, fields: { name: string; descr
 	return edited
 }
 
+/** Sets `name` in YAML front matter without touching the rest of the file. Undefined if the block can't be edited. */
+export function editFrontMatterName(head: string, name: string): string | undefined {
+	const parts = head.match(FRONT_MATTER_PARTS)
+	if (!parts) return undefined
+	const [, open, block, close] = parts
+	const eol = head.includes("\r\n") ? "\r\n" : "\n"
+	const document = parseDocument(block.replace(/\r\n/g, "\n"))
+	if (document.errors.length > 0 || !isMap(document.contents)) return undefined
+	if (document.get("name") !== name) document.set("name", name)
+	return `${open}${document.toString({ lineWidth: 0 }).trimEnd().replace(/\n/g, eol)}${close}`
+}
+
 /** Whether the SDK loads this SKILL.md as off, however it says so; false for one it can't read. */
 export function skillMarkdownDisabled(text: string): boolean {
 	return readSdkEnabledState(text.replace(/^\uFEFF/, ""), "skill") === false

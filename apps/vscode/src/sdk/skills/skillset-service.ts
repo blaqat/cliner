@@ -3,6 +3,7 @@ import {
 	updateUserInstructionMarkdownDisabledState,
 } from "@core/context/instructions/user-instructions/frontmatter"
 import { hookFileName, hookStatePath, hookTypeForName, setManagedHookEnabled } from "@core/hooks/utils"
+import { reservedCommandNameError } from "@shared/scripts"
 import {
 	type AdditionalSkillItem,
 	type AdditionalSkillItemKind,
@@ -19,6 +20,7 @@ import {
 	type SkillsetManifest,
 	slugifySkillName,
 } from "@shared/skillsets"
+import { BASE_SLASH_COMMANDS, VSCODE_ONLY_COMMANDS } from "@shared/slashCommands"
 import { randomUUID } from "crypto"
 import * as fs from "fs/promises"
 import os from "os"
@@ -27,6 +29,7 @@ import { automationErrorText, parseAutomationFile, serializeAutomation } from ".
 import {
 	assertSafePath,
 	buildSkillMarkdown,
+	editFrontMatterName,
 	editSkillFrontMatter,
 	exists,
 	listSkillFiles,
@@ -864,12 +867,18 @@ const SKILL_FRONT_MATTER = /^﻿?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)(?:[ \t]*\r?
 
 /**
  * Rename… on an item that shares its name with one in another place: a skill's folder and the name in its
- * front matter (the loader needs them to match), or a workflow's or rule's file. Its on/off state, and the
- * set it came from, go with it. Returns where it is now.
+ * front matter (the loader needs them to match), an automation's file and front matter name, or a workflow's
+ * or rule's file. Its on/off (or trust) state, and the set it came from, go with it. Returns where it is now.
  */
 export async function renameSkillItem(
 	env: SkillsetEnvironment,
-	input: { kind: "skill" | "workflow" | "rule"; path: string; isGlobal: boolean; enabled: boolean; name: string },
+	input: {
+		kind: "skill" | "workflow" | "rule" | "automation"
+		path: string
+		isGlobal: boolean
+		enabled: boolean
+		name: string
+	},
 ): Promise<{ path: string; name: string }> {
 	const name = slugifySkillName(input.name)
 	if (!name) throw new Error("Use letters or numbers in the name.")
@@ -900,6 +909,43 @@ export async function renameSkillItem(
 		}
 		await env.forgetToggle("skill", input.path, input.isGlobal)
 		await env.setSkillEnabled(next, input.isGlobal, input.enabled)
+	} else if (input.kind === "automation") {
+		const reserved = reservedCommandNameError(name)
+		if (reserved) throw new Error(reserved)
+		if ([...BASE_SLASH_COMMANDS, ...VSCODE_ONLY_COMMANDS].some((command) => command.name === name)) {
+			throw new Error(`/${name} is already a Cline command; pick another name.`)
+		}
+		const dir = path.dirname(input.path)
+		const extension = path.extname(input.path) || ".md"
+		next = path.join(dir, `${name}${extension}`)
+		await assertSafePath(dir, path.basename(input.path))
+		await assertSafePath(dir, `${name}${extension}`)
+		const text = await fs.readFile(input.path, "utf8")
+		const parsed = parseAutomationFile(text, path.basename(input.path, extension))
+		if (path.resolve(next) === path.resolve(input.path) && parsed.name === name) {
+			return { path: input.path, name }
+		}
+		if ((await exists(next)) && !(await isSameFile(input.path, next))) {
+			throw new Error(`${name}${extension} is already used in that folder. Pick another name.`)
+		}
+		const head = text.match(SKILL_FRONT_MATTER)?.[0] ?? ""
+		const edited = head ? editFrontMatterName(head, name) : undefined
+		const renamed = edited
+			? `${edited}${text.slice(head.length)}`
+			: parsed.definition
+				? serializeAutomation({ ...parsed.definition, name })
+				: text
+		if (renamed !== text) await fs.writeFile(input.path, renamed)
+		if (path.resolve(next) !== path.resolve(input.path)) {
+			try {
+				await renameAllowingCase(input.path, next)
+			} catch (error) {
+				if (renamed !== text) await fs.writeFile(input.path, text)
+				throw error
+			}
+		}
+		await env.forgetToggle("automation", input.path, input.isGlobal)
+		if (input.enabled) await env.additionalFiles?.setEnabled("automation", next, true)
 	} else {
 		const dir = path.dirname(input.path)
 		const extension = path.extname(input.path) || ".md"

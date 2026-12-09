@@ -299,7 +299,7 @@ const ClineRulesPanel: React.FC<{
 	// Items that share a name across places: each gets a line with Keep this one and Rename….
 	const fileItems = (entries: [string, boolean][], isGlobal: boolean): NamedItem[] =>
 		entries.map(([path, enabled]) => ({ path, isGlobal, enabled }))
-	const duplicates: Record<DuplicateKind, Map<string, DuplicatePeer[]>> = {
+	const duplicates: Record<Exclude<DuplicateKind, "automation">, Map<string, DuplicatePeer[]>> = {
 		skill: findDuplicates("skill", [
 			...globalSkills
 				.filter((skill) => !skill.path.startsWith("remote:"))
@@ -312,7 +312,7 @@ const ClineRulesPanel: React.FC<{
 		]),
 		rule: findDuplicates("rule", [...fileItems(globalRules, true), ...fileItems(localRules, false)]),
 	}
-	const duplicateLine = (kind: DuplicateKind, item: NamedItem) => {
+	const duplicateLine = (kind: Exclude<DuplicateKind, "automation">, item: NamedItem) => {
 		const others = duplicates[kind].get(item.path)
 		if (!others?.length) return undefined
 		const setEnabled = (target: NamedItem, enabled: boolean) => {

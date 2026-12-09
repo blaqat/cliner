@@ -1,12 +1,14 @@
-/** Skills, workflows and rules that share a name across places (global and workspace, .cline and .claude…). */
+/** Skills, workflows, rules and automations that share a name across places (global and workspace, .cline and .claude…). */
 
-export type DuplicateKind = "skill" | "workflow" | "rule"
+export type DuplicateKind = "skill" | "workflow" | "rule" | "automation"
 
 export interface NamedItem {
-	/** SKILL.md for a skill; the file for a workflow or rule. */
+	/** SKILL.md for a skill; the file for a workflow, rule or automation. */
 	path: string
 	isGlobal: boolean
 	enabled: boolean
+	/** Explicit name when it can differ from the file name (e.g. an automation's frontmatter name). */
+	name?: string
 }
 
 export interface DuplicatePeer extends NamedItem {
@@ -16,7 +18,7 @@ export interface DuplicatePeer extends NamedItem {
 
 const segments = (filePath: string) => filePath.split(/[\\/]/).filter(Boolean)
 
-/** The name the list shows and the loader goes by: a skill's folder, a workflow's or rule's file without its extension. */
+/** The name the list shows and the loader goes by: a skill's folder, or a workflow's, rule's or automation's file without its extension. */
 export function itemName(kind: DuplicateKind, filePath: string): string {
 	const parts = segments(filePath)
 	const name = kind === "skill" ? (parts.at(-2) ?? "") : (parts.at(-1) ?? "")
@@ -34,7 +36,7 @@ export function placeOf(kind: DuplicateKind, item: NamedItem): string {
 export function findDuplicates(kind: DuplicateKind, items: readonly NamedItem[]): Map<string, DuplicatePeer[]> {
 	const byName = new Map<string, NamedItem[]>()
 	for (const item of items) {
-		const key = itemName(kind, item.path).toLowerCase()
+		const key = (item.name || itemName(kind, item.path)).toLowerCase()
 		if (!key) continue
 		byName.set(key, [...(byName.get(key) ?? []), item])
 	}

@@ -169,13 +169,13 @@ export async function updateItems(
 	await afterChange(controller)
 }
 
-/** Rename… in the Skills, Workflows or Rules list. */
+/** Rename… in the Skills, Workflows, Rules or Automations list. */
 export async function renameItem(
 	controller: Controller,
 	input: { kind: string; path: string; isGlobal: boolean; enabled: boolean; name: string },
 ): Promise<{ path: string; name: string }> {
-	if (input.kind !== "skill" && input.kind !== "workflow" && input.kind !== "rule") {
-		throw new Error(`Only skills, workflows and rules can be renamed here, not ${input.kind}.`)
+	if (input.kind !== "skill" && input.kind !== "workflow" && input.kind !== "rule" && input.kind !== "automation") {
+		throw new Error(`Only skills, workflows, rules and automations can be renamed here, not ${input.kind}.`)
 	}
 	const result = await renameSkillItem(await vscodeSkillsetEnvironment(controller), { ...input, kind: input.kind })
 	await afterChange(controller)

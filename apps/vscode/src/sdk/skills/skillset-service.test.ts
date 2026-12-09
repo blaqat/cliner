@@ -522,6 +522,68 @@ describe("skillsets", () => {
 		expect(await fs.readFile(rule.path, "utf8")).toBe("Use tabs.\n")
 	})
 
+	it("renames an automation's file and front matter, keeping trust and refusing clashes or reserved names", async () => {
+		const profile = await tempProfile(root)
+		const dir = profile.directory("automation")
+		await fs.mkdir(dir, { recursive: true })
+		const reviewPath = path.join(dir, "review.md")
+		await fs.writeFile(
+			reviewPath,
+			"---\nname: review\ndescription: Review a PR\n---\n\n## Check\n- id: check\n- kind: thread\n- mode: ask\n\nLook it over.\n",
+		)
+		const loaded = await profile.automation.findByPath(reviewPath)
+		await profile.automation.trustVersion(reviewPath, loaded!.fingerprint)
+
+		// Reserved composer command and existing file in the same folder are both refused.
+		await expect(
+			renameSkillItem(profile.env, {
+				kind: "automation",
+				path: reviewPath,
+				isGlobal: true,
+				enabled: true,
+				name: "side",
+			}),
+		).rejects.toThrow("/side")
+		await fs.writeFile(
+			path.join(dir, "ship.md"),
+			"---\nname: ship\ndescription: Ship it\n---\n\n## Go\n- id: go\n- kind: thread\n- mode: act\n\nShip.\n",
+		)
+		await expect(
+			renameSkillItem(profile.env, {
+				kind: "automation",
+				path: reviewPath,
+				isGlobal: true,
+				enabled: true,
+				name: "ship",
+			}),
+		).rejects.toThrow("ship.md is already used in that folder")
+
+		const renamed = await renameSkillItem(profile.env, {
+			kind: "automation",
+			path: reviewPath,
+			isGlobal: true,
+			enabled: true,
+			name: "Review (global)",
+		})
+		expect(renamed).toEqual({ path: path.join(dir, "review-global.md"), name: "review-global" })
+		await expect(fs.access(reviewPath)).rejects.toThrow()
+		const after = await profile.automation.findByPath(renamed.path)
+		expect(after?.name).toBe("review-global")
+		expect(after?.trusted).toBe(true)
+
+		// An untrusted automation stays untrusted when renamed.
+		const untrusted = await renameSkillItem(profile.env, {
+			kind: "automation",
+			path: path.join(dir, "ship.md"),
+			isGlobal: true,
+			enabled: false,
+			name: "ship-global",
+		})
+		const untrustedAfter = await profile.automation.findByPath(untrusted.path)
+		expect(untrustedAfter?.name).toBe("ship-global")
+		expect(untrustedAfter?.trusted).toBe(false)
+	})
+
 	it("accepts a single skill zipped on its own, and explains a zip with none", async () => {
 		const profile = await tempProfile(root)
 		const single = writeZip([

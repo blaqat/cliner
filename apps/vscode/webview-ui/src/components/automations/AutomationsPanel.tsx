@@ -2,9 +2,17 @@ import { automationDisplayName } from "@shared/automations"
 import { TrustAutomationRequest } from "@shared/proto/cline/automation"
 import { StringRequest } from "@shared/proto/cline/common"
 import React, { useState } from "react"
+import { DuplicateNameLine } from "@/components/cline-rules/DuplicateNameLine"
+import { type DuplicatePeer, findDuplicates } from "@/components/cline-rules/duplicateNames"
 import { InlineNotice } from "@/components/common/InlineNotice"
 import { Button } from "@/components/ui/button"
-import { type AutomationEntry, applyAutomationList, useAutomations } from "@/hooks/useAutomations"
+import {
+	type AutomationEntry,
+	applyAutomationList,
+	refreshAutomations,
+	runnableAutomations,
+	useAutomations,
+} from "@/hooks/useAutomations"
 import { cn } from "@/lib/utils"
 import { AutomationServiceClient, FileServiceClient } from "@/services/grpc-client"
 import { stepSummary } from "./automationSummary"
@@ -23,7 +31,13 @@ interface PanelActions {
 	onEdit?: (target: AutomationBuilderTarget) => void
 }
 
-const AutomationRow: React.FC<{ automation: AutomationEntry } & PanelActions> = ({ automation, onRun, onEdit }) => {
+const AutomationRow: React.FC<
+	{
+		automation: AutomationEntry
+		duplicatePeers?: readonly DuplicatePeer[]
+		duplicateNote?: string
+	} & PanelActions
+> = ({ automation, duplicatePeers, duplicateNote, onRun, onEdit }) => {
 	const [error, setError] = useState("")
 	const [confirmingDelete, setConfirmingDelete] = useState(false)
 	const [showActions, setShowActions] = useState(false)
@@ -150,22 +164,47 @@ const AutomationRow: React.FC<{ automation: AutomationEntry } & PanelActions> = 
 					))}
 				</ul>
 			)}
+			{duplicatePeers && duplicatePeers.length > 0 && (
+				<div className="pl-3">
+					<DuplicateNameLine
+						item={{
+							path: automation.path,
+							isGlobal: automation.scope === "global",
+							enabled: automation.trusted && !!automation.definition,
+							name: automation.name,
+						}}
+						kind="automation"
+						note={duplicateNote}
+						onRenamed={() => void refreshAutomations()}
+						others={duplicatePeers}
+					/>
+				</div>
+			)}
 		</div>
 	)
 }
 
-const Section: React.FC<{ title: string; folder: string; items: AutomationEntry[] } & PanelActions> = ({
-	title,
-	folder,
-	items,
-	...actions
-}) => (
+const Section: React.FC<
+	{
+		title: string
+		folder: string
+		items: AutomationEntry[]
+		duplicates: Map<string, DuplicatePeer[]>
+		duplicateNoteFor: (automation: AutomationEntry) => string
+	} & PanelActions
+> = ({ title, folder, items, duplicates, duplicateNoteFor, ...actions }) => (
 	<div className="mb-3">
 		<div className="mb-2 text-sm font-normal">{title}</div>
 		<div className="mb-1 text-[11px] text-description">{folder}</div>
 		{items.length === 0 && <div className="mb-2 text-xs text-description">None yet.</div>}
 		{items.map((automation) => (
-			<AutomationRow automation={automation} key={automation.path} {...actions} />
+			<AutomationRow
+				automation={automation}
+				duplicateNote={duplicateNoteFor(automation)}
+				duplicatePeers={duplicates.get(automation.path)}
+				key={automation.path}
+				{...actions}
+			/>
 		))}
 	</div>
 )
@@ -178,6 +217,29 @@ const AutomationsPanel: React.FC<PanelActions> = ({ onRun, onEdit }) => {
 	const { automations, globalDir, workspaceDir, loaded } = useAutomations({ pollMs: 2000 })
 	const workspace = automations.filter((item) => item.scope === "workspace")
 	const global = automations.filter((item) => item.scope === "global")
+	const duplicates = findDuplicates(
+		"automation",
+		automations.map((item) => ({
+			path: item.path,
+			isGlobal: item.scope === "global",
+			enabled: item.trusted && !!item.definition,
+			name: item.name,
+		})),
+	)
+	const activeByName = new Map<string, string>()
+	for (const item of runnableAutomations(automations)) {
+		activeByName.set(item.name.toLowerCase(), item.path)
+	}
+	const duplicateNoteFor = (automation: AutomationEntry): string => {
+		const winner = activeByName.get(automation.name.toLowerCase())
+		if (winner === automation.path) {
+			return `This copy runs for /${automation.name} (automations can't be switched off).`
+		}
+		if (winner) {
+			return `The ${automation.scope === "global" ? "workspace" : "other"} copy runs for /${automation.name} (automations can't be switched off).`
+		}
+		return "Automations can't be switched off; rename one to use both."
+	}
 	const empty = loaded && automations.length === 0
 	return (
 		<div data-testid="automations-panel">
@@ -213,6 +275,8 @@ const AutomationsPanel: React.FC<PanelActions> = ({ onRun, onEdit }) => {
 				<>
 					{(workspace.length > 0 || workspaceDir) && (
 						<Section
+							duplicateNoteFor={duplicateNoteFor}
+							duplicates={duplicates}
 							folder={workspaceDir ? ".clinerules/automations/ · shared with the repo" : ""}
 							items={workspace}
 							onEdit={onEdit}
@@ -222,6 +286,8 @@ const AutomationsPanel: React.FC<PanelActions> = ({ onRun, onEdit }) => {
 					)}
 					<div className={cn("-mb-2.5")}>
 						<Section
+							duplicateNoteFor={duplicateNoteFor}
+							duplicates={duplicates}
 							folder={globalDir ? "~/.cline/automations/ · just you, in every workspace" : ""}
 							items={global}
 							onEdit={onEdit}

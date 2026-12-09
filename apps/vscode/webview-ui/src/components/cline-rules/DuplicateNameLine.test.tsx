@@ -44,4 +44,28 @@ describe("DuplicateNameLine", () => {
 		)
 		expect(screen.queryByTestId("duplicate-rename-input")).not.toBeInTheDocument()
 	})
+
+	it("omits Keep this one and shows the note when items can't be switched off", () => {
+		render(
+			<DuplicateNameLine
+				item={{ path: "/h/.cline/automations/review.md", isGlobal: true, enabled: true, name: "review" }}
+				kind="automation"
+				note="The workspace copy runs for /review (automations can't be switched off)."
+				others={[
+					{
+						path: "/w/.clinerules/automations/review.md",
+						isGlobal: false,
+						enabled: true,
+						name: "review",
+						place: "Workspace .clinerules/automations",
+					},
+				]}
+			/>,
+		)
+		expect(screen.getByTestId("duplicate-name-line")).toHaveTextContent(
+			"Same name in Workspace .clinerules/automations. The workspace copy runs for /review (automations can't be switched off).",
+		)
+		expect(screen.queryByTestId("duplicate-keep")).not.toBeInTheDocument()
+		expect(screen.getByTestId("duplicate-rename")).toBeInTheDocument()
+	})
 })
