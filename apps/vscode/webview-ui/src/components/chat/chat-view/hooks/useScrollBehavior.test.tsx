@@ -240,6 +240,151 @@ describe("useScrollBehavior", () => {
 		}
 	})
 
+	describe("pinned prompt", () => {
+		type Row = { ts: number; type: "say"; say: string; text: string } | any
+		const prompt = (ts: number, text = `prompt ${ts}`): Row => ({ ts, type: "say", say: "user_feedback", text })
+		const reply = (ts: number): Row => ({ ts, type: "say", say: "text", text: `reply ${ts}` })
+
+		/** A chat container whose Virtuoso list renders `items`: [list index, bottom edge] pairs. */
+		function mountList(items: [number, number][], firstItemIndex = 0) {
+			const container = document.createElement("div")
+			container.getBoundingClientRect = () => ({ top: 0, bottom: 600 }) as DOMRect
+			const scroller = document.createElement("div")
+			scroller.dataset.virtuosoScroller = "true"
+			container.appendChild(scroller)
+			document.body.appendChild(container)
+			const render = (next: [number, number][]) => {
+				scroller.replaceChildren()
+				for (const [index, bottom] of next) {
+					const item = document.createElement("div")
+					item.dataset.index = String(index)
+					item.dataset.itemIndex = String(index + firstItemIndex)
+					item.getBoundingClientRect = () => ({ top: bottom - 100, bottom }) as DOMRect
+					scroller.appendChild(item)
+				}
+			}
+			render(items)
+			scroller.scrollTop = 500
+			return { container, scroller, render }
+		}
+
+		function renderPinned(rows: Row[], earlierUser?: Row) {
+			return renderHook(({ rows, earlierUser }) => useScrollBehavior([], rows, rows, {}, vi.fn(), earlierUser), {
+				initialProps: { rows, earlierUser },
+			})
+		}
+
+		function attach(hook: ReturnType<typeof renderPinned>, container: HTMLElement, rows: Row[], earlierUser?: Row) {
+			;(hook.result.current.scrollContainerRef as MutableRefObject<HTMLDivElement>).current = container
+			// A new earlierUser object re-runs the check with the container attached.
+			hook.rerender({
+				rows,
+				earlierUser: earlierUser ? { ...earlierUser } : { ts: -1, type: "say", say: "user_feedback", text: "x" },
+			})
+			hook.rerender({ rows, earlierUser })
+		}
+
+		afterEach(() => {
+			document.body.replaceChildren()
+		})
+
+		it("pins the reply's own prompt when it is no longer rendered, not the prompt before the loaded rows", () => {
+			const rows = [prompt(1), reply(2), prompt(3), ...Array.from({ length: 40 }, (_, i) => reply(10 + i)), prompt(99)]
+			const earlier = prompt(0, "before the loaded rows")
+			// Deep in the long reply: only reply rows 30-32 are mounted.
+			const { container } = mountList([
+				[30, -40],
+				[31, 200],
+				[32, 500],
+			])
+			const hook = renderPinned(rows, earlier)
+			attach(hook, container, rows, earlier)
+			expect(hook.result.current.scrolledPastUserMessage).toMatchObject({ ts: 3 })
+		})
+
+		it("switches to a prompt as soon as the header covers it", () => {
+			const rows = [prompt(1), reply(2), prompt(3), reply(4)]
+			const { container, scroller, render } = mountList([
+				[2, 60],
+				[3, 400],
+			])
+			const hook = renderPinned(rows)
+			attach(hook, container, rows)
+			expect(hook.result.current.scrolledPastUserMessage).toMatchObject({ ts: 1 })
+
+			// Prompt 3 ends 20px down, under the 32px header: the header shows it rather than hide it.
+			render([
+				[2, 20],
+				[3, 360],
+			])
+			act(() => {
+				scroller.dispatchEvent(new Event("scroll"))
+				vi.advanceTimersToNextFrame()
+			})
+			expect(hook.result.current.scrolledPastUserMessage).toMatchObject({ ts: 3 })
+		})
+
+		it("reads list indexes, not Virtuoso's item indexes, after earlier messages load", () => {
+			const load = { ts: Number.MIN_SAFE_INTEGER, type: "say", say: "text", text: "" }
+			const rows = [load, reply(5), prompt(6), reply(7), reply(8)]
+			const { container } = mountList(
+				[
+					[3, -10],
+					[4, 300],
+				],
+				1_000_000_000 - 5,
+			)
+			const hook = renderPinned(rows, prompt(1))
+			attach(hook, container, rows, prompt(1))
+			expect(hook.result.current.scrolledPastUserMessage).toMatchObject({ ts: 6 })
+		})
+
+		it("follows rows that change under a still viewport, such as an edited prompt", () => {
+			const rows = [prompt(1), reply(2), reply(3)]
+			const { container } = mountList([
+				[1, -10],
+				[2, 300],
+			])
+			const hook = renderPinned(rows)
+			attach(hook, container, rows)
+			expect(hook.result.current.scrolledPastUserMessage).toMatchObject({ ts: 1, text: "prompt 1" })
+
+			const edited = [prompt(10, "edited"), reply(11), reply(12)]
+			hook.rerender({ rows: edited, earlierUser: undefined })
+			act(() => {
+				vi.advanceTimersToNextFrame()
+			})
+			expect(hook.result.current.scrolledPastUserMessage).toMatchObject({ ts: 10, text: "edited" })
+		})
+
+		it("keeps listening after the list's scroller is replaced", () => {
+			const rows = [prompt(1), reply(2), prompt(3), reply(4)]
+			const { container, scroller } = mountList([
+				[0, 300],
+				[1, 500],
+			])
+			const hook = renderPinned(rows)
+			attach(hook, container, rows)
+			expect(hook.result.current.scrolledPastUserMessage).toBeNull()
+
+			// The list remounts with a new scroller, scrolled into prompt 3's reply.
+			const next = document.createElement("div")
+			next.dataset.virtuosoScroller = "true"
+			const item = document.createElement("div")
+			item.dataset.index = "3"
+			item.dataset.itemIndex = "3"
+			item.getBoundingClientRect = () => ({ top: -50, bottom: 400 }) as DOMRect
+			next.appendChild(item)
+			next.scrollTop = 300
+			scroller.replaceWith(next)
+			act(() => {
+				next.dispatchEvent(new Event("scroll"))
+				vi.advanceTimersToNextFrame()
+			})
+			expect(hook.result.current.scrolledPastUserMessage).toMatchObject({ ts: 3 })
+		})
+	})
+
 	describe("user scroll intent", () => {
 		const setup = () => {
 			const hook = renderHook(() => useScrollBehavior([], [], [commandMessage as any], {}, vi.fn()))

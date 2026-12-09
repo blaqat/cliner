@@ -349,6 +349,22 @@ vscode-dropdown::part(listbox) {
 	padding-left: 8px;
 	border-left: 2px solid color-mix(in srgb, currentColor 50%, transparent);
 }
+/* One line of a user message (the pinned prompt): inline styling only, cut off with an ellipsis. */
+.user-markdown-line {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.user-markdown-line :is(p, h1, h2, h3, h4, h5, h6, ul, ol, li, blockquote, pre, table, thead, tbody, tr, th, td, div) {
+	display: inline;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	font-size: inherit;
+}
+.user-markdown-line :is(img, hr, br) {
+	display: none;
+}
 
 .mention-context-highlight {
 	background-color: color-mix(in srgb, var(--vscode-badge-foreground) 30%, transparent);

@@ -1,12 +1,20 @@
 import { ClineMessage } from "@shared/ExtensionMessage"
 import React, { memo, useCallback } from "react"
+import { UserMarkdownLine } from "@/components/chat/UserMarkdown"
+import { userBubbleStyle } from "@/components/chat/userBubbleColors"
 import { cn } from "@/lib/utils"
-import { highlightText } from "./Highlights"
 
 interface StickyUserMessageProps {
 	readonly lastUserMessage: ClineMessage | null
 	readonly onScrollToMessage?: () => void
 	readonly isVisible: boolean
+}
+
+/** What the pinned prompt says: the message, or that it was only attachments. */
+function promptText(message: ClineMessage | null): string {
+	const text = message?.text?.trim()
+	if (text) return text
+	return message?.images?.length || message?.files?.length ? "(attachments)" : ""
 }
 
 /**
@@ -33,12 +41,11 @@ export const StickyUserMessage: React.FC<StickyUserMessageProps> = memo(
 			[onScrollToMessage],
 		)
 
+		const messageText = promptText(lastUserMessage)
 		// Don't render if no user message or not visible
-		if (!lastUserMessage?.text || !isVisible) {
+		if (!messageText || !isVisible) {
 			return null
 		}
-
-		const messageText = lastUserMessage.text.trim()
 
 		return (
 			<div
@@ -48,24 +55,16 @@ export const StickyUserMessage: React.FC<StickyUserMessageProps> = memo(
 					"backdrop-blur-sm",
 					"hover:brightness-110",
 				)}
+				data-sent-mode={lastUserMessage?.sentMode === "plan" ? "plan" : undefined}
+				data-testid="sticky-user-message"
 				onClick={handleClick}
 				onKeyDown={handleKeyDown}
 				role="button"
-				style={{
-					backgroundColor: "var(--vscode-badge-background)",
-					borderRadius: "3px",
-				}}
+				style={{ ...userBubbleStyle(lastUserMessage?.sentMode), borderRadius: "3px" }}
 				tabIndex={0}
 				title="Click to scroll to your message">
-				{/* Message text (truncated via CSS text-ellipsis) */}
-				<div
-					className={cn(
-						"flex-1 min-w-0 text-sm text-badge-foreground",
-						"overflow-hidden text-ellipsis whitespace-nowrap",
-						"ph-no-capture",
-					)}>
-					{highlightText(messageText, false)}
-				</div>
+				{/* The prompt's rendered markdown on one line, cut off with an ellipsis like the bubble's text. */}
+				<UserMarkdownLine className="flex-1 min-w-0 text-badge-foreground ph-no-capture" text={messageText} />
 			</div>
 		)
 	},
@@ -73,7 +72,9 @@ export const StickyUserMessage: React.FC<StickyUserMessageProps> = memo(
 		return (
 			prevProps.lastUserMessage?.ts === nextProps.lastUserMessage?.ts &&
 			prevProps.lastUserMessage?.text === nextProps.lastUserMessage?.text &&
-			prevProps.isVisible === nextProps.isVisible
+			prevProps.lastUserMessage?.sentMode === nextProps.lastUserMessage?.sentMode &&
+			prevProps.isVisible === nextProps.isVisible &&
+			prevProps.onScrollToMessage === nextProps.onScrollToMessage
 		)
 	},
 )

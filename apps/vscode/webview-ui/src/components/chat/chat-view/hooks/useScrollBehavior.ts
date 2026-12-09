@@ -5,6 +5,7 @@ import { useEvent } from "react-use"
 import { VirtuosoHandle } from "react-virtuoso"
 import { ScrollBehavior } from "../types/chatTypes"
 import { isUserBubbleMessage } from "../utils/messageUtils"
+import { firstRowNotPassed, pinnedPrompt, type RenderedRow } from "../utils/pinnedPrompt"
 
 // Height of the sticky user message header (padding + content)
 const STICKY_HEADER_HEIGHT = 32
@@ -107,81 +108,67 @@ export function useScrollBehavior(
 	const [pendingScrollToMessage, setPendingScrollToMessage] = useState<number | null>(null)
 	const [scrolledPastUserMessage, setScrolledPastUserMessage] = useState<ClineMessage | null>(null)
 
-	// Find all user messages, including the thread's first message
-	const userFeedbackMessages = useMemo(() => {
-		return visibleMessages.filter(isUserBubbleMessage)
-	}, [visibleMessages])
+	// Read by the scroll handler, which shouldn't be re-attached every time a row streams in.
+	const rowsRef = useRef(groupedMessages)
+	rowsRef.current = groupedMessages
 
-	// Track scroll position to detect which user message has been scrolled past
-	// Shows the most recent user message that's above the current viewport
+	// The prompt pinned above the list: the latest prompt the reader has scrolled past. Which rows
+	// are past comes from the rendered rows' list indexes, so a prompt that's no longer mounted
+	// (a long reply, or a prompt far above) still counts.
 	const checkScrolledPastUserMessage = useCallback(() => {
 		const scrollContainer = scrollContainerRef.current
 		if (!scrollContainer) {
 			setScrolledPastUserMessage(null)
 			return
 		}
-
 		const containerRect = scrollContainer.getBoundingClientRect()
-
-		// Find the most recent (last in order) user message that's been scrolled past
-		// We iterate from the end to find the latest one that's above the viewport
-		let mostRecentScrolledPast: ClineMessage | null = null
-
-		// Track if we've found any visible message element in the DOM
-		// This helps us determine if missing elements are above or below viewport
-		let foundAnyVisibleElement = false
-
-		for (let i = userFeedbackMessages.length - 1; i >= 0; i--) {
-			const msg = userFeedbackMessages[i]
-			const messageElement = scrollContainer.querySelector(`[data-message-ts="${msg.ts}"]`) as HTMLElement
-
-			if (messageElement) {
-				foundAnyVisibleElement = true
-				const messageRect = messageElement.getBoundingClientRect()
-				// Message is scrolled past if its bottom edge is above (or near) the container's top
-				// Add a small threshold so the pin appears slightly before message fully scrolls out
-				const threshold = 10
-				if (messageRect.bottom < containerRect.top + threshold) {
-					mostRecentScrolledPast = msg
-					break // Found the most recent one that's scrolled past
-				}
-			} else {
-				// Element not in DOM - it's virtualized out
-				// Only consider it scrolled past if we've already found a visible element after it
-				// (meaning this missing element is above the viewport, not below)
-				if (foundAnyVisibleElement) {
-					mostRecentScrolledPast = msg
-					break
-				}
-				// If we haven't found any visible elements yet, this message might be
-				// below the viewport, so continue looking for visible elements
-			}
-		}
-
 		// The header lies over the list's top. Keep it off the Load earlier row so that row stays clickable.
 		const loadRow = scrollContainer.querySelector<HTMLElement>("[data-load-earlier]")
 		if (loadRow && loadRow.getBoundingClientRect().bottom > containerRect.top) {
 			setScrolledPastUserMessage(null)
 			return
 		}
-		const atTop = findScrollableElement(scrollContainer).scrollTop <= 1
-		setScrolledPastUserMessage(mostRecentScrolledPast ?? (atTop ? null : (earlierUser ?? null)))
-	}, [userFeedbackMessages, earlierUser])
+		const scroller = findScrollableElement(scrollContainer)
+		const rendered: RenderedRow[] = []
+		for (const item of scroller.querySelectorAll<HTMLElement>("[data-item-index][data-index]")) {
+			const index = Number(item.dataset.index)
+			if (Number.isInteger(index)) rendered.push({ index, bottom: item.getBoundingClientRect().bottom })
+		}
+		// A prompt still under the header counts as passed: the header covers it.
+		const firstNotPassed = firstRowNotPassed(rendered, containerRect.top + STICKY_HEADER_HEIGHT)
+		const atTop = scroller.scrollTop <= 1
+		if (firstNotPassed === undefined) {
+			setScrolledPastUserMessage(atTop ? null : (earlierUser ?? null))
+			return
+		}
+		const next = pinnedPrompt(rowsRef.current, firstNotPassed, atTop ? undefined : earlierUser)
+		setScrolledPastUserMessage((current) => (current?.ts === next?.ts && current?.text === next?.text ? current : next))
+	}, [earlierUser])
 
-	// Use scroll event listener - attach to the scrollable element inside the container
+	// Rows can change under a still viewport (a page loaded above, a reply streaming, an edit):
+	// check again once the list has rendered them.
+	useEffect(() => {
+		const frame = requestAnimationFrame(() => checkScrolledPastUserMessage())
+		return () => cancelAnimationFrame(frame)
+	}, [groupedMessages, checkScrolledPastUserMessage])
+
+	// Listen on the container in the capture phase: scroll events don't bubble, and Virtuoso's
+	// scroller is replaced when the list remounts (another thread, rows that can't be lined up).
+	const hasRows = groupedMessages.length > 0
+	const listTaskTs = messages[0]?.ts
 	useEffect(() => {
 		const scrollContainer = scrollContainerRef.current
 		if (!scrollContainer) {
 			return
 		}
 
-		// The scrollable element is the Virtuoso scroller or a child with overflow
-		const scrollableElement = findScrollableElement(scrollContainer)
-
 		// Measure at most once per frame: reading layout on every scroll event forces a reflow per
 		// event, which makes scrolling past large rows stutter.
 		let frame = 0
-		const handleScroll = () => {
+		const handleScroll = (event: Event) => {
+			if (event.target !== findScrollableElement(scrollContainer)) {
+				return
+			}
 			if (!frame) {
 				frame = requestAnimationFrame(() => {
 					frame = 0
@@ -190,18 +177,18 @@ export function useScrollBehavior(
 			}
 		}
 
-		scrollableElement.addEventListener("scroll", handleScroll, { passive: true })
+		scrollContainer.addEventListener("scroll", handleScroll, { passive: true, capture: true })
 
 		// Also check on mount and when dependencies change
 		checkScrolledPastUserMessage()
 
 		return () => {
-			scrollableElement.removeEventListener("scroll", handleScroll)
+			scrollContainer.removeEventListener("scroll", handleScroll, { capture: true })
 			if (frame) {
 				cancelAnimationFrame(frame)
 			}
 		}
-	}, [checkScrolledPastUserMessage])
+	}, [checkScrolledPastUserMessage, hasRows, listTaskTs])
 
 	const scrollToBottomSmooth = useMemo(
 		() =>

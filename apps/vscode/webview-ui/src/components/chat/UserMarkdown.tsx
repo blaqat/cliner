@@ -182,3 +182,38 @@ export const UserMarkdown = memo(({ text, className }: { text: string; className
 	)
 })
 UserMarkdown.displayName = "UserMarkdown"
+
+// Leading block markers: headings, quotes, list bullets and numbers, task boxes.
+const BLOCK_MARKERS = /^(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)+/
+
+/**
+ * A user message as one line of markdown for a preview: line breaks become spaces and block
+ * markers (headings, quotes, lists) drop away, so only inline styling (bold, code, links,
+ * mentions, a leading command) remains. Code-block lines become inline code.
+ */
+export function oneLineMarkdown(text: string): string {
+	const parts: string[] = []
+	let fenced = false
+	for (const raw of text.split("\n")) {
+		if (/^\s*(?:```|~~~)/.test(raw)) {
+			fenced = !fenced
+			continue
+		}
+		const line = raw.trim()
+		if (!line) continue
+		if (fenced) {
+			const tick = "`".repeat(Math.max(0, ...(line.match(/`+/g) ?? []).map((run) => run.length)) + 1)
+			parts.push(`${tick} ${line} ${tick}`)
+		} else {
+			parts.push(line.replace(BLOCK_MARKERS, ""))
+		}
+	}
+	return parts.join(" ")
+}
+
+/** A user message's first line of rendered markdown, cut off with an ellipsis. Display only, not clickable. */
+export const UserMarkdownLine = memo(({ text, className }: { text: string; className?: string }) => {
+	const line = useMemo(() => oneLineMarkdown(text), [text])
+	return <UserMarkdown className={cn("user-markdown-line pointer-events-none", className)} text={line} />
+})
+UserMarkdownLine.displayName = "UserMarkdownLine"
