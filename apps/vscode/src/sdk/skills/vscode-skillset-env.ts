@@ -79,6 +79,7 @@ export async function vscodeSkillsetEnvironment(controller: Controller): Promise
 		setRuleToggle: async (rulePath, isGlobal, enabled) => {
 			await setInstructionFileToggle(state, "rule", rulePath, isGlobal, enabled)
 		},
+		automationStore: places.automationStore,
 		additionalFiles: {
 			...additionalFiles,
 			setEnabled: async (kind, file, enabled) => {

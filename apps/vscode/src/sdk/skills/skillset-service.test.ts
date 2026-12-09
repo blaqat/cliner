@@ -24,13 +24,27 @@ import { readZip, writeZip } from "./zip"
 
 // Volumes without hard links: a test can make fs.link fail the way exFAT or a network share does.
 const linkFailure = vi.hoisted(() => ({ code: undefined as string | undefined }))
+const publication = vi.hoisted(() => ({
+	before: undefined as ((target: string) => Promise<void>) | undefined,
+	afterLink: undefined as ((target: string) => Promise<void>) | undefined,
+}))
+function automationMarkdown(name: string, prompt: string): string {
+	return `---\nname: ${name}\ndescription: Review a PR\n---\n\n## Check\n- id: check\n- kind: thread\n- mode: ask\n\n${prompt}\n`
+}
+
 vi.mock("fs/promises", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("fs/promises")>()
 	const link: typeof actual.link = async (existing, target) => {
+		await publication.before?.(String(target))
 		if (linkFailure.code) throw Object.assign(new Error(`link failed: ${linkFailure.code}`), { code: linkFailure.code })
-		return actual.link(existing, target)
+		await actual.link(existing, target)
+		await publication.afterLink?.(String(target))
 	}
-	return { ...actual, link, default: { ...actual, link } }
+	const rename: typeof actual.rename = async (existing, target) => {
+		await publication.before?.(String(target))
+		return actual.rename(existing, target)
+	}
+	return { ...actual, link, rename, default: { ...actual, link, rename } }
 })
 
 /** A profile in a temp folder: global skills and workflows, a workspace, toggles in memory. */
@@ -52,11 +66,12 @@ async function tempProfile(root: string) {
 		{ path: clineSkills, isGlobal: true },
 		{ path: globalSkills, isGlobal: true },
 	]
+	const directory = (kind: AdditionalSkillItemKind) =>
+		kind === "automation" ? path.join(home, ".cline", "automations") : path.join(home, kind)
 	const automation = new AutomationStore({
 		getWorkspaceRoot: () => workspace,
-		getGlobalDir: () => path.join(home, "automation"),
+		getGlobalDir: () => directory("automation"),
 	})
-	const directory = (kind: AdditionalSkillItemKind) => path.join(home, kind)
 	const env: SkillsetEnvironment = {
 		globalSkillsDir: async () => globalSkills,
 		globalWorkflowsDir: async () => globalWorkflows,
@@ -96,6 +111,7 @@ async function tempProfile(root: string) {
 		setRuleToggle: async (file, _isGlobal, enabled) => {
 			toggles[file] = enabled
 		},
+		automationStore: automation,
 		additionalFiles: {
 			directories: async (kind) => [{ path: directory(kind), isGlobal: true }],
 			list: async () => [
@@ -481,7 +497,7 @@ describe("skillsets", () => {
 		expect(await fs.readFile(renamed.path, "utf8")).toContain("disabled: true")
 	})
 
-	it("renames to a name that differs only in case, for skills, workflows and rules", async () => {
+	it("renames skills, workflows, rules and automations to a name that differs only in case", async () => {
 		const profile = await tempProfile(root)
 		await profile.addSkill(profile.globalSkills, "Review", "mine")
 		const skill = await renameSkillItem(profile.env, {
@@ -520,6 +536,22 @@ describe("skillsets", () => {
 		})
 		expect(await fs.readdir(rules)).toEqual(["style.md"])
 		expect(await fs.readFile(rule.path, "utf8")).toBe("Use tabs.\n")
+
+		const automations = profile.directory("automation")
+		await fs.mkdir(automations, { recursive: true })
+		const automationPath = path.join(automations, "Review.md")
+		await fs.writeFile(automationPath, automationMarkdown("review", "Look it over."))
+		await profile.automation.trustVersion(automationPath, (await profile.automation.findByPath(automationPath))!.fingerprint)
+		const automation = await renameSkillItem(profile.env, {
+			kind: "automation",
+			path: automationPath,
+			isGlobal: true,
+			enabled: false,
+			name: "review",
+		})
+		expect(await fs.readdir(automations)).toEqual(["review.md"])
+		expect(await fs.readFile(automation.path, "utf8")).toBe(automationMarkdown("review", "Look it over."))
+		expect((await profile.automation.findByPath(automation.path))?.trusted).toBe(true)
 	})
 
 	it("renames an automation's file and front matter, keeping trust and refusing clashes or reserved names", async () => {
@@ -562,7 +594,7 @@ describe("skillsets", () => {
 			kind: "automation",
 			path: reviewPath,
 			isGlobal: true,
-			enabled: true,
+			enabled: false,
 			name: "Review (global)",
 		})
 		expect(renamed).toEqual({ path: path.join(dir, "review-global.md"), name: "review-global" })
@@ -582,6 +614,194 @@ describe("skillsets", () => {
 		const untrustedAfter = await profile.automation.findByPath(untrusted.path)
 		expect(untrustedAfter?.name).toBe("ship-global")
 		expect(untrustedAfter?.trusted).toBe(false)
+	})
+
+	it("leaves an edited workspace automation untrusted even if the rename request says it is enabled", async () => {
+		const profile = await tempProfile(root)
+		const dir = profile.automation.dirFor("workspace")!
+		await fs.mkdir(dir, { recursive: true })
+		const source = path.join(dir, "review.md")
+		await fs.writeFile(source, automationMarkdown("review", "Reviewed steps."))
+		const reviewed = (await profile.automation.findByPath(source))!
+		await profile.automation.trustVersion(source, reviewed.fingerprint)
+		await fs.writeFile(source, automationMarkdown("review", "New steps from disk."))
+
+		const { path: target } = await renameSkillItem(profile.env, {
+			kind: "automation",
+			path: source,
+			isGlobal: false,
+			enabled: true,
+			name: "review-local",
+		})
+		expect(target).toBe(path.join(dir, "review-local.md"))
+		expect(await profile.automation.findByPath(target)).toMatchObject({
+			content: automationMarkdown("review-local", "New steps from disk."),
+			trusted: false,
+		})
+	})
+
+	it("leaves the destination untrusted if its bytes change after publication", async () => {
+		const profile = await tempProfile(root)
+		const dir = profile.directory("automation")
+		await fs.mkdir(dir, { recursive: true })
+		const source = path.join(dir, "review.md")
+		await fs.writeFile(source, automationMarkdown("review", "Reviewed steps."))
+		await profile.automation.trustVersion(source, (await profile.automation.findByPath(source))!.fingerprint)
+		const changed = automationMarkdown("review-copy", "Steps added after the move.")
+		publication.afterLink = async (target) => {
+			if (path.basename(target) === "review-copy.md") await fs.writeFile(target, changed)
+		}
+		try {
+			const { path: target } = await renameSkillItem(profile.env, {
+				kind: "automation",
+				path: source,
+				isGlobal: true,
+				enabled: true,
+				name: "review-copy",
+			})
+			expect(await profile.automation.findByPath(target)).toMatchObject({ content: changed, trusted: false })
+		} finally {
+			publication.afterLink = undefined
+		}
+	})
+
+	it("refuses unknown paths and invalid automations before changing the file", async () => {
+		const profile = await tempProfile(root)
+		const dir = profile.automation.dirFor("workspace")!
+		await fs.mkdir(dir, { recursive: true })
+		const cases = [
+			{ dir: profile.workspace, content: automationMarkdown("guide", "Ordinary Markdown."), error: "automations folder" },
+			{ dir, content: "# Invalid\n", error: "This automation is invalid. Missing YAML frontmatter" },
+		]
+		for (const { dir, content, error } of cases) {
+			const source = path.join(dir, "guide.md")
+			await fs.writeFile(source, content)
+			await expect(
+				renameSkillItem(profile.env, {
+					kind: "automation",
+					path: source,
+					isGlobal: false,
+					enabled: false,
+					name: "moved",
+				}),
+			).rejects.toThrow(error)
+			expect(await fs.readFile(source, "utf8")).toBe(content)
+			await expect(fs.access(path.join(dir, "moved.md"))).rejects.toMatchObject({ code: "ENOENT" })
+		}
+		if (process.platform !== "win32") {
+			const outside = path.join(profile.workspace, "guide.md")
+			const linked = path.join(dir, "linked.md")
+			await fs.symlink(outside, linked)
+			await expect(
+				renameSkillItem(profile.env, { kind: "automation", path: linked, isGlobal: false, enabled: true, name: "moved" }),
+			).rejects.toThrow("Can't use a linked folder or file")
+			expect(await fs.readlink(linked)).toBe(outside)
+			expect(await fs.readFile(outside, "utf8")).toBe(cases[0].content)
+		}
+	})
+
+	it("publishes only one of two concurrent automation renames and preserves the losing source", async () => {
+		const profile = await tempProfile(root)
+		const dir = profile.directory("automation")
+		await fs.mkdir(dir, { recursive: true })
+		const sources = ["review-a", "review-b"]
+		for (const name of sources) await fs.writeFile(path.join(dir, `${name}.md`), automationMarkdown(name, name))
+		const ready = Promise.withResolvers<void>()
+		let contenders = 0
+		publication.before = async (target) => {
+			if (path.basename(target) !== "review-final.md") return
+			if (++contenders === sources.length) ready.resolve()
+			await ready.promise
+		}
+		try {
+			const results = await Promise.allSettled(
+				sources.map((name) =>
+					renameSkillItem(profile.env, {
+						kind: "automation",
+						path: path.join(dir, `${name}.md`),
+						isGlobal: true,
+						enabled: false,
+						name: "review-final",
+					}),
+				),
+			)
+			const winner = results.findIndex((result) => result.status === "fulfilled")
+			expect(winner).toBeGreaterThanOrEqual(0)
+			const loser = 1 - winner
+			expect(results[loser]).toMatchObject({
+				status: "rejected",
+				reason: expect.objectContaining({ message: expect.stringContaining("already used") }),
+			})
+			expect(await fs.readdir(dir)).toEqual([`${sources[loser]}.md`, "review-final.md"])
+			expect(await fs.readFile(path.join(dir, `${sources[loser]}.md`), "utf8")).toBe(
+				automationMarkdown(sources[loser], sources[loser]),
+			)
+			expect(await fs.readFile(path.join(dir, "review-final.md"), "utf8")).toBe(
+				automationMarkdown("review-final", sources[winner]),
+			)
+		} finally {
+			publication.before = undefined
+		}
+	})
+
+	it.each(["workflow", "rule"] as const)("does not overwrite a %s destination created during the rename", async (kind) => {
+		const profile = await tempProfile(root)
+		const dir = kind === "workflow" ? profile.globalWorkflows : profile.directory("rule")
+		await fs.mkdir(dir, { recursive: true })
+		const source = path.join(dir, "from.md")
+		const target = path.join(dir, "to.md")
+		await fs.writeFile(source, "Mine\n")
+		if (kind === "rule") linkFailure.code = "ENOTSUP"
+		publication.before = async (file) => {
+			if (file === target) await fs.writeFile(target, "Theirs\n", { flag: "wx" })
+		}
+		try {
+			await expect(
+				renameSkillItem(profile.env, { kind, path: source, isGlobal: true, enabled: true, name: "to" }),
+			).rejects.toThrow("to.md is already used in that folder")
+			expect(await fs.readFile(source, "utf8")).toBe("Mine\n")
+			expect(await fs.readFile(target, "utf8")).toBe("Theirs\n")
+		} finally {
+			publication.before = undefined
+			linkFailure.code = undefined
+		}
+	})
+
+	it("serializes concurrent skill renames to the same target and preserves the losing skill", async () => {
+		const profile = await tempProfile(root)
+		const sources = ["skill-a", "skill-b"]
+		for (const name of sources) await profile.addSkill(profile.globalSkills, name, `Body for ${name}`)
+		const results = await Promise.allSettled(
+			sources.map((name) =>
+				renameSkillItem(profile.env, {
+					kind: "skill",
+					path: path.join(profile.globalSkills, name, "SKILL.md"),
+					isGlobal: true,
+					enabled: true,
+					name: "skill-final",
+				}),
+			),
+		)
+		const winner = results.findIndex((result) => result.status === "fulfilled")
+		expect(winner).toBeGreaterThanOrEqual(0)
+		const loser = 1 - winner
+		expect(results[loser]).toMatchObject({
+			status: "rejected",
+			reason: expect.objectContaining({ message: expect.stringContaining("already used") }),
+		})
+		expect((await fs.readdir(profile.globalSkills)).sort()).toEqual([sources[loser], "skill-final"].sort())
+		expect(
+			parseSkillMarkdown(await fs.readFile(path.join(profile.globalSkills, sources[loser], "SKILL.md"), "utf8")),
+		).toMatchObject({
+			name: sources[loser],
+			body: expect.stringContaining(`Body for ${sources[loser]}`),
+		})
+		expect(
+			parseSkillMarkdown(await fs.readFile(path.join(profile.globalSkills, "skill-final", "SKILL.md"), "utf8")),
+		).toMatchObject({
+			name: "skill-final",
+			body: expect.stringContaining(`Body for ${sources[winner]}`),
+		})
 	})
 
 	it("accepts a single skill zipped on its own, and explains a zip with none", async () => {

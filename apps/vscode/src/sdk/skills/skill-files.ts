@@ -42,6 +42,7 @@ export function buildSkillMarkdown(
 
 /** A front matter block as written: BOM, fences, the blank lines after them. Group 2 is the YAML. */
 const FRONT_MATTER_PARTS = /^(\uFEFF?---\r?\n)([\s\S]*?)(\r?\n---(?:\r?\n|$)(?:[ \t]*\r?\n)*)$/
+export const MARKDOWN_FRONT_MATTER = /^\uFEFF?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)(?:[ \t]*\r?\n)*/
 
 /**
  * A skill's front matter with `name` and `description` set and nothing else touched: comments, key
@@ -213,13 +214,60 @@ export async function publishWithoutReplacing(source: string, target: string): P
 	} catch (error) {
 		if ((error as NodeJS.ErrnoException).code === "EEXIST") throw error
 	}
+	const mode = (await fs.stat(source)).mode & 0o7777
+	// copyFile cleans up its own partial copy. An error here gives us no ownership of the target.
+	await fs.copyFile(source, target, constants.COPYFILE_EXCL)
 	try {
-		await fs.copyFile(source, target, constants.COPYFILE_EXCL)
-		await fs.chmod(target, (await fs.stat(source)).mode & 0o7777)
+		await fs.chmod(target, mode)
 	} catch (error) {
-		// Only a file this call created is removed; EEXIST means someone else's file is there.
-		if ((error as NodeJS.ErrnoException).code !== "EEXIST") await fs.rm(target, { force: true })
+		await fs.rm(target, { force: true })
 		throw error
+	}
+}
+
+/** Moves a file through a private name so case-only renames also work on case-insensitive volumes. */
+export async function renameFileWithoutReplacing(
+	from: string,
+	to: string,
+	rewrite?: { before: string; after: string },
+): Promise<void> {
+	if (!(await fs.lstat(from)).isFile()) throw new Error("Choose a regular file to rename.")
+	const differentName = path.resolve(from).normalize("NFC").toLowerCase() !== path.resolve(to).normalize("NFC").toLowerCase()
+	if (differentName && (await exists(to))) {
+		throw new Error(`${path.basename(to)} is already used in that folder. Pick another name.`)
+	}
+	const temp = await fs.mkdtemp(path.join(path.dirname(from), ".rename-"))
+	const original = path.join(temp, path.basename(from))
+	let keepOriginal = false
+	try {
+		await fs.rename(from, original)
+		try {
+			const stat = await fs.lstat(original)
+			if (!stat.isFile()) throw new Error("Choose a regular file to rename.")
+			let staged = original
+			if (rewrite) {
+				if (!(await fs.readFile(original)).equals(Buffer.from(rewrite.before))) {
+					throw new Error("The file changed while it was being renamed. Try again.")
+				}
+				staged = path.join(temp, "rewritten")
+				await fs.writeFile(staged, rewrite.after, { flag: "wx" })
+				await fs.chmod(staged, stat.mode & 0o7777)
+			}
+			await publishWithoutReplacing(staged, to)
+		} catch (error) {
+			try {
+				await publishWithoutReplacing(original, from)
+			} catch {
+				keepOriginal = true
+				throw new Error(`Couldn't restore the original file. It's still at ${original}.`, { cause: error })
+			}
+			if ((error as NodeJS.ErrnoException).code === "EEXIST") {
+				throw new Error(`${path.basename(to)} is already used in that folder. Pick another name.`)
+			}
+			throw error
+		}
+	} finally {
+		if (!keepOriginal) await fs.rm(temp, { recursive: true, force: true })
 	}
 }
 

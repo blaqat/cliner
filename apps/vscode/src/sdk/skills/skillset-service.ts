@@ -26,15 +26,18 @@ import * as fs from "fs/promises"
 import os from "os"
 import * as path from "path"
 import { automationErrorText, parseAutomationFile, serializeAutomation } from "../automations/automation-file"
+import type { AutomationStore } from "../automations/automation-store"
+import { withFileLock } from "../file-lock"
 import {
 	assertSafePath,
 	buildSkillMarkdown,
-	editFrontMatterName,
 	editSkillFrontMatter,
 	exists,
 	listSkillFiles,
+	MARKDOWN_FRONT_MATTER,
 	parseSkillMarkdown,
 	publishWithoutReplacing,
+	renameFileWithoutReplacing,
 	shareableSingleFile,
 	shareableWorkflow,
 	writeInside,
@@ -62,6 +65,7 @@ export interface SkillsetEnvironment {
 	setWorkflowEnabled(workflowPath: string, isGlobal: boolean, enabled: boolean): Promise<void>
 	/** A rule's on/off entry, kept by its path next to the one in its front matter. */
 	setRuleToggle(rulePath: string, isGlobal: boolean, enabled: boolean): Promise<void>
+	automationStore?: AutomationStore
 	additionalFiles?: {
 		list(): Promise<AdditionalSkillItem[]>
 		directories(kind: AdditionalSkillItemKind): Promise<{ path: string; isGlobal: boolean }[]>
@@ -839,8 +843,8 @@ export function skillsetFileName(name: string): string {
 	return `${slugifySkillName(name) || "skillset"}${SKILLSET_SUFFIX}`
 }
 
-/** Two paths to one file or folder: a case-only rename on a file system that ignores case (macOS, Windows). */
-async function isSameFile(a: string, b: string): Promise<boolean> {
+/** Two paths to one skill folder on a case-insensitive volume. */
+async function isSameDirectory(a: string, b: string): Promise<boolean> {
 	try {
 		const [first, second] = await Promise.all([fs.stat(a), fs.stat(b)])
 		return first.ino !== 0 && first.ino === second.ino && first.dev === second.dev
@@ -848,22 +852,6 @@ async function isSameFile(a: string, b: string): Promise<boolean> {
 		return false
 	}
 }
-
-/** A rename that also changes only the case of a name, by way of a temporary name when the two are one file. */
-async function renameAllowingCase(from: string, to: string): Promise<void> {
-	if (!(await isSameFile(from, to))) return fs.rename(from, to)
-	const temporary = path.join(path.dirname(to), `.rename-${randomUUID()}`)
-	await fs.rename(from, temporary)
-	try {
-		await fs.rename(temporary, to)
-	} catch (error) {
-		await fs.rename(temporary, from).catch(() => {})
-		throw error
-	}
-}
-
-/** A front matter block at the top of a SKILL.md, fences and the blank lines after them included. */
-const SKILL_FRONT_MATTER = /^﻿?---\r?\n[\s\S]*?\r?\n---(?:\r?\n|$)(?:[ \t]*\r?\n)*/
 
 /**
  * Rename… on an item that shares its name with one in another place: a skill's folder and the name in its
@@ -888,25 +876,35 @@ export async function renameSkillItem(
 		const parent = path.dirname(dir)
 		next = path.join(parent, name, "SKILL.md")
 		if (path.basename(dir) === name) return { path: input.path, name }
-		await assertSafePath(parent, path.basename(dir))
-		const target = await assertSafePath(parent, name)
-		if ((await exists(target)) && !(await isSameFile(dir, target)))
-			throw new Error(`${name} is already used in that folder. Pick another name.`)
-		const text = await fs.readFile(input.path, "utf8")
-		const head = text.match(SKILL_FRONT_MATTER)?.[0] ?? ""
-		const parsed = parseSkillMarkdown(text)
-		const description = parsed.description ?? ""
-		const edited = head ? editSkillFrontMatter(head, { name, description }) : undefined
-		const renamed = edited
-			? `${edited}${text.slice(head.length)}`
-			: buildSkillMarkdown(parsed.body, { name, description, disabled: !input.enabled, extra: parsed.extra })
-		await fs.writeFile(input.path, renamed)
-		try {
-			await renameAllowingCase(dir, target)
-		} catch (error) {
-			await fs.writeFile(input.path, text)
-			throw error
-		}
+		// Directories can't be hard-linked. Hold one lock per parent across the check and move.
+		await withFileLock(await assertSafePath(parent, ".cline-skill-rename.lock"), async () => {
+			await assertSafePath(parent, path.join(path.basename(dir), path.basename(input.path)))
+			const target = await assertSafePath(parent, name)
+			const caseOnly = await isSameDirectory(dir, target)
+			if (!caseOnly && (await exists(target))) throw new Error(`${name} is already used in that folder. Pick another name.`)
+			const text = await fs.readFile(input.path, "utf8")
+			const head = text.match(MARKDOWN_FRONT_MATTER)?.[0] ?? ""
+			const parsed = parseSkillMarkdown(text)
+			const description = parsed.description ?? ""
+			const edited = head ? editSkillFrontMatter(head, { name, description }) : undefined
+			const renamed = edited
+				? `${edited}${text.slice(head.length)}`
+				: buildSkillMarkdown(parsed.body, { name, description, disabled: !input.enabled, extra: parsed.extra })
+			await fs.writeFile(input.path, renamed)
+			let source = dir
+			try {
+				if (caseOnly) {
+					const temp = path.join(parent, `.rename-${randomUUID()}`)
+					await fs.rename(dir, temp)
+					source = temp
+				}
+				await fs.rename(source, target)
+			} catch (error) {
+				await fs.writeFile(path.join(source, path.basename(input.path)), text)
+				if (source !== dir && !(await exists(dir))) await fs.rename(source, dir)
+				throw error
+			}
+		})
 		await env.forgetToggle("skill", input.path, input.isGlobal)
 		await env.setSkillEnabled(next, input.isGlobal, input.enabled)
 	} else if (input.kind === "automation") {
@@ -915,46 +913,16 @@ export async function renameSkillItem(
 		if ([...BASE_SLASH_COMMANDS, ...VSCODE_ONLY_COMMANDS].some((command) => command.name === name)) {
 			throw new Error(`/${name} is already a Cline command; pick another name.`)
 		}
-		const dir = path.dirname(input.path)
-		const extension = path.extname(input.path) || ".md"
-		next = path.join(dir, `${name}${extension}`)
-		await assertSafePath(dir, path.basename(input.path))
-		await assertSafePath(dir, `${name}${extension}`)
-		const text = await fs.readFile(input.path, "utf8")
-		const parsed = parseAutomationFile(text, path.basename(input.path, extension))
-		if (path.resolve(next) === path.resolve(input.path) && parsed.name === name) {
-			return { path: input.path, name }
-		}
-		if ((await exists(next)) && !(await isSameFile(input.path, next))) {
-			throw new Error(`${name}${extension} is already used in that folder. Pick another name.`)
-		}
-		const head = text.match(SKILL_FRONT_MATTER)?.[0] ?? ""
-		const edited = head ? editFrontMatterName(head, name) : undefined
-		const renamed = edited
-			? `${edited}${text.slice(head.length)}`
-			: parsed.definition
-				? serializeAutomation({ ...parsed.definition, name })
-				: text
-		if (renamed !== text) await fs.writeFile(input.path, renamed)
-		if (path.resolve(next) !== path.resolve(input.path)) {
-			try {
-				await renameAllowingCase(input.path, next)
-			} catch (error) {
-				if (renamed !== text) await fs.writeFile(input.path, text)
-				throw error
-			}
-		}
-		await env.forgetToggle("automation", input.path, input.isGlobal)
-		if (input.enabled) await env.additionalFiles?.setEnabled("automation", next, true)
+		if (!env.automationStore) throw new Error("The automation inventory is unavailable.")
+		next = await env.automationStore.rename(input.path, name)
 	} else {
 		const dir = path.dirname(input.path)
 		const extension = path.extname(input.path) || ".md"
 		next = path.join(dir, `${name}${extension}`)
 		if (path.resolve(next) === path.resolve(input.path)) return { path: input.path, name }
 		await assertSafePath(dir, path.basename(input.path))
-		if ((await exists(next)) && !(await isSameFile(input.path, next)))
-			throw new Error(`${name}${extension} is already used in that folder. Pick another name.`)
-		await renameAllowingCase(input.path, next)
+		await assertSafePath(dir, path.basename(next))
+		await renameFileWithoutReplacing(input.path, next)
 		await env.forgetToggle(input.kind, input.path, input.isGlobal)
 		if (input.kind === "workflow") await env.setWorkflowEnabled(next, input.isGlobal, input.enabled)
 		// Its front matter moves with the file; the entry kept by path has to be moved by hand.

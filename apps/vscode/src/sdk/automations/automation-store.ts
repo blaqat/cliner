@@ -3,8 +3,14 @@ import { promises as fs } from "node:fs"
 import path from "node:path"
 import { resolveClineDir } from "@cline/shared/storage"
 import { AUTOMATION_SAVE_CONFLICT, type AutomationDefinition, validateAutomation } from "@shared/automations"
-import { assertSafePath } from "../skills/skill-files"
-import { type AutomationScope, formatIssues, parseAutomationFile, serializeAutomation } from "./automation-file"
+import { assertSafePath, editFrontMatterName, MARKDOWN_FRONT_MATTER, renameFileWithoutReplacing } from "../skills/skill-files"
+import {
+	type AutomationScope,
+	automationErrorText,
+	formatIssues,
+	parseAutomationFile,
+	serializeAutomation,
+} from "./automation-file"
 
 /** Workspace automations sit next to the workspace workflows and scripts (`.clinerules/…`). */
 export const WORKSPACE_AUTOMATIONS_DIR = path.join(".clinerules", "automations")
@@ -153,6 +159,46 @@ export class AutomationStore {
 
 	async findByPath(filePath: string): Promise<LoadedAutomation | undefined> {
 		return (await this.list()).find((item) => item.filePath === filePath)
+	}
+
+	/** Renames a known automation and carries over trust only from the version on disk. */
+	async rename(filePath: string, name: string): Promise<string> {
+		const resolved = path.resolve(filePath)
+		const dir = path.dirname(resolved)
+		const scopes = ["workspace", "global"] as const
+		const matched = scopes
+			.map((scope) => ({ scope, dir: this.dirFor(scope) }))
+			.find(
+				(entry): entry is { scope: AutomationScope; dir: string } =>
+					entry.dir !== undefined && path.resolve(entry.dir) === dir,
+			)
+		const unknown = "Only known files in the global or workspace automations folder can be renamed here."
+		if (!matched || path.extname(resolved).toLowerCase() !== ".md") throw new Error(unknown)
+		const { scope, dir: scopeDir } = matched
+		const source = await this.writablePath(scope, resolved)
+		const previous = (await this.list()).find((item) => path.resolve(item.filePath) === resolved)
+		if (!previous) throw new Error(unknown)
+		if (!previous.definition) throw new Error(`This automation is invalid. ${automationErrorText(previous.errors)}`)
+		const next = path.join(scopeDir, `${name}${path.extname(previous.filePath)}`)
+		if (next === previous.filePath && previous.name === name) return previous.filePath
+		const target = await this.writablePath(scope, next)
+		const head = previous.content.match(MARKDOWN_FRONT_MATTER)?.[0] ?? ""
+		const edited = editFrontMatterName(head, name)
+		const candidate = edited ? `${edited}${previous.content.slice(head.length)}` : undefined
+		const content =
+			candidate && parseAutomationFile(candidate, name).definition?.name === name
+				? candidate
+				: serializeAutomation({ ...previous.definition, name })
+		await renameFileWithoutReplacing(source, target, { before: previous.content, after: content })
+
+		if (next !== previous.filePath) await this.forgetTrust(previous.filePath)
+		const saved = previous.trusted
+			? await this.writablePath(scope, next)
+					.then((checked) => fs.readFile(checked))
+					.catch(() => undefined)
+			: undefined
+		await this.trust.set(next, saved?.equals(Buffer.from(content)) ? automationFingerprint(next, content) : undefined)
+		return next
 	}
 
 	/**
