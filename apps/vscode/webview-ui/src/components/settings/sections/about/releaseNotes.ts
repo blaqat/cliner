@@ -162,6 +162,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 				heading: "Fixes",
 				notes: [
 					"Opening a proposal, a change or a note in the chat keeps it in view instead of scrolling it away",
+					"A prompt you send after switching Ask/Act no longer comes back into the composer, and quotes and message tags go along when the switch sends it",
 					"Azure keys reach the model list and connection test, and API Management keys can go in their own header",
 					"A reply that comes back as reasoning only is asked for its answer once, then explained instead of ending silently",
 					"A retried or cut-off reply no longer leaves Thinking open or repeats it, and <think> tags show as Thinking",
