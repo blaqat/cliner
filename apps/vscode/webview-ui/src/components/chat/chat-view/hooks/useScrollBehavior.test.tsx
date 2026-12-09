@@ -510,6 +510,51 @@ describe("useScrollBehavior", () => {
 			expect(result.current.disableAutoScrollRef.current).toBe(false)
 		})
 
+		it("opens a row's content in place: using a control in a row stops following", () => {
+			const { result, scrollTo, row } = setup()
+			const chip = document.createElement("button")
+			chip.setAttribute("aria-expanded", "false")
+			const label = document.createElement("span")
+			chip.appendChild(label)
+			row.appendChild(chip)
+			// The row's own handler opens the proposal after the capture listener has run.
+			chip.addEventListener("click", () => {
+				result.current.handleRowHeightChange(true)
+				result.current.handleLastRowContentChange()
+			})
+			act(() => {
+				label.click()
+			})
+			expect(result.current.disableAutoScrollRef.current).toBe(true)
+			act(() => {
+				vi.runAllTimers()
+			})
+			// Following would have pulled the list down by the opened height, taking the proposal off screen.
+			expect(scrollTo).not.toHaveBeenCalled()
+		})
+
+		it("keeps following for clicks that aren't on a row's control", () => {
+			const { result, row, container } = setup()
+			const text = document.createElement("p")
+			row.appendChild(text)
+			const loadEarlier = document.createElement("div")
+			loadEarlier.dataset.loadEarlier = ""
+			const loadButton = document.createElement("button")
+			loadEarlier.appendChild(loadButton)
+			row.appendChild(loadEarlier)
+			// The minimap sits beside the list, outside the scroller.
+			const minimapButton = document.createElement("button")
+			container.appendChild(minimapButton)
+			const composerButton = document.createElement("button")
+			document.body.appendChild(composerButton)
+			for (const target of [text, loadButton, minimapButton, composerButton]) {
+				act(() => {
+					target.click()
+				})
+				expect(result.current.disableAutoScrollRef.current).toBe(false)
+			}
+		})
+
 		it("lets a minimap jump that lands at the bottom resume following after a scroll-up", () => {
 			const { result, wheel } = setup()
 			wheel(-40)

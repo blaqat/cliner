@@ -3,7 +3,7 @@ import { SKILL_DRAFTS_ID } from "@shared/skillsets"
 import type { NotebookChangesPayload } from "@shared/task-groups"
 import { fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { NotebookChangesRow, parseNotebookChangesPayload } from "./NotebookChangesRow"
+import { forgetOpenChanges, NotebookChangesRow, parseNotebookChangesPayload } from "./NotebookChangesRow"
 
 const mocks = vi.hoisted(() => ({
 	state: { clineMessages: [] as ClineMessage[] },
@@ -55,6 +55,7 @@ beforeEach(() => {
 	mocks.discard.mockReset().mockResolvedValue({})
 	mocks.action.mockReset().mockResolvedValue({})
 	mocks.state = { clineMessages: [message()] }
+	forgetOpenChanges()
 })
 const open = () => fireEvent.click(screen.getByRole("button", { name: /^Plan/ }))
 
@@ -78,6 +79,20 @@ describe("NotebookChangesRow", () => {
 		expect(screen.queryByTestId("notebook-diff")).not.toBeInTheDocument()
 		fireEvent.click(screen.getByRole("button", { name: "Show changes" }))
 		expect(screen.getByTestId("notebook-diff")).toBeInTheDocument()
+	})
+	it("keeps an opened change open when the chat list remounts the row", () => {
+		const first = render(<NotebookChangesRow message={message()} />)
+		open()
+		expect(screen.getByTestId("notebook-opened-change")).toBeInTheDocument()
+		// Scrolled far out of view, the list unmounts the row; scrolling back mounts it again.
+		first.unmount()
+		const second = render(<NotebookChangesRow message={message()} />)
+		expect(screen.getByTestId("notebook-opened-change")).toBeInTheDocument()
+		expect(screen.getByRole("button", { name: /^Plan/ })).toHaveAttribute("aria-expanded", "true")
+		open()
+		second.unmount()
+		render(<NotebookChangesRow message={message()} />)
+		expect(screen.queryByTestId("notebook-opened-change")).not.toBeInTheDocument()
 	})
 	it("blocks the row’s Keep for invalid automation and opens the proposal to fix it", () => {
 		const candidate = {

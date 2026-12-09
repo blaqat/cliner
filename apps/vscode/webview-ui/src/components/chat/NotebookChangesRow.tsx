@@ -2,7 +2,7 @@ import type { ClineMessage } from "@shared/ExtensionMessage"
 import { ApplyNotebookChangesRequest, DiscardNotebookChangesRequest, NotebookActionRequest } from "@shared/proto/cline/task_group"
 import { SKILL_DRAFTS_ID, SKILL_ITEM_KINDS } from "@shared/skillsets"
 import { ABOUT_YOU_ID, estimateTokens, type NotebookChange, type NotebookChangesPayload } from "@shared/task-groups"
-import { useMemo, useState } from "react"
+import { useEffect, useMemo, useState } from "react"
 import { InlineNotice } from "@/components/common/InlineNotice"
 import { LinkButton } from "@/components/common/LinkButton"
 import { DocEditor } from "@/components/docEditor/DocEditor"
@@ -140,6 +140,15 @@ interface NotebookChangesRowProps {
 
 type Resolved = Pick<NotebookChangesPayload, "status" | "kept" | "dropped">
 
+// The change each review card has open, by row. The chat list unmounts rows far out of view, and a
+// proposal you opened is still open when you scroll back to it.
+const openChanges = new Map<string, string>()
+
+/** Forgets every open change (tests). */
+export function forgetOpenChanges(): void {
+	openChanges.clear()
+}
+
 /**
  * The review row at the end of a turn that staged changes: task notes, About
  * you and skills together, one row per turn. A chip per change with the
@@ -223,6 +232,7 @@ function TurnReview({
 		<div className="flex flex-col gap-1">
 			{pending.length > 0 && (
 				<ReviewCard
+					cardKey={`${entries[0].payload.threadId}:${entries[0].message.ts}`}
 					groups={pending.map((group) => group.payload)}
 					hasWorkspace={(workspaceRoots?.length ?? 0) > 0}
 					hooksEnabled={hooksEnabled}
@@ -315,6 +325,7 @@ function TurnSummary({
 }
 
 function ReviewCard({
+	cardKey,
 	groups,
 	taskGroupTitle,
 	hasWorkspace,
@@ -322,6 +333,7 @@ function ReviewCard({
 	onHooksSettings,
 	onResolved,
 }: {
+	cardKey: string
 	groups: NotebookChangesPayload[]
 	taskGroupTitle: (groupId: string) => string | undefined
 	hasWorkspace: boolean
@@ -329,7 +341,11 @@ function ReviewCard({
 	onHooksSettings: () => void
 	onResolved: (groupId: string, resolved: Resolved) => void
 }) {
-	const [open, setOpen] = useState<string>()
+	const [open, setOpen] = useState(() => openChanges.get(cardKey))
+	useEffect(() => {
+		if (open === undefined) openChanges.delete(cardKey)
+		else openChanges.set(cardKey, open)
+	}, [cardKey, open])
 	const [sending, setSending] = useState(false)
 	const [error, setError] = useState<string | null>(null)
 	const entries = groups.flatMap((payload) =>

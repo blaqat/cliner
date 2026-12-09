@@ -13,6 +13,10 @@ const STICKY_HEADER_HEIGHT = 32
 // A minimap jump counts as finished once the list has not scrolled for this long.
 const JUMP_SETTLE_MS = 200
 
+// Controls in a chat row that act on the row itself.
+const ROW_CONTROL_SELECTOR =
+	"button, a, summary, input, select, textarea, [role='button'], [role='tab'], [role='radio'], [role='checkbox'], [role='switch'], [aria-expanded]"
+
 // The Virtuoso scroller inside the chat container, or the closest scrollable fallback.
 function findScrollableElement(scrollContainer: HTMLElement): HTMLElement {
 	const virtuosoScroller = scrollContainer.querySelector('[data-virtuoso-scroller="true"]') as HTMLElement
@@ -497,6 +501,28 @@ export function useScrollBehavior(
 		[isInChat, handleUserScrollIntent],
 	)
 	useEvent("wheel", handleWheel, window, { passive: true }) // passive improves scrolling performance
+
+	// Using a control in a row (opening a proposal, a note change or a tool's output) is the reader
+	// taking over, like scrolling up. While the chat followed the bottom, the row's growth pulled the
+	// list down by as much, so what just opened left the screen (and, far enough, unmounted and closed).
+	// Sending, approving and a new turn turn following back on.
+	const handleRowControlClick = useCallback(
+		(event: Event) => {
+			const target = event.target
+			if (!(target instanceof Element) || !isInChat(target)) {
+				return
+			}
+			const control = target.closest(ROW_CONTROL_SELECTOR)
+			if (!control?.closest("[data-virtuoso-scroller]") || control.closest("[data-load-earlier]")) {
+				return
+			}
+			disableAutoScrollRef.current = true
+			jumpSettleCleanupRef.current?.()
+		},
+		[isInChat],
+	)
+	// Capture: runs before the row's own handler opens anything.
+	useEvent("click", handleRowControlClick, window, { capture: true })
 
 	// Keyboard scrolling goes to the chat when focus is in it or on the page itself (after
 	// clicking message text), never while typing in an input.
