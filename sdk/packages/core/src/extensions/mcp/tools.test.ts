@@ -117,16 +117,79 @@ describe("MCP tool results", () => {
 		]);
 	});
 
-	it("uses structured content when no text or image blocks are available", async () => {
-		const { messages } = await runMcpTool({
+	it.each([
+		{
+			block: { type: "audio", mimeType: "audio/wav", data: "YWJj" },
+			placeholder: "[audio (audio/wav), not shown]",
+		},
+		{
+			block: { type: "audio", mimeType: "  ", data: "YWJj" },
+			placeholder: "[audio, not shown]",
+		},
+		{
+			block: {
+				type: "resource",
+				resource: {
+					uri: "file:///report.pdf",
+					mimeType: "application/pdf",
+					blob: "YWJj",
+				},
+			},
+			placeholder:
+				"[MCP resource: file:///report.pdf (application/pdf), not shown]",
+		},
+		{
+			block: {
+				type: "resource",
+				resource: {
+					uri: "file:///archive.bin",
+					blob: "YWJj",
+				},
+			},
+			placeholder: "[MCP resource: file:///archive.bin, not shown]",
+		},
+	])("keeps a $block.type placeholder in the tool result and persisted transcript", async ({
+		block,
+		placeholder,
+	}) => {
+		const { messages } = await runMcpTool({ content: [block] });
+		const expected = [{ type: "text", text: placeholder }];
+		expect(
+			messages.find((message) => message.role === "tool")?.content,
+		).toEqual([expect.objectContaining({ output: expected })]);
+		const persisted = agentMessagesToMessagesWithMetadata(messages);
+		expect(persisted.flatMap((message) => message.content)).toContainEqual(
+			expect.objectContaining({ type: "tool_result", content: expected }),
+		);
+	});
+
+	it.each([
+		{
+			name: "empty content",
 			content: [],
+			expected: [{ type: "text", text: '{"status":"ready"}' }],
+		},
+		{
+			name: "unsupported media only",
+			content: [{ type: "audio", mimeType: "audio/wav", data: "YWJj" }],
+			expected: [
+				{ type: "text", text: "[audio (audio/wav), not shown]" },
+				{ type: "text", text: '{"status":"ready"}' },
+			],
+		},
+	])("keeps structured content when content has $name", async ({
+		content,
+		expected,
+	}) => {
+		const { messages } = await runMcpTool({
+			content,
 			structuredContent: { status: "ready" },
 		});
 		expect(
 			messages.find((message) => message.role === "tool")?.content,
 		).toEqual([
 			expect.objectContaining({
-				output: [{ type: "text", text: '{"status":"ready"}' }],
+				output: expected,
 			}),
 		]);
 	});

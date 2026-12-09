@@ -48,6 +48,28 @@ function normalizeContent(
 	return undefined;
 }
 
+function describeUnsupportedMedia(value: unknown): string | undefined {
+	const block = asRecord(value);
+	if (block?.type === "audio") {
+		const rawMime =
+			typeof block.mimeType === "string" ? block.mimeType.trim() : "";
+		const mime = rawMime ? ` (${rawMime.slice(0, 80)})` : "";
+		return `[audio${mime}, not shown]`;
+	}
+	if (block?.type !== "resource") return undefined;
+	const resource = asRecord(block.resource);
+	if (!resource) return undefined;
+	const rawUri = typeof resource.uri === "string" ? resource.uri.trim() : "";
+	const rawMime =
+		typeof resource.mimeType === "string" ? resource.mimeType.trim() : "";
+	if (typeof resource.blob !== "string" && !rawUri && !rawMime) {
+		return undefined;
+	}
+	const uri = rawUri ? `: ${rawUri.slice(0, 160)}` : "";
+	const mime = rawMime ? ` (${rawMime.slice(0, 80)})` : "";
+	return `[MCP resource${uri}${mime}, not shown]`;
+}
+
 export function normalizeMcpToolResult(
 	value: unknown,
 ): AgentToolResult<McpResultContent> | undefined {
@@ -62,11 +84,18 @@ export function normalizeMcpToolResult(
 	}
 
 	const output: McpResultContent = [];
+	let hasContent = false;
 	for (const value of Array.isArray(response.content) ? response.content : []) {
 		const block = normalizeContent(value);
-		if (block) output.push(block);
+		if (block) {
+			output.push(block);
+			hasContent = true;
+		} else {
+			const description = describeUnsupportedMedia(value);
+			if (description) output.push({ type: "text", text: description });
+		}
 	}
-	if (output.length === 0 && asRecord(response.structuredContent)) {
+	if (!hasContent && asRecord(response.structuredContent)) {
 		output.push({
 			type: "text",
 			text: JSON.stringify(response.structuredContent),

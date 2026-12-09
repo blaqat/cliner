@@ -4066,6 +4066,37 @@ describe("MCP tool rendering (serverName__toolName convention)", () => {
 		})
 	})
 
+	it("shows placeholders for legacy MCP audio and non-image blob resources instead of dropping them", () => {
+		const messages: MessageWithMetadata[] = [
+			{
+				role: "assistant",
+				content: [{ type: "tool_use", id: mcpTool.toolCallId, name: mcpTool.toolName, input: {} }],
+			},
+			{
+				role: "user",
+				content: [
+					{
+						type: "tool_result",
+						tool_use_id: mcpTool.toolCallId,
+						name: mcpTool.toolName,
+						content: JSON.stringify({
+							content: [
+								{ type: "audio", mimeType: "audio/mpeg", data: "YWJj" },
+								{
+									type: "resource",
+									resource: { uri: "file:///report.pdf", mimeType: "application/pdf", blob: "YWJj" },
+								},
+							],
+						}),
+					},
+				],
+			},
+		]
+		expect(sdkMessagesToClineMessages(messages).find((message) => message.say === "mcp_server_response")).toMatchObject({
+			text: "[audio (audio/mpeg), not shown]\n[MCP resource: file:///report.pdf (application/pdf), not shown]",
+		})
+	})
+
 	it("content_start for MCP tool emits say='use_mcp_server' with ClineAskUseMcpServer payload", () => {
 		const state = new MessageTranslatorState()
 		const event: CoreSessionEvent = {
