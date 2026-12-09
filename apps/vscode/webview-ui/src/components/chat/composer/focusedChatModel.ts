@@ -1,7 +1,8 @@
 import { type ApiProvider, type ModelInfo, type OpenAiCompatibleModelInfo, openAiModelInfoSafeDefaults } from "@shared/api"
-import type { OpenAiCompatibleApiType } from "@shared/api-profiles"
 import type { ExtensionState } from "@shared/ExtensionMessage"
 import { toLegacyApiProvider } from "@shared/model-catalog/provider-helpers"
+import type { ApiFormat } from "@shared/model-settings"
+import { compatibleApiFormat } from "@shared/model-settings-cleanup"
 import type { Mode } from "@shared/storage/types"
 import { getModeSpecificFields } from "@/components/settings/utils/providerUtils"
 import { selectedConfiguredModel } from "./selectedConfiguredModel"
@@ -16,7 +17,8 @@ export interface FocusedChatModel {
 	modelId: string
 	/** User-authored model info (context window, prices). */
 	customModelInfo?: OpenAiCompatibleModelInfo
-	openAiCompatibleApiType?: OpenAiCompatibleApiType
+	/** API format derived from the OpenAI-compatible connection's base URL. */
+	apiFormat?: ApiFormat
 }
 
 /**
@@ -32,10 +34,12 @@ export function resolveFocusedChatModel(
 	const live = state.focusedSessionModels?.[mode]
 	if (state.modelSettings) {
 		const configured = selectedConfiguredModel(state, mode)
-		const compatible = configured?.connection.kind === "openai-compatible" ? configured.connection : undefined
 		const provider = toLegacyApiProvider(live?.provider ?? configured?.provider ?? "openai") as ApiProvider
 		const modelId = live?.modelId ?? configured?.model.upstreamId ?? ""
-		const values = configured?.model.upstreamId === modelId ? configured.effective : undefined
+		const matchesConfigured = configured?.model.upstreamId === modelId
+		const compatible =
+			matchesConfigured && configured?.connection.kind === "openai-compatible" ? configured.connection : undefined
+		const values = matchesConfigured ? configured.effective : undefined
 		return {
 			provider,
 			modelId,
@@ -45,7 +49,7 @@ export function resolveFocusedChatModel(
 				inputPrice: values.inputPrice.value ?? 0,
 				outputPrice: values.outputPrice.value ?? 0,
 			},
-			openAiCompatibleApiType: compatible?.apiFormat,
+			apiFormat: compatible ? compatibleApiFormat(compatible.baseUrl) : undefined,
 		}
 	}
 	const provider = toLegacyApiProvider(live?.provider ?? fallback.provider) as ApiProvider
@@ -56,7 +60,12 @@ export function resolveFocusedChatModel(
 		provider,
 		modelId,
 		customModelInfo: matchesConfiguration ? getModeSpecificFields(configuration, mode).openAiModelInfo : undefined,
-		openAiCompatibleApiType: matchesConfiguration ? configuration?.openAiCompatibleApiType : undefined,
+		apiFormat:
+			matchesConfiguration && provider === "openai"
+				? configuration?.openAiBaseUrl !== undefined
+					? compatibleApiFormat(configuration.openAiBaseUrl)
+					: configuration?.openAiCompatibleApiType
+				: undefined,
 	}
 }
 

@@ -2,6 +2,7 @@ import type { ApiConfigProfile } from "@shared/api-profiles"
 import { createCompatibleConnection, createDefaultModelSettings, resolveModelValues } from "@shared/model-settings"
 import { describe, expect, it } from "vitest"
 import { isTaskCostVisible } from "@/hooks/useTaskCostVisible"
+import { describeModel } from "./describeModel"
 import { effectiveContextWindow, type FocusedChatState, resolveFocusedChatModel } from "./focusedChatModel"
 
 const settingsDefault: ApiConfigProfile = { id: "default", name: "Claude", provider: "anthropic", modelId: "claude-sonnet" }
@@ -17,9 +18,9 @@ const local: ApiConfigProfile = {
 }
 
 describe("with the new store in use", () => {
-	const published = (images: "yes" | "no" = "yes") => {
+	const published = (images: "yes" | "no" = "yes", baseUrl = "", apiFormat: "chat" | "responses" = "responses") => {
 		const settings = createDefaultModelSettings()
-		settings.connections.push({ ...createCompatibleConnection("c"), apiFormat: "responses" })
+		settings.connections.push({ ...createCompatibleConnection("c"), baseUrl, apiFormat })
 		settings.models.push(
 			{ id: "m", connectionId: "c", upstreamId: "local", name: "", kind: "chat", overrides: {}, providerOptions: {} },
 			{ id: "n", connectionId: "c", upstreamId: "other", name: "", kind: "chat", overrides: {}, providerOptions: {} },
@@ -41,9 +42,26 @@ describe("with the new store in use", () => {
 
 	it("reads the role's configured model, not the old configuration", () => {
 		const model = resolveFocusedChatModel("act", { ...stale, modelSettings: published() }, oldFallback)
-		expect(model).toMatchObject({ provider: "openai", modelId: "local", openAiCompatibleApiType: "responses" })
+		expect(model).toMatchObject({ provider: "openai", modelId: "local", apiFormat: "responses" })
 		expect(model.customModelInfo).toMatchObject({ contextWindow: 64_000, inputPrice: 2, outputPrice: 4 })
 		expect(isTaskCostVisible(model.provider, model.customModelInfo, undefined, 1)).toBe(true)
+	})
+	it("derives the compatible API format from the connection's base URL, ignoring stale apiFormat", () => {
+		const ollama = resolveFocusedChatModel(
+			"act",
+			{ ...stale, modelSettings: published("yes", "http://localhost:11434/v1", "responses") },
+			oldFallback,
+		)
+		expect(ollama.apiFormat).toBe("chat")
+		expect(describeModel(ollama)).toBe("OpenAI Compatible · local · Chat Completions")
+
+		const azure = resolveFocusedChatModel(
+			"act",
+			{ ...stale, modelSettings: published("yes", "https://my.openai.azure.com/openai/v1", "chat") },
+			oldFallback,
+		)
+		expect(azure.apiFormat).toBe("responses")
+		expect(describeModel(azure)).toBe("OpenAI Compatible · local · Responses")
 	})
 	it("reads this chat's pick over the role", () => {
 		const model = resolveFocusedChatModel(
@@ -69,6 +87,7 @@ describe("with the new store in use", () => {
 		)
 		expect(model).toMatchObject({ provider: "anthropic", modelId: "running" })
 		expect(model.customModelInfo).toBeUndefined()
+		expect(model.apiFormat).toBeUndefined()
 	})
 	it("a configured session keeps its model's facts for the context ring", () => {
 		const model = resolveFocusedChatModel(
@@ -142,5 +161,18 @@ describe("effectiveContextWindow", () => {
 
 	it("is unknown when neither side knows", () => {
 		expect(effectiveContextWindow(undefined, {})).toBeUndefined()
+	})
+})
+
+describe("describeModel", () => {
+	it("labels compatible models from their API format or base URL, and omits it when unknown", () => {
+		expect(describeModel({ provider: "openai", modelId: "gpt-5", baseUrl: "https://api.openai.com/v1" })).toBe(
+			"OpenAI Compatible · gpt-5 · Responses",
+		)
+		expect(describeModel({ provider: "openai", modelId: "qwen", baseUrl: "http://localhost:11434/v1" })).toBe(
+			"OpenAI Compatible · qwen · Chat Completions",
+		)
+		expect(describeModel({ provider: "openai", modelId: "custom" })).toBe("OpenAI Compatible · custom")
+		expect(describeModel({ provider: "anthropic", modelId: "claude-sonnet" })).toBe("Anthropic · claude-sonnet")
 	})
 })
