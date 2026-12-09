@@ -3,6 +3,7 @@ import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { Message } from "@cline/shared"
+import type { ClineMessage } from "@shared/ExtensionMessage"
 import { createCompatibleConnection, createDefaultModelSettings } from "@shared/model-settings"
 import type { Controller } from "@/core/controller"
 import type { CollectionInput } from "./collection"
@@ -148,6 +149,9 @@ function controller() {
 	return {
 		task: {
 			taskId: "task",
+			messageStateHandler: {
+				getClineMessages: (): ClineMessage[] => [{ ts: 100, type: "say", say: "task", text: "Validate input" }],
+			},
 			handleWebviewAskResponse: async (type: string, text: string, ...rest: unknown[]) => {
 				askResponseArgs = rest
 				expect(type).toBe("messageResponse")
@@ -174,6 +178,33 @@ function service() {
 const request = { taskId: "task", scope: "thread" as const }
 
 describe("walkthrough service", () => {
+	it("keeps the requested thread's prompt timestamps when focus changes during collection", async () => {
+		const host = controller()
+		const { promise, resolve } = Promise.withResolvers<CollectionInput>()
+		host.getWalkthroughCollectionInput = () => promise
+		const listing = new WalkthroughService(host).turnFiles("task")
+		Object.assign(host, {
+			task: {
+				taskId: "other",
+				messageStateHandler: { getClineMessages: () => [{ ts: 200, type: "say", say: "task" }] },
+			},
+		})
+		resolve(input)
+		expect(await listing).toEqual({
+			taskId: "task",
+			turns: [{ ts: 100, files: [{ path: "a.ts", status: "modified", added: 1, removed: 1 }] }],
+		})
+	})
+
+	it("labels a diff that uses current files when the response has no ending snapshot", async () => {
+		await writeFile(path.join(directory, "a.ts"), "updated after settling\n")
+		await service().openTurnDiff({ taskId: "task", ts: 100, path: "a.ts" })
+		expect(openMultiFileDiff).toHaveBeenCalledWith({
+			title: "a.ts · compared with the current files",
+			diffs: [{ filePath: path.join(directory, "a.ts"), leftContent: "old\n", rightContent: "updated after settling\n" }],
+		})
+	})
+
 	it("uses each Generate action pick without remembering it or changing the next action", async () => {
 		const { generateChangeWalkthrough } = await import("@/core/controller/task/generateChangeWalkthrough")
 		const host = controller()

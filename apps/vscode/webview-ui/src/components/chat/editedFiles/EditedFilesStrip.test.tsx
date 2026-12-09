@@ -1,18 +1,20 @@
 import type { TurnFiles } from "@shared/turn-files"
-import { act, cleanup, fireEvent, render, screen } from "@testing-library/react"
+import { act, cleanup, fireEvent, render, renderHook, screen } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { EditedFilesStrip, resetEditedFilesStrips } from "./EditedFilesStrip"
-import { responseEndedBy } from "./turnFilesStore"
+import { resetTurnFiles, responseEndedBy, useTurnFiles } from "./turnFilesStore"
 
-const mocks = vi.hoisted(() => ({ openTurnFileDiff: vi.fn() }))
-vi.mock("@/services/grpc-client", () => ({ TaskServiceClient: { openTurnFileDiff: mocks.openTurnFileDiff } }))
+const mocks = vi.hoisted(() => ({ getTurnFiles: vi.fn(), openTurnFileDiff: vi.fn() }))
+vi.mock("@/services/grpc-client", () => ({ TaskServiceClient: mocks }))
 
 const file = (path: string, added = 1, removed = 0) => ({ path, added, removed, status: "modified" as const })
 const turn = (files: TurnFiles["files"], ts = 100): TurnFiles => ({ ts, files })
 
 beforeEach(() => {
+	mocks.getTurnFiles.mockReset()
 	mocks.openTurnFileDiff.mockReset().mockResolvedValue({})
 	resetEditedFilesStrips()
+	resetTurnFiles()
 })
 afterEach(cleanup)
 
@@ -59,6 +61,37 @@ describe("EditedFilesStrip", () => {
 	it("shows nothing for a response that changed no files", () => {
 		const { container } = render(<EditedFilesStrip taskId="t1" turn={turn([])} />)
 		expect(container).toBeEmptyDOMElement()
+	})
+
+	it("labels a large file without showing partial totals", () => {
+		render(
+			<EditedFilesStrip
+				taskId="t1"
+				turn={turn([file("small.ts"), { ...file("large.ts", 0), countsUnavailable: "large" }])}
+			/>,
+		)
+		const strip = screen.getByTestId("edited-files-strip")
+		expect(strip).toHaveTextContent("2 files changed")
+		expect(strip).not.toHaveTextContent("2 files changed+")
+		expect(screen.getByRole("button", { name: /Open the diff of large.ts/ })).toHaveTextContent("large file")
+	})
+})
+
+describe("useTurnFiles", () => {
+	it("retries the same settled key upon returning to a thread after a request fails", async () => {
+		const turns = [turn([file("a.ts")])]
+		mocks.getTurnFiles
+			.mockRejectedValueOnce(new Error("Open the requested thread first"))
+			.mockResolvedValueOnce({ value: JSON.stringify({ taskId: "t1", turns }) })
+
+		const first = renderHook(() => useTurnFiles("t1", "settled"))
+		await act(async () => {})
+		expect(first.result.current).toBeUndefined()
+		first.unmount()
+		const revisit = renderHook(() => useTurnFiles("t1", "settled"))
+		await act(async () => {})
+		expect(revisit.result.current).toEqual(turns)
+		expect(mocks.getTurnFiles).toHaveBeenCalledTimes(2)
 	})
 })
 

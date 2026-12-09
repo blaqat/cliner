@@ -19,10 +19,10 @@ import { resolveEffectiveConfiguredPick } from "@/sdk/model-settings/host-settin
 import { resolveBackgroundPick } from "@/sdk/model-settings-resolver"
 import { answerWalkthrough, askReviewNote, askSelection, buildAskMessages } from "./ask"
 import { readAuthoredWalkthrough } from "./authored"
-import { collect, collectTurns, gitRoots, revertChange } from "./collection"
+import { collect, gitRoots, revertChange } from "./collection"
 import { type ContentChange, cacheKey, formatNotes, generate, hash } from "./engine"
 import { buildRoundup, chatText, postMessage, roundupSources, sanitizeComments } from "./roundup"
-import { changesByResponse, turnFilesList } from "./turn-files"
+import { TurnFilesCollector } from "./turn-files"
 import {
 	applyLocalLayout,
 	deleteLocalWalkthrough,
@@ -43,6 +43,7 @@ export function walkthroughService(controller: Controller): WalkthroughService {
 
 export class WalkthroughService {
 	private readonly documents = new Map<string, ChangeWalkthrough>()
+	private readonly responseFiles = new TurnFilesCollector()
 	private generating = false
 	private asking = false
 	private roundingUp = false
@@ -61,20 +62,26 @@ export class WalkthroughService {
 
 	/** The files each response changed, for the strip at the end of each response. No model call. */
 	async turnFiles(taskId: string): Promise<TurnFilesResult> {
-		return { taskId, turns: turnFilesList(await this.responseChanges(taskId)) }
+		const { input, rows } = await this.responseInput(taskId)
+		return { taskId, turns: await this.responseFiles.list(input, rows) }
 	}
 
 	/** Opens one file's change in a response (or all of them) in VS Code's diff editor. */
 	async openTurnDiff(request: TurnFileDiffRequest): Promise<void> {
-		const changes = ((await this.responseChanges(request.taskId)).get(request.ts) ?? []).filter(
-			(change) => request.path === undefined || change.path === request.path,
-		)
+		const { input, rows } = await this.responseInput(request.taskId)
+		const response = await this.responseFiles.diff(input, rows, request.ts)
+		const changes = response.changes.filter((change) => request.path === undefined || change.path === request.path)
 		if (!changes.length)
 			throw new Error(
 				request.path ? `${request.path} no longer has changes from that response.` : "That response changed no files.",
 			)
+		const label = response.compareWithCurrent ? "compared with the current files" : "this response"
 		await HostProvider.diff.openMultiFileDiff({
-			title: request.path ? `${request.path} · this response` : "Files this response changed",
+			title: request.path
+				? `${request.path} · ${label}`
+				: response.compareWithCurrent
+					? `Recorded edits · ${label}`
+					: "Files this response changed",
 			diffs: changes.map((change) => ({
 				filePath: change.filePath,
 				leftContent: change.before,
@@ -83,11 +90,10 @@ export class WalkthroughService {
 		})
 	}
 
-	private async responseChanges(taskId: string) {
+	private async responseInput(taskId: string) {
 		this.validate({ taskId, scope: "thread" })
-		const input = await this.controller.getWalkthroughCollectionInput(taskId, "thread")
-		const { turns } = await collectTurns(input)
-		return changesByResponse(turns, input.messages, this.controller.task?.messageStateHandler.getClineMessages() ?? [])
+		const rows = [...this.controller.task!.messageStateHandler.getClineMessages()]
+		return { rows, input: await this.controller.getWalkthroughCollectionInput(taskId, "thread") }
 	}
 
 	private key(request: WalkthroughRequest) {

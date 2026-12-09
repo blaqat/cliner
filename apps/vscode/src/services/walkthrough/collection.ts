@@ -122,6 +122,7 @@ function summarizeTurn(texts: string[], completion: string): Pick<EditTurn, "pro
 export function transcriptTurns(
 	messages: Message[],
 	runSpans: number[],
+	includeNarration = true,
 ): { turns: EditTurn[]; toolTurns: Map<string, string>; toolNarration: Map<string, string> } {
 	const turns: EditTurn[] = []
 	const texts = new Map<EditTurn, { texts: string[]; completion: string }>()
@@ -132,10 +133,12 @@ export function transcriptTurns(
 	let runCount = 0
 	for (const [index, message] of messages.entries()) {
 		const blocks = typeof message.content === "string" ? [{ type: "text" as const, text: message.content }] : message.content
-		const text = blocks
-			.filter((b) => b.type === "text")
-			.map((b) => b.text)
-			.join("\n")
+		const text = includeNarration
+			? blocks
+					.filter((b) => b.type === "text")
+					.map((b) => b.text)
+					.join("\n")
+			: ""
 		const span = runSpans[index] ?? 0
 		runCount += span
 		const metadata = (message as MessageWithMetadata).metadata
@@ -146,30 +149,29 @@ export function transcriptTurns(
 		) {
 			const turn: EditTurn = { id: `turn${runCount}`, prose: "", context: text, changes: [], startIndex: index }
 			turns.push(turn)
-			texts.set(turn, { texts: [], completion: "" })
+			if (includeNarration) texts.set(turn, { texts: [], completion: "" })
 			pending = ""
 		}
 		const turn = turns.at(-1)
 		if (!turn) continue
 		if (message.role === "assistant") {
-			const narration = texts.get(turn)!
-			if (text.trim()) {
+			const narration = texts.get(turn)
+			if (narration && text.trim()) {
 				narration.texts.push(text.trim())
 				turn.context += `\nAssistant: ${text}`
 			}
 			for (const block of blocks) {
-				if (block.type === "text" && block.text.trim()) pending = block.text.trim()
+				if (narration && block.type === "text" && block.text.trim()) pending = block.text.trim()
 				if (block.type === "tool_use") {
 					toolTurns.set(block.id, turn.id)
 					if (pending) toolNarration.set(block.id, pending)
 					pending = ""
-					narration.completion = completionText(block) || narration.completion
+					if (narration) narration.completion = completionText(block) || narration.completion
 				}
 			}
 		}
 	}
-	for (const turn of turns) {
-		const narration = texts.get(turn)!
+	for (const [turn, narration] of texts) {
 		Object.assign(turn, summarizeTurn(narration.texts, narration.completion))
 	}
 	return { turns, toolTurns, toolNarration }
@@ -232,7 +234,7 @@ async function safeCanonical(filePath: string): Promise<string> {
 	return canonicalPath(filePath).catch(() => path.resolve(filePath))
 }
 
-async function resolveRoots(paths: string[]) {
+export async function resolveRoots(paths: string[]) {
 	const roots = new Set<string>()
 	const repositories = new Set<string>()
 	for (const cwd of new Set(paths)) {
@@ -309,11 +311,13 @@ async function repositoryChanges(
 	afterRef: string | undefined | null,
 	warnings: string[],
 	comparison: "wholeGit" | "checkpoint" | "checkpointSubmodule",
+	recordedPaths: string[] = [],
 ): Promise<{ change: ContentChange; repository: string }[]> {
-	if (beforeRef && beforeRef === afterRef) return []
+	if (beforeRef && beforeRef === afterRef && !recordedPaths.length) return []
 	// Commit trees cannot expose stash-only third parents.
 	if (beforeRef === "HEAD") beforeRef = "HEAD^{tree}"
 	if (afterRef === "HEAD") afterRef = "HEAD^{tree}"
+	const sameTree = beforeRef !== undefined && beforeRef === afterRef
 	const live = afterRef === undefined
 	// Parent checkpoints record only the child's commit. Reading its dirty files here
 	// would attribute pre-existing edits to the thread and offer to revert them.
@@ -322,7 +326,9 @@ async function repositoryChanges(
 	const links = await submoduleLinks(root, beforeRef, live ? "HEAD" : (afterRef ?? undefined), workingFiles)
 	const submodules = new Set(links.map((link) => link.relative))
 	let changed: string[]
-	if (beforeRef && (afterTree || workingFiles)) {
+	if (sameTree) {
+		changed = []
+	} else if (beforeRef && (afterTree || workingFiles)) {
 		changed = (
 			await git(root, ["diff", "--no-renames", "--name-only", "-z", beforeRef, ...(afterTree ? [afterTree] : []), "--"])
 		)
@@ -335,25 +341,32 @@ async function repositoryChanges(
 			.split("\0")
 			.filter(Boolean)
 	}
-	const extras = afterTree
-		? await snapshotPaths(root, afterTree)
-		: workingFiles
-			? (await git(root, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0").filter(Boolean)
-			: []
+	const extras = sameTree
+		? []
+		: afterTree
+			? await snapshotPaths(root, afterTree)
+			: workingFiles
+				? (await git(root, ["ls-files", "--others", "--exclude-standard", "-z"])).split("\0").filter(Boolean)
+				: []
 	// Include checkpoint-untracked files, including ones subsequently deleted.
-	const beforeUntracked = beforeRef ? await snapshotPaths(root, beforeRef) : []
+	const beforeUntracked = sameTree || !beforeRef ? [] : await snapshotPaths(root, beforeRef)
 	const files = new Set([...changed, ...extras, ...beforeUntracked])
+	const recorded = new Set(recordedPaths)
+	for (const file of recorded) files.add(file)
 	const changes: { change: ContentChange; repository: string }[] = []
 	const missing = { text: "", exists: false }
 	for (const file of [...files].sort()) {
-		if (submodules.has(file)) continue
+		if (submodules.has(file) || (recorded.has(file) && links.some(({ relative }) => file.startsWith(relative + "/"))))
+			continue
 		try {
 			const filePath = path.resolve(root, file)
 			const displayPath = modulePath(filePath, roots)
 			const after = afterTree ? await snapshot(root, afterTree, file) : workingFiles ? await readDisk(filePath) : missing
-			const snapshotBefore = beforeRef ? await snapshot(root, beforeRef, file) : missing
-			const before = { ...snapshotBefore, text: matchLineEndings(snapshotBefore.text, after.text) }
-			if (before.text !== after.text || before.exists !== after.exists)
+			const snapshotBefore = sameTree ? after : beforeRef ? await snapshot(root, beforeRef, file) : missing
+			const before = sameTree ? after : { ...snapshotBefore, text: matchLineEndings(snapshotBefore.text, after.text) }
+			// Ignored files can be recorded by the edit tool without appearing in either snapshot.
+			if (recorded.has(file) && !before.exists && !after.exists && (await isIgnored(root, file))) continue
+			if (recorded.has(file) || before.text !== after.text || before.exists !== after.exists)
 				changes.push({
 					repository: root,
 					change: {
@@ -396,8 +409,125 @@ export interface CollectionInput {
 	messages: Message[]
 	runSpans: number[]
 	edits: JournalEdit[]
-	checkpoints: { ref: string; runCount: number; kind?: "commit" | "stash" }[]
+	checkpoints: Checkpoint[]
+	endCheckpoints?: Checkpoint[]
 	checkpointRoot: string
+}
+
+type Checkpoint = { ref: string; runCount: number; kind?: "commit" | "stash" }
+
+export function checkpointRef(checkpoint: Checkpoint): string {
+	return checkpoint.kind === "commit" ? `${checkpoint.ref}^{tree}` : checkpoint.ref
+}
+
+async function isIgnored(root: string, file: string): Promise<boolean> {
+	return git(root, ["check-ignore", "--no-index", "--", file]).then(
+		() => true,
+		(error: NodeJS.ErrnoException) => {
+			if (Number(error.code) === 1) return false
+			throw error
+		},
+	)
+}
+
+export interface ResponseBoundary {
+	before?: string
+	after?: string
+	compareWithCurrent: boolean
+}
+
+/** The strip uses the boundaries of the visible response, including any hidden continuation runs. */
+export async function collectResponseChanges(
+	{ roots }: Awaited<ReturnType<typeof resolveRoots>>,
+	checkpointRoot: string | undefined,
+	edits: JournalEdit[],
+	{ before, after, compareWithCurrent }: ResponseBoundary,
+	warnings: string[],
+): Promise<ContentChange[]> {
+	const files = new Map<string, ContentChange>()
+	for (const edit of edits) {
+		try {
+			const filePath = await safeCanonical(edit.filePath)
+			const displayPath = modulePath(filePath, roots)
+			const first = files.get(filePath)
+			files.set(filePath, {
+				filePath,
+				path: displayPath,
+				before: first?.before ?? edit.before,
+				beforeExists: first?.beforeExists ?? edit.beforeExists,
+				after: edit.after,
+				afterExists: edit.afterExists,
+			})
+		} catch (error) {
+			warnings.push(warningFor("Recorded edit", error))
+		}
+	}
+	const belongsToCheckpoint = (file: string) =>
+		checkpointRoot !== undefined &&
+		file.startsWith(checkpointRoot + path.sep) &&
+		!roots.some((root) => root.startsWith(checkpointRoot + path.sep) && file.startsWith(root + path.sep))
+	if (checkpointRoot && before && after) {
+		try {
+			const recordedPaths = [...files.keys()]
+				.filter(belongsToCheckpoint)
+				.map((file) => path.relative(checkpointRoot, file).split(path.sep).join("/"))
+			for (const { change, repository } of await repositoryChanges(
+				checkpointRoot,
+				roots,
+				before,
+				after,
+				warnings,
+				"checkpoint",
+				recordedPaths,
+			)) {
+				// Gitlinks capture commits in a submodule, not its journaled working files.
+				if (repository === checkpointRoot || !files.has(change.filePath)) files.set(change.filePath, change)
+			}
+		} catch (error) {
+			warnings.push(warningFor("Response checkpoints", error))
+		}
+	} else {
+		// Without an ending snapshot, only the edit journal can attribute a path to this response.
+		const ref = after ?? before
+		let links: Awaited<ReturnType<typeof submoduleLinks>> = []
+		let readableCheckpoint = false
+		if (checkpointRoot && ref && files.size) {
+			try {
+				links = await submoduleLinks(checkpointRoot, before, after, false)
+				readableCheckpoint = true
+			} catch (error) {
+				warnings.push(warningFor("Response checkpoint", error))
+			}
+		}
+		for (const change of files.values()) {
+			try {
+				if (checkpointRoot && ref && readableCheckpoint && belongsToCheckpoint(change.filePath)) {
+					const relative = path.relative(checkpointRoot, change.filePath).split(path.sep).join("/")
+					if (!links.some((link) => relative.startsWith(link.relative + "/"))) {
+						const side = await snapshot(checkpointRoot, ref, relative)
+						if (side.exists || !(await isIgnored(checkpointRoot, relative))) {
+							if (after) {
+								change.after = side.text
+								change.afterExists = side.exists
+							} else {
+								change.before = side.text
+								change.beforeExists = side.exists
+							}
+						}
+					}
+				}
+				if (compareWithCurrent) {
+					const disk = await readDisk(change.filePath)
+					change.after = disk.text
+					change.afterExists = disk.exists
+				}
+				change.before = matchLineEndings(change.before, change.after)
+			} catch (error) {
+				warnings.push(warningFor(change.path, error))
+			}
+		}
+	}
+	return [...files.values()].filter((change) => change.before !== change.after || change.beforeExists !== change.afterExists)
 }
 
 /**
@@ -435,8 +565,6 @@ export async function collectTurns(
 	}
 	const checkpoints = [...input.checkpoints].sort((a, b) => a.runCount - b.runCount)
 
-	const checkpointRef = (checkpoint: CollectionInput["checkpoints"][number]) =>
-		checkpoint.kind === "commit" ? `${checkpoint.ref}^{tree}` : checkpoint.ref
 	const checkpointFor = (turn: EditTurn) =>
 		checkpoints.filter((checkpoint) => checkpoint.runCount <= Number(turn.id.slice(4))).at(-1)
 

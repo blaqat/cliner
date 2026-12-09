@@ -16,8 +16,15 @@ export function resetEditedFilesStrips(): void {
 	unfolded.clear()
 }
 
-function Counts({ file }: { file: Pick<TurnFile, "added" | "removed" | "binary"> }) {
-	if (file.binary) return <span className="shrink-0 text-[11px] text-description">binary</span>
+function Counts({ file }: { file: Pick<TurnFile, "added" | "removed" | "binary" | "countsUnavailable"> }) {
+	const label = file.binary
+		? "binary"
+		: file.countsUnavailable === "large"
+			? "large file"
+			: file.countsUnavailable
+				? "counts omitted"
+				: undefined
+	if (label) return <span className="shrink-0 text-[11px] text-description">{label}</span>
 	return (
 		<span className="flex shrink-0 items-center gap-1 font-mono text-[11px] tabular-nums">
 			<span className="text-(--vscode-gitDecoration-addedResourceForeground)">+{file.added}</span>
@@ -67,7 +74,7 @@ export function EditedFilesStrip({ taskId, turn }: { taskId: string; turn: TurnF
 		<>
 			<span aria-hidden className="codicon codicon-diff shrink-0 text-[13px]! text-description" />
 			<span className="min-w-0 truncate text-xs font-medium">{label}</span>
-			<Counts file={totals} />
+			{!turn.files.some((file) => file.countsUnavailable) && <Counts file={totals} />}
 		</>
 	)
 	return (

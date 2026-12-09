@@ -4,7 +4,7 @@ import { useEffect, useSyncExternalStore } from "react"
 import { TaskServiceClient } from "@/services/grpc-client"
 
 /** The last answer per thread, and the settled state it was asked for. */
-const results = new Map<string, { key: string; result?: TurnFilesResult }>()
+const results = new Map<string, { key?: string; result?: TurnFilesResult }>()
 const listeners = new Set<() => void>()
 let version = 0
 
@@ -25,16 +25,19 @@ function subscribe(listener: () => void) {
 export function requestTurnFiles(taskId: string, key: string): void {
 	const current = results.get(taskId)
 	if (current?.key === key) return
-	results.set(taskId, { key, result: current?.result })
+	const pending = { key, result: current?.result }
+	results.set(taskId, pending)
 	TaskServiceClient.getTurnFiles(StringRequest.create({ value: JSON.stringify({ taskId }) }))
 		.then((response) => {
-			if (results.get(taskId)?.key !== key) return
+			if (results.get(taskId) !== pending) return
 			results.set(taskId, { key, result: JSON.parse(response.value) as TurnFilesResult })
 			notify()
 		})
 		.catch(() => {
-			// A thread that isn't focused anymore, or a host that can't read its changes: no strips.
-			// The next settled state asks again.
+			// Preserve the last answer, but allow a return to the same thread and settled key to retry.
+			if (results.get(taskId) !== pending) return
+			if (pending.result) results.set(taskId, { result: pending.result })
+			else results.delete(taskId)
 		})
 }
 

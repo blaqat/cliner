@@ -7,6 +7,7 @@ export interface TurnFile {
 	status: "added" | "modified" | "deleted"
 	/** Binary contents: no line counts. */
 	binary?: boolean
+	countsUnavailable?: "large" | "complex"
 }
 
 /** The files one response changed, keyed by the user message that started it. */

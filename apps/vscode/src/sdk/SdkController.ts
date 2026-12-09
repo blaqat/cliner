@@ -4450,6 +4450,7 @@ export class Controller {
 				roots: [...roots],
 				checkpointRoot: cwd,
 				checkpoints: readSessionCheckpointHistory(session),
+				endCheckpoints: readSessionCheckpointHistory(session, "end"),
 			}
 		} finally {
 			await temporaryHost?.dispose("walkthroughCollection")

@@ -143,7 +143,7 @@ export function isSyntheticSdkUserMessage(message: SdkUserMessage): boolean {
  * rows) to its index in the persisted SDK message history, skipping synthetic
  * prompts that have no visible counterpart.
  */
-function isVisibleSdkUserMessage(message: SdkUserMessage): boolean {
+export function isVisibleSdkUserMessage(message: SdkUserMessage): boolean {
 	if (message.role !== "user") {
 		return false
 	}

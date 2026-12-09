@@ -1,13 +1,13 @@
 import { afterEach, beforeEach, describe, expect, it, setDefaultTimeout } from "bun:test"
-import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises"
+import { mkdtemp, readFile, realpath, rm, writeFile } from "node:fs/promises"
 import { tmpdir } from "node:os"
 import path from "node:path"
 import type { Message } from "@cline/shared"
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { ACT_MODE_CONTINUATION_PROMPT } from "@/sdk/sdk-user-message-mapping"
-import { collectTurns, git } from "./collection"
-import type { ContentChange, EditTurn } from "./engine"
-import { changesByResponse, turnFile, turnFilesList } from "./turn-files"
+import { type CollectionInput, git } from "./collection"
+import type { ContentChange } from "./engine"
+import { TurnFilesCollector, turnFile } from "./turn-files"
 
 setDefaultTimeout(30000)
 
@@ -20,72 +20,12 @@ const change = (file: string, before: string, after: string, extra: Partial<Cont
 	afterExists: true,
 	...extra,
 })
-const turn = (id: string, startIndex: number, changes: ContentChange[]): EditTurn => ({
-	id,
-	prose: "",
-	context: "",
-	changes,
-	startIndex,
-})
 const say = (ts: number, kind: ClineMessage["say"], text = ""): ClineMessage => ({ ts, type: "say", say: kind, text })
-
-describe("changesByResponse", () => {
-	it("keys each turn's changes by the chat message that started it, listing responses without changes too", () => {
-		const sdk = [
-			{ role: "user", content: "first" },
-			{ role: "assistant", content: "done" },
-			{ role: "user", content: "second" },
-			{ role: "assistant", content: "nothing to change" },
-			{ role: "user", content: "third" },
-		]
-		const chat = [say(100, "task"), say(101, "text"), say(200, "user_feedback"), say(201, "text"), say(300, "user_feedback")]
-		const responses = changesByResponse(
-			[turn("turn1", 0, [change("a.ts", "old\n", "new\n")]), turn("turn3", 4, [change("b.ts", "", "b\n")])],
-			sdk,
-			chat,
-		)
-		expect([...responses.keys()]).toEqual([100, 200, 300])
-		expect(responses.get(100)?.map((c) => c.path)).toEqual(["a.ts"])
-		expect(responses.get(200)).toEqual([])
-		expect(responses.get(300)?.map((c) => c.path)).toEqual(["b.ts"])
-	})
-
-	it("adds a run a hidden prompt started to the response before it, net per file", () => {
-		const sdk = [
-			{ role: "user", content: "plan it" },
-			{ role: "assistant", content: "plan" },
-			{ role: "user", content: ACT_MODE_CONTINUATION_PROMPT },
-			{ role: "assistant", content: "did it" },
-		]
-		const chat = [say(100, "task"), say(101, "text"), say(102, "completion_result")]
-		const responses = changesByResponse(
-			[
-				turn("turn1", 0, [change("a.ts", "one\n", "two\n")]),
-				turn("turn2", 2, [change("a.ts", "two\n", "three\n"), change("c.ts", "same\n", "same\n")]),
-			],
-			sdk,
-			chat,
-		)
-		expect([...responses.keys()]).toEqual([100])
-		expect(responses.get(100)).toEqual([change("a.ts", "one\n", "three\n")])
-	})
-
-	it("doesn't start a response at an answer to a question", () => {
-		const sdk = [
-			{ role: "user", content: "ask me" },
-			{ role: "assistant", content: "which?" },
-			{ role: "user", content: "next prompt" },
-		]
-		const chat: ClineMessage[] = [
-			say(100, "task"),
-			{ ts: 101, type: "ask", ask: "followup", text: "which?" },
-			say(102, "user_feedback", "this one"),
-			say(200, "user_feedback", "next prompt"),
-		]
-		const responses = changesByResponse([turn("turn2", 2, [change("a.ts", "x\n", "y\n")])], sdk, chat)
-		expect([...responses.keys()]).toEqual([100, 200])
-		expect(responses.get(200)?.map((c) => c.path)).toEqual(["a.ts"])
-	})
+const user = (content: string): Message => ({ role: "user", content })
+const done: Message = { role: "assistant", content: "Done." }
+const editTool = (id: string): Message => ({
+	role: "assistant",
+	content: [{ type: "tool_use", id, name: "editor", input: {} }],
 })
 
 describe("turnFile", () => {
@@ -100,58 +40,70 @@ describe("turnFile", () => {
 		expect(turnFile(change("d.ts", "1\n", "", { afterExists: false }))).toMatchObject({ removed: 1, status: "deleted" })
 		expect(turnFile(change("i.png", "\0a", "\0b"))).toMatchObject({ binary: true, added: 0, removed: 0 })
 	})
+
+	it("skips line counts for a large file", () => {
+		expect(turnFile(change("large.ts", "a\n".repeat(70_000), "b\n".repeat(70_000)))).toMatchObject({
+			countsUnavailable: "large",
+			status: "modified",
+		})
+	})
+
+	it("bounds the edit distance on line counts even for small files", () => {
+		expect(turnFile(change("large.ts", "a\n".repeat(1_000), "b\n".repeat(1_000)))).toMatchObject({
+			countsUnavailable: "complex",
+			status: "modified",
+		})
+	})
 })
 
-describe("files a response changed, from checkpoints", () => {
-	let directory = ""
-	beforeEach(async () => {
-		directory = await realpath(await mkdtemp(path.join(tmpdir(), "turn-files-")))
-	})
-	afterEach(async () => {
-		await rm(directory, { recursive: true, force: true })
-	})
+describe("files a response changed", () => {
+	let root: string
+	let input: CollectionInput
+	let collector: TurnFilesCollector
+	const rows = [say(100, "task"), say(101, "text"), say(200, "user_feedback"), say(201, "text")]
 
-	const commit = async (root: string, message: string) => {
+	const write = (file: string, content: string) => writeFile(path.join(root, file), content)
+	const commit = async (message: string, runCount: number) => {
 		await git(root, ["add", "-A"])
 		await git(root, ["-c", "core.hooksPath=/dev/null", "-c", "commit.gpgsign=false", "commit", "-qm", message])
-		return (await git(root, ["rev-parse", "HEAD"])).trim()
+		return { ref: (await git(root, ["rev-parse", "HEAD"])).trim(), runCount, kind: "commit" as const }
 	}
+	const edit = (file: string, before: string, after: string, toolCallId = "edit") => ({
+		...change(file, before, after, { filePath: path.join(root, file) }),
+		toolCallId,
+		runId: "run",
+	})
 
-	it("includes files a command changed, which no edit tool recorded", async () => {
-		const root = directory
+	beforeEach(async () => {
+		root = await realpath(await mkdtemp(path.join(tmpdir(), "turn-files-")))
 		await git(root, ["init", "-q"])
 		await git(root, ["config", "user.name", "Turn files test"])
 		await git(root, ["config", "user.email", "test@example.invalid"])
-		await writeFile(path.join(root, "a.ts"), "old\n")
-		const first = await commit(root, "before turn 1")
-		// Turn 1 edits a.ts and a command writes generated.txt.
-		await writeFile(path.join(root, "a.ts"), "new\n")
-		await writeFile(path.join(root, "generated.txt"), "one\ntwo\n")
-		const second = await commit(root, "before turn 2")
-		// Turn 2 changes a.ts again; it's still the latest turn, so it compares with the disk.
-		await writeFile(path.join(root, "a.ts"), "newer\nlines\n")
-
-		const messages = [
-			{ role: "user", content: "first" },
-			{ role: "assistant", content: "done" },
-			{ role: "user", content: "second" },
-			{ role: "assistant", content: "done again" },
-		] as Message[]
-		const { turns } = await collectTurns({
+		await write("a.ts", "old\n")
+		input = {
 			taskId: "t1",
 			scope: "thread",
 			roots: [root],
-			messages,
-			runSpans: [1, 0, 1, 0],
-			edits: [],
-			checkpoints: [
-				{ ref: first, runCount: 1, kind: "commit" },
-				{ ref: second, runCount: 2, kind: "commit" },
-			],
 			checkpointRoot: root,
-		})
-		const chat = [say(100, "task"), say(101, "text"), say(200, "user_feedback"), say(201, "text")]
-		expect(turnFilesList(changesByResponse(turns, messages, chat))).toEqual([
+			messages: [user("first"), done],
+			runSpans: [1, 0],
+			edits: [],
+			checkpoints: [await commit("Before first response", 1)],
+		}
+		collector = new TurnFilesCollector()
+	})
+
+	afterEach(async () => {
+		await rm(root, { recursive: true, force: true })
+	})
+
+	it("includes command-only changes and reuses the settled response on a second listing", async () => {
+		await write("a.ts", "first\n")
+		await write("generated.txt", "one\ntwo\n")
+		const end = await commit("After first response", 1)
+		input.endCheckpoints = [end]
+		const first = await collector.list(input, rows.slice(0, 2))
+		expect(first).toEqual([
 			{
 				ts: 100,
 				files: [
@@ -159,7 +111,133 @@ describe("files a response changed, from checkpoints", () => {
 					{ path: "generated.txt", added: 2, removed: 0, status: "added" },
 				],
 			},
-			{ ts: 200, files: [{ path: "a.ts", added: 2, removed: 1, status: "modified" }] },
+		])
+
+		await write("a.ts", "second\nresponse\n")
+		const secondEnd = await commit("After second response", 2)
+		input.messages.push(user("second"), done)
+		input.runSpans.push(1, 0)
+		input.checkpoints.push({ ...end, runCount: 2 })
+		input.endCheckpoints.push(secondEnd)
+
+		// A newly allocated input simulates rereading the session and edit journal in the host.
+		const trace = path.join(root, "git-trace")
+		const previousTrace = process.env.GIT_TRACE
+		process.env.GIT_TRACE = trace
+		try {
+			expect(await collector.list(structuredClone(input), rows)).toEqual([
+				first[0],
+				{ ts: 200, files: [{ path: "a.ts", added: 2, removed: 1, status: "modified" }] },
+			])
+			const listing = await readFile(trace, "utf8")
+			expect(listing).toContain(secondEnd.ref)
+			expect(listing).not.toContain(input.checkpoints[0].ref)
+
+			await writeFile(trace, "")
+			expect((await collector.diff(input, rows, 100)).changes.map(({ path }) => path)).toEqual(["a.ts", "generated.txt"])
+			const opening = await readFile(trace, "utf8")
+			expect(opening).toContain(input.checkpoints[0].ref)
+			expect(opening).not.toContain(secondEnd.ref)
+		} finally {
+			if (previousTrace === undefined) delete process.env.GIT_TRACE
+			else process.env.GIT_TRACE = previousTrace
+		}
+	})
+
+	it("uses both checkpoint boundaries for a recorded file subsequently rewritten by a command", async () => {
+		input.messages[1] = editTool("edit")
+		input.edits = [edit("a.ts", "command before tool\n", "intermediate\n")]
+		await write("a.ts", "formatted\nsecond line\n")
+		input.checkpoints.push(await commit("Before second response", 2))
+		input.messages.push(user("second"), done)
+		input.runSpans.push(1, 0)
+
+		expect((await collector.list(input, rows))[0].files).toEqual([{ path: "a.ts", added: 2, removed: 1, status: "modified" }])
+		expect((await collector.diff(input, rows, 100)).changes).toEqual([
+			{ ...change("a.ts", "old\n", "formatted\nsecond line\n"), filePath: path.join(root, "a.ts") },
+		])
+	})
+
+	it("omits recorded edits when a command restored the starting contents", async () => {
+		input.messages[1] = editTool("edit")
+		input.edits = [edit("a.ts", "old\n", "intermediate\n")]
+		input.messages.push(user("second"), done)
+		input.runSpans.push(1, 0)
+		input.checkpoints.push({ ...input.checkpoints[0], runCount: 2 })
+
+		expect((await collector.list(input, rows))[0].files).toEqual([])
+		expect((await collector.diff(input, rows, 100)).changes).toEqual([])
+
+		// Also when a separate file changed in the same response, so the boundary commits differ.
+		await write("b.ts", "kept\n")
+		input.checkpoints[1] = await commit("Before second response with b.ts", 2)
+		expect((await collector.list(input, rows))[0].files).toEqual([{ path: "b.ts", added: 1, removed: 0, status: "added" }])
+		expect((await collector.diff(input, rows, 100)).changes).toEqual([
+			{ ...change("b.ts", "", "kept\n", { beforeExists: false }), filePath: path.join(root, "b.ts") },
+		])
+	})
+
+	it("opens the last response's finish snapshot after manual edits to the checkout", async () => {
+		await write("a.ts", "command result\n")
+		input.endCheckpoints = [await commit("Response finished", 1)]
+		const chat = rows.slice(0, 2)
+		const settled = await collector.list(input, chat)
+		await write("a.ts", "manual\nchange\n")
+		await write("unrelated.ts", "new user file\n")
+
+		const reopened = new TurnFilesCollector()
+		expect(await reopened.list(input, chat)).toEqual(settled)
+		expect(await reopened.diff(input, chat, 100)).toEqual({
+			compareWithCurrent: false,
+			changes: [{ ...change("a.ts", "old\n", "command result\n"), filePath: path.join(root, "a.ts") }],
+		})
+
+		input.checkpoints.push(await commit("Before the follow-up", 2))
+		input.messages.push(user("second"), done)
+		input.runSpans.push(1, 0)
+		expect((await reopened.list(input, rows))[0]).toEqual(settled[0])
+	})
+
+	it("uses only recorded paths when falling back to the current files", async () => {
+		input.messages[1] = editTool("edit")
+		input.edits = [edit("a.ts", "old\n", "intermediate\n")]
+		await write("a.ts", "current\nchange\n")
+		await write("unrelated.ts", "new user file\n")
+		const chat = rows.slice(0, 2)
+
+		expect((await collector.list(input, chat))[0].files).toEqual([{ path: "a.ts", added: 2, removed: 1, status: "modified" }])
+		expect(await collector.diff(input, chat, 100)).toEqual({
+			compareWithCurrent: true,
+			changes: [{ ...change("a.ts", "old\n", "current\nchange\n"), filePath: path.join(root, "a.ts") }],
+		})
+	})
+
+	it("groups a hidden continuation and skips chat answers when assigning responses", async () => {
+		input.messages = [
+			user("first"),
+			editTool("plan"),
+			user(ACT_MODE_CONTINUATION_PROMPT),
+			editTool("act"),
+			user("second"),
+			done,
+		]
+		input.runSpans = [1, 0, 1, 0, 1, 0]
+		input.checkpoints = []
+		input.edits = [edit("a.ts", "old\n", "intermediate\n", "plan"), edit("a.ts", "intermediate\n", "finished\n", "act")]
+		const chat = [
+			rows[0],
+			{ ts: 101, type: "ask", ask: "followup", text: "which?" } satisfies ClineMessage,
+			say(102, "user_feedback", "this one"),
+			rows[2],
+			rows[3],
+		]
+
+		expect(await collector.list(input, chat)).toEqual([
+			{ ts: 100, files: [{ path: "a.ts", added: 1, removed: 1, status: "modified" }] },
+			{ ts: 200, files: [] },
+		])
+		expect((await collector.diff(input, chat, 100)).changes).toEqual([
+			{ ...change("a.ts", "old\n", "finished\n"), filePath: path.join(root, "a.ts") },
 		])
 	})
 })

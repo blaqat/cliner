@@ -175,14 +175,18 @@ export interface CheckpointEntry {
 	kind?: "stash" | "commit"
 }
 
-export function readSessionCheckpointHistory(session: { metadata?: Record<string, unknown> } | undefined): CheckpointEntry[] {
+export function readSessionCheckpointHistory(
+	session: { metadata?: Record<string, unknown> } | undefined,
+	boundary: "start" | "end" = "start",
+): CheckpointEntry[] {
 	const checkpoint =
 		session?.metadata?.checkpoint &&
 		typeof session.metadata.checkpoint === "object" &&
 		!Array.isArray(session.metadata.checkpoint)
 			? (session.metadata.checkpoint as Record<string, unknown>)
 			: undefined
-	const history = Array.isArray(checkpoint?.history) ? checkpoint.history : []
+	const entries = boundary === "end" ? checkpoint?.endHistory : checkpoint?.history
+	const history = Array.isArray(entries) ? entries : []
 	return history.flatMap((entry): CheckpointEntry[] => {
 		if (!entry || typeof entry !== "object" || Array.isArray(entry)) {
 			return []
@@ -202,10 +206,11 @@ export function readSessionCheckpointHistory(session: { metadata?: Record<string
 export function createRestoredCheckpointMetadata(
 	session: { metadata?: Record<string, unknown> } | undefined,
 	runCount: number,
-): { latest: CheckpointEntry; history: CheckpointEntry[] } | undefined {
+): { latest: CheckpointEntry; history: CheckpointEntry[]; endHistory?: CheckpointEntry[] } | undefined {
 	const history = readSessionCheckpointHistory(session).filter((entry) => entry.runCount <= runCount)
 	const latest = history.at(-1)
-	return latest ? { latest, history } : undefined
+	const endHistory = readSessionCheckpointHistory(session, "end").filter((entry) => entry.runCount < runCount)
+	return latest ? { latest, history, ...(endHistory.length ? { endHistory } : {}) } : undefined
 }
 
 export function findCheckpointForRun(history: readonly CheckpointEntry[], runCount: number): CheckpointEntry | undefined {
