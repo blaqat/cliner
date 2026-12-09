@@ -517,6 +517,7 @@ export function createCheckpointHooks(
 	// actually prevents duplicate/overwriting checkpoints.
 	let rootRunMessageStart: number | undefined;
 	let runToFinish: number | undefined;
+	let pendingEnd: Promise<void> | undefined;
 
 	const ensureGitRepository = async (): Promise<boolean> => {
 		// Only cache the positive answer: a cwd that is not a git repo can
@@ -661,6 +662,8 @@ export function createCheckpointHooks(
 
 	return {
 		beforeRun: async ({ snapshot }) => {
+			// Keep checkpoint metadata writes in order: the last run's end snapshot lands first.
+			await pendingEnd;
 			if (snapshot.parentAgentId == null) {
 				rootRunMessageStart = snapshot.messages.length;
 				runToFinish = undefined;
@@ -734,28 +737,34 @@ export function createCheckpointHooks(
 			if (snapshot.parentAgentId != null || runToFinish === undefined) return;
 			const runCount = runToFinish;
 			runToFinish = undefined;
-			try {
-				const entry = await createCheckpoint(runCount, true);
-				if (!entry) return;
-				const metadata = await options.readSessionMetadata();
-				const checkpoint = readCheckpointMetadata(metadata);
-				if (!checkpoint) return;
-				await options.writeSessionMetadata({
-					...metadata,
-					checkpoint: {
-						...checkpoint,
-						endHistory: upsertCheckpointHistory(
-							checkpoint.endHistory ?? [],
-							entry,
-						),
-					} satisfies CheckpointMetadata,
-				});
-			} catch (error) {
-				warn(
-					options.logger,
-					`Could not save end-of-run checkpoint: ${String(error)}`,
-				);
-			}
+			// The run is done; its end snapshot is git work (slow on Windows), so it's saved in the
+			// background rather than holding the reply's finish. The next run waits for it first.
+			pendingEnd = saveEnd(runCount);
 		},
 	};
+
+	async function saveEnd(runCount: number): Promise<void> {
+		try {
+			const entry = await createCheckpoint(runCount, true);
+			if (!entry) return;
+			const metadata = await options.readSessionMetadata();
+			const checkpoint = readCheckpointMetadata(metadata);
+			if (!checkpoint) return;
+			await options.writeSessionMetadata({
+				...metadata,
+				checkpoint: {
+					...checkpoint,
+					endHistory: upsertCheckpointHistory(
+						checkpoint.endHistory ?? [],
+						entry,
+					),
+				} satisfies CheckpointMetadata,
+			});
+		} catch (error) {
+			warn(
+				options.logger,
+				`Could not save end-of-run checkpoint: ${String(error)}`,
+			);
+		}
+	}
 }

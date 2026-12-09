@@ -125,6 +125,15 @@ describe("createCheckpointHooks", () => {
 					usage: snapshot.usage,
 				},
 			});
+			// The end snapshot is saved in the background so the run finishes at once.
+			for (
+				let waited = 0;
+				!(metadata?.checkpoint as CheckpointMetadata | undefined)?.endHistory
+					?.length && waited < 5000;
+				waited += 20
+			) {
+				await new Promise((resolve) => setTimeout(resolve, 20));
+			}
 			await writeFile(join(cwd, "note.txt"), "manual edit\n");
 
 			const checkpoint = metadata?.checkpoint as CheckpointMetadata;
