@@ -27,8 +27,8 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "test builds fork.64–82",
-		date: "2026-12-03",
+		builds: "test builds fork.64–84",
+		date: "2026-12-09",
 		features: [
 			{
 				heading: "Skillsets",
@@ -36,7 +36,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"Share rules, hooks, skills, workflows and automations as one .skillset.zip, picked by search and kind on the Share a skillset page",
 					"Add one from Skills › Add skillset…, or hold Shift and drop it on Cline. New items arrive switched off, hooks are marked Runs code, and Remove all takes a set back out",
 					"A name that's already taken asks what to do: Keep both (the new one becomes name-2), Replace, or Skip",
-					"The Skills list marks items that share a name across places, with Keep this one and Rename…",
+					"The Skills, Workflows, Rules and Automations lists mark items that share a name across places, with Keep this one and Rename…",
 				],
 			},
 			{
@@ -68,6 +68,14 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"Long threads open at their latest messages with Load earlier messages at the top. Costs, the minimap and jumps still cover the whole thread",
 					"Settling or stashing a whole task is instant, and ＋ always takes you home at once",
 					"Settings › About › Copy open timings copies how long recent thread switches took, for a bug report",
+				],
+			},
+			{
+				heading: "Chat",
+				notes: [
+					"Each response ends with the files it changed, with lines added and removed. Click one for its diff, or Open all",
+					"Prompts sent in Ask are yellow; Act prompts stay blue",
+					"The pinned prompt at the top is the prompt of the reply you're reading, shown with its markdown",
 				],
 			},
 			{
@@ -147,11 +155,13 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"When a McpServerStart hook starts a server, Cline tries again after 1, 3 and 7 seconds before showing an error",
 					"Changing MCP settings no longer restarts the servers you didn't change",
 					"The MCP and Rules panel, and anything opened in it, has a full-screen button",
+					"An image an MCP tool returns reaches the model as an image, and shows in the chat",
 				],
 			},
 			{
 				heading: "Fixes",
 				notes: [
+					"Opening a proposal, a change or a note in the chat keeps it in view instead of scrolling it away",
 					"Azure keys reach the model list and connection test, and API Management keys can go in their own header",
 					"A reply that comes back as reasoning only is asked for its answer once, then explained instead of ending silently",
 					"A retried or cut-off reply no longer leaves Thinking open or repeats it, and <think> tags show as Thinking",

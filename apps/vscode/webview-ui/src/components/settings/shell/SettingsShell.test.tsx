@@ -673,6 +673,7 @@ describe("What's new", () => {
 			"Cline proposes skills, workflows, rules, hooks and automations",
 			"Automations",
 			"Faster",
+			"Chat",
 			"Markdown in the composer",
 			"Minimap",
 			"This thread panel",
