@@ -1,5 +1,6 @@
 import { ClineMessage } from "@shared/ExtensionMessage"
 import { type Dispatch, type SetStateAction, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { clearConsumedDraft } from "../../chat-textarea-mode-toggle"
 import {
 	ChatState,
 	type DraftSnapshot,
@@ -98,6 +99,10 @@ export function useChatState(messages: ClineMessage[]): ChatState {
 		},
 		[updateDraft],
 	)
+	const settleModeSwitchDraft = useCallback(
+		(submitted: DraftSnapshot) => updateDraft((current) => clearConsumedDraft(current, submitted)),
+		[updateDraft],
+	)
 
 	// UI state
 	const [sendingDisabled, setSendingDisabled] = useState(false)
@@ -161,6 +166,7 @@ export function useChatState(messages: ClineMessage[]): ChatState {
 		setScriptRun,
 		restoreAuthorization,
 		consumeDraftSnapshot,
+		settleModeSwitchDraft,
 		sendingDisabled,
 		setSendingDisabled,
 		enableButtons,

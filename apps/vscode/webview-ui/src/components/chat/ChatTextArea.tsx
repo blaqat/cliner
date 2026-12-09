@@ -64,7 +64,7 @@ import {
 import { useResolvedComposerTaskGroup } from "../taskGroup/composerTaskGroup"
 import DetectedTicketChips from "../taskGroup/DetectedTicketChips"
 import { USE_SCRIPT_EVENT } from "../topbar/topBarPanels"
-import { getModeToggleDraftAction } from "./chat-textarea-mode-toggle"
+import type { ModeSwitchDraft } from "./chat-textarea-mode-toggle"
 import { dismissSideQuestion } from "./chat-view/utils/asideUtils"
 import { type EnterSendsAs, resolveSubmitKey, type SendKind } from "./chat-view/utils/composerKeys"
 import type { PromptStashEntry } from "./chat-view/utils/promptStash"
@@ -162,6 +162,11 @@ export interface ChatTextAreaProps {
 	onOpenTaskGroup?: (taskGroupId: string) => void
 	/** A vscode:// message link was pasted — becomes a message tag (context, not a quote) instead of raw text. */
 	onPasteMessageLink?: (link: ParsedMessageLink, rawUrl: string) => void
+	/**
+	 * The whole draft (quotes, message tags and thread picks too) for an Ask/Act switch to carry, and how to
+	 * drop what the switch sent. Without it the switch carries only the text box and its attachments.
+	 */
+	takeModeSwitchDraft?: () => ModeSwitchDraft
 }
 
 interface GitCommit {
@@ -206,6 +211,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			usageIndicator,
 			onOpenTaskGroup,
 			onPasteMessageLink,
+			takeModeSwitchDraft,
 		},
 		ref,
 	) => {
@@ -1439,62 +1445,46 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			[updateCursorPosition],
 		)
 
+		// Without the chat's draft state, a switch carries the text box and its attachments, and
+		// drops each only if it is still what was sent.
+		const composerOnlyModeSwitchDraft = useCallback((): ModeSwitchDraft => {
+			const text = inputValue
+			const images = selectedImages
+			const files = selectedFiles
+			return {
+				message: text.trim() ? text : undefined,
+				images,
+				files,
+				settle: (consumed) => {
+					if (!consumed) return
+					if ((textAreaRef.current?.value ?? "") === text) setInputValue("")
+					setSelectedImages((current) => (current === images ? [] : current))
+					setSelectedFiles((current) => (current === files ? [] : current))
+				},
+			}
+		}, [inputValue, selectedImages, selectedFiles, setInputValue, setSelectedImages, setSelectedFiles])
+
 		const onModeToggle = useCallback(() => {
 			void (async () => {
 				const convertedProtoMode = mode === "plan" ? PlanActMode.ACT : PlanActMode.PLAN
 				// An automation draft stays put: its context isn't a message to send.
 				const armed = !!automationDraftRef.current
-				const submittedText = armed ? "" : inputValue
-				const submittedImages = armed ? [] : selectedImages
-				const submittedFiles = armed ? [] : selectedFiles
+				const draft: ModeSwitchDraft = armed
+					? { images: [], files: [], settle: () => {} }
+					: (takeModeSwitchDraft?.() ?? composerOnlyModeSwitchDraft())
+				const { settle, ...chatContent } = draft
 				const response = await StateServiceClient.togglePlanActModeProto(
-					TogglePlanActModeRequest.create({
-						mode: convertedProtoMode,
-						chatContent: {
-							message: submittedText.trim() ? submittedText : undefined,
-							images: submittedImages,
-							files: submittedFiles,
-						},
-					}),
+					TogglePlanActModeRequest.create({ mode: convertedProtoMode, chatContent }),
 				)
 				// Focus the textarea after mode toggle with slight delay
 				setTimeout(() => {
-					const consumedComposerContent = response.value === true
-					const currentText = textAreaRef.current?.value ?? ""
-					// Reconcile only the submitted draft: the rebuild can take a moment
-					// and the user may have typed new content in the meantime.
-					const draftAction = getModeToggleDraftAction({
-						consumed: consumedComposerContent,
-						currentText,
-						submittedText,
-					})
-
-					switch (draftAction) {
-						case "clear":
-							setInputValue("")
-							break
-						case "restore":
-							setInputValue(submittedText)
-							break
-						case "keep":
-							break
-					}
-
-					if (consumedComposerContent) {
-						setSelectedImages((current) => (current === submittedImages ? [] : current))
-						setSelectedFiles((current) => (current === submittedFiles ? [] : current))
-					} else {
-						if (submittedImages.length > 0) {
-							setSelectedImages((current) => (current.length === 0 ? submittedImages : current))
-						}
-						if (submittedFiles.length > 0) {
-							setSelectedFiles((current) => (current.length === 0 ? submittedFiles : current))
-						}
-					}
+					// A switch that didn't send the draft leaves it alone: whatever the user did to the
+					// composer meanwhile (sent it, stashed it, edited it) stands.
+					settle(response.value === true)
 					textAreaRef.current?.focus()
 				}, 100)
 			})()
-		}, [mode, inputValue, selectedImages, selectedFiles, setInputValue, setSelectedImages, setSelectedFiles])
+		}, [mode, takeModeSwitchDraft, composerOnlyModeSwitchDraft])
 
 		useShortcut(usePlatform().togglePlanActKeys, onModeToggle, { disableTextInputs: false }) // important that we don't disable the text input here
 

@@ -122,6 +122,7 @@ function makeChatState(messages: ClineMessage[], overrides: Partial<ChatState> =
 		setScriptRun: vi.fn(),
 		restoreAuthorization: vi.fn(),
 		consumeDraftSnapshot: vi.fn(),
+		settleModeSwitchDraft: vi.fn(),
 		sendingDisabled: false,
 		setSendingDisabled: vi.fn(),
 		enableButtons: false,
@@ -340,13 +341,14 @@ describe("useMessageHandlers — send routing", () => {
 		mockMode = "plan"
 		mockTurnState = { phase: "awaiting_followup", seq: 7 }
 		togglePlanActModeProto.mockResolvedValue({ value: true })
-		const setInputValue = vi.fn()
-		const { result } = renderHook(() =>
-			useMessageHandlers(completedConversation, makeChatState(completedConversation, { setInputValue })),
-		)
+		const { result } = renderHook(() => {
+			const chatState = useChatState(completedConversation)
+			return { chatState, handlers: useMessageHandlers(completedConversation, chatState) }
+		})
+		act(() => result.current.chatState.setInputValue("/act build it"))
 
 		await act(async () => {
-			await result.current.handleSendMessage("/act build it", [], [])
+			await result.current.handlers.handleSendMessage("/act build it", [], [])
 		})
 
 		expect(togglePlanActModeProto).toHaveBeenCalledWith(
@@ -355,7 +357,67 @@ describe("useMessageHandlers — send routing", () => {
 		// Host consumed the message as the mode-switch continuation — nothing is sent again.
 		expect(askResponse).not.toHaveBeenCalled()
 		expect(newTask).not.toHaveBeenCalled()
-		expect(setInputValue).toHaveBeenCalledWith("")
+		expect(result.current.chatState.inputValue).toBe("")
+	})
+
+	it("keeps what the user typed while a consuming /act switch was rebuilding the session", async () => {
+		mockMode = "plan"
+		mockTurnState = { phase: "awaiting_followup", seq: 7 }
+		let finishSwitch: (value: { value: boolean }) => void = () => {}
+		togglePlanActModeProto.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finishSwitch = resolve
+				}),
+		)
+		const { result } = renderHook(() => {
+			const chatState = useChatState(completedConversation)
+			return { chatState, handlers: useMessageHandlers(completedConversation, chatState) }
+		})
+		act(() => result.current.chatState.setInputValue("/act build it"))
+
+		let sendPromise: Promise<void> = Promise.resolve()
+		await act(async () => {
+			sendPromise = result.current.handlers.handleSendMessage("/act build it", [], [])
+			await Promise.resolve()
+		})
+		act(() => result.current.chatState.setInputValue("and add tests"))
+		await act(async () => {
+			finishSwitch({ value: true })
+			await sendPromise
+		})
+
+		expect(result.current.chatState.inputValue).toBe("and add tests")
+	})
+
+	it("a bare /act clears only its own command once the switch is done", async () => {
+		mockMode = "plan"
+		mockTurnState = { phase: "completed", seq: 7 }
+		let finishSwitch: (value: { value: boolean }) => void = () => {}
+		togglePlanActModeProto.mockImplementationOnce(
+			() =>
+				new Promise((resolve) => {
+					finishSwitch = resolve
+				}),
+		)
+		const { result } = renderHook(() => {
+			const chatState = useChatState(completedConversation)
+			return { chatState, handlers: useMessageHandlers(completedConversation, chatState) }
+		})
+		act(() => result.current.chatState.setInputValue("/act"))
+
+		let sendPromise: Promise<void> = Promise.resolve()
+		await act(async () => {
+			sendPromise = result.current.handlers.handleSendMessage("/act", [], [])
+			await Promise.resolve()
+		})
+		act(() => result.current.chatState.setInputValue("next idea"))
+		await act(async () => {
+			finishSwitch({ value: false })
+			await sendPromise
+		})
+
+		expect(result.current.chatState.inputValue).toBe("next idea")
 	})
 
 	it("sends the text as a normal follow-up when the mode switch does not consume it", async () => {

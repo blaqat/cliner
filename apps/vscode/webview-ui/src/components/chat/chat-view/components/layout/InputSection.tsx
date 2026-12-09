@@ -3,6 +3,7 @@ import type { ParsedMessageLink } from "@shared/message-links"
 import { ResolveMessageLinkRequest } from "@shared/proto/cline/task"
 import React, { useCallback, useEffect, useLayoutEffect, useRef } from "react"
 import ChatTextArea from "@/components/chat/ChatTextArea"
+import { takeModeSwitchDraft } from "@/components/chat/chat-textarea-mode-toggle"
 import { ContextUsageIndicator, useComposerContextUsage } from "@/components/chat/composer/ContextUsageIndicator"
 import {
 	canCompactNow,
@@ -72,6 +73,8 @@ export const InputSection: React.FC<InputSectionProps> = ({
 		handleFocusChange,
 		lastMessage,
 		pendingResponse,
+		getDraftSnapshot,
+		settleModeSwitchDraft,
 	} = chatState
 
 	const { isAtBottom, scrollToBottomAuto } = scrollBehavior
@@ -121,6 +124,11 @@ export const InputSection: React.FC<InputSectionProps> = ({
 	}, [quotes.length])
 
 	const focusComposer = useCallback(() => textAreaRef.current?.focus(), [textAreaRef])
+
+	const takeDraftForModeSwitch = useCallback(
+		() => takeModeSwitchDraft({ getDraftSnapshot, settleModeSwitchDraft }),
+		[getDraftSnapshot, settleModeSwitchDraft],
+	)
 
 	const handleStash = useCallback(() => {
 		if (!promptStash.stash({ text: inputValue, quotes, messageTags })) {
@@ -279,6 +287,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
 			setSelectedImages={setSelectedImages}
 			shouldDisableFilesAndImages={shouldDisableFilesAndImages}
 			stashEntries={promptStash.entries}
+			takeModeSwitchDraft={takeDraftForModeSwitch}
 			usageIndicator={
 				currentTaskItem && apiMetrics
 					? {

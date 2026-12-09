@@ -269,6 +269,8 @@ export function useMessageHandlers(
 						return
 					}
 				} else {
+					// The switch can take a while (the session is rebuilt): only what was submitted is cleared after it.
+					const switchDraft = chatState.getDraftSnapshot()
 					let consumed = false
 					try {
 						const response = await StateServiceClient.togglePlanActModeProto(
@@ -293,21 +295,14 @@ export function useMessageHandlers(
 						if (hasContent && currentTaskItem?.id) void dismissSideQuestion(currentTaskItem.id)
 						// The host echoed the message itself as part of the switch, so
 						// clear the composer like a completed send.
-						setInputValue("")
-						setQuotes([])
-						setMessageTags([])
-						setSelectedImages([])
-						setSelectedFiles([])
-						if (recoveryDraft) {
-							chatState.consumeDraftSnapshot(recoveryDraft)
-						}
+						chatState.settleModeSwitchDraft(switchDraft)
 						if ("disableAutoScrollRef" in chatState) {
 							;(chatState as any).disableAutoScrollRef.current = false
 						}
 						return
 					}
 					if (!hasContent) {
-						setInputValue("")
+						setInputValue((current) => (current === switchDraft.text ? "" : current))
 						return
 					}
 				}

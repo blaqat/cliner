@@ -88,6 +88,8 @@ export interface ChatState {
 	/** Puts back the explicit grants of a draft whose send failed and was restored. */
 	restoreAuthorization: (auth: DraftAuthorization) => void
 	consumeDraftSnapshot: (draft: DraftSnapshot) => void
+	/** Drops the parts of `submitted` an Ask/Act switch sent that are still in the draft as they were. */
+	settleModeSwitchDraft: (submitted: DraftSnapshot) => void
 	sendingDisabled: boolean
 	setSendingDisabled: React.Dispatch<React.SetStateAction<boolean>>
 	enableButtons: boolean

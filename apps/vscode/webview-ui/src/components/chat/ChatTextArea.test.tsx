@@ -1,10 +1,14 @@
 import { DEFAULT_AUTO_APPROVAL_SETTINGS } from "@shared/AutoApprovalSettings"
 import { act, cleanup, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type React from "react"
+import { useState } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { getSideThreadSlots, resetSideThreadSlots, showQuestion } from "@/components/sideThreads/sideThreadStore"
 import { SideThreadServiceClient, StateServiceClient } from "@/services/grpc-client"
 import ChatTextArea from "./ChatTextArea"
+import { takeModeSwitchDraft } from "./chat-textarea-mode-toggle"
+import { useChatState } from "./chat-view/hooks/useChatState"
+import type { ChatState } from "./chat-view/types/chatTypes"
 
 const mocks = vi.hoisted(() => ({
 	supportsImages: true as boolean | undefined,
@@ -593,5 +597,197 @@ describe("ChatTextArea styled source", () => {
 		fireEvent.compositionEnd(textarea)
 		expect(textarea).not.toHaveAttribute("data-composing")
 		expect(layer).not.toHaveAttribute("data-composing")
+	})
+})
+
+describe("ChatTextArea draft across an Ask/Act switch", () => {
+	let finishSwitch: (value: { value?: boolean }) => void = () => {}
+	beforeEach(() => {
+		vi.mocked(StateServiceClient.togglePlanActModeProto).mockImplementation(
+			() =>
+				new Promise((resolve) => {
+					finishSwitch = resolve
+				}) as never,
+		)
+	})
+	afterEach(() => {
+		vi.mocked(StateServiceClient.togglePlanActModeProto).mockReset()
+		vi.mocked(StateServiceClient.togglePlanActModeProto).mockImplementation(async () => ({}) as never)
+	})
+
+	type Harness = { chat: ChatState }
+	/** The composer over the chat's real draft state, as the chat view wires it. */
+	function ChatComposer({ harness }: { harness: Harness }) {
+		const chat = useChatState([])
+		harness.chat = chat
+		return (
+			<ChatTextArea
+				inputValue={chat.inputValue}
+				onSelectFilesAndImages={vi.fn()}
+				onSend={vi.fn()}
+				placeholderText="Type a message"
+				selectedFiles={chat.selectedFiles}
+				selectedImages={chat.selectedImages}
+				sendingDisabled={false}
+				setInputValue={chat.setInputValue}
+				setSelectedFiles={chat.setSelectedFiles}
+				setSelectedImages={chat.setSelectedImages}
+				shouldDisableFilesAndImages={false}
+				takeModeSwitchDraft={() => takeModeSwitchDraft(chat)}
+			/>
+		)
+	}
+	function renderChatComposer() {
+		const harness = {} as Harness
+		render(<ChatComposer harness={harness} />)
+		return harness
+	}
+	/** The user sends the draft themselves, which empties the composer as a send does. */
+	function sendDraft(chat: ChatState) {
+		chat.setInputValue("")
+		chat.setQuotes([])
+		chat.setSelectedImages([])
+		chat.setSelectedFiles([])
+	}
+	async function settle(value: boolean) {
+		await act(async () => {
+			finishSwitch({ value })
+			await new Promise((resolve) => setTimeout(resolve, 150))
+		})
+	}
+	async function switchMode() {
+		fireEvent.click(screen.getByTestId("mode-switch"))
+		await waitFor(() => expect(StateServiceClient.togglePlanActModeProto).toHaveBeenCalled())
+	}
+
+	it("a draft sent by hand after a switch that didn't send it doesn't come back", async () => {
+		const harness = renderChatComposer()
+		act(() => {
+			harness.chat.setInputValue("write the migration")
+			harness.chat.setSelectedImages([PNG_DATA_URL])
+			harness.chat.setSelectedFiles(["/tmp/file.txt"])
+		})
+		await switchMode()
+		act(() => sendDraft(harness.chat))
+		await settle(false)
+
+		expect(screen.getByPlaceholderText("Type a message")).toHaveValue("")
+		expect(harness.chat.selectedImages).toEqual([])
+		expect(harness.chat.selectedFiles).toEqual([])
+	})
+
+	it("a draft stashed with Escape during the switch stays stashed", async () => {
+		const harness = renderChatComposer()
+		act(() => harness.chat.setInputValue("for later"))
+		await switchMode()
+		act(() => harness.chat.setInputValue(""))
+		await settle(false)
+
+		expect(harness.chat.inputValue).toBe("")
+	})
+
+	it("a switch that didn't send the draft leaves it as it is", async () => {
+		const harness = renderChatComposer()
+		act(() => {
+			harness.chat.setInputValue("keep me")
+			harness.chat.setQuotes([{ text: "quoted", note: "" }])
+		})
+		await switchMode()
+		await settle(false)
+
+		expect(harness.chat.inputValue).toBe("keep me")
+		expect(harness.chat.quotes).toHaveLength(1)
+	})
+
+	it("a switch that sent the draft carries the quotes and clears them with the text", async () => {
+		const harness = renderChatComposer()
+		act(() => {
+			harness.chat.setInputValue("go ahead")
+			harness.chat.setQuotes([{ text: "step 2", note: "" }])
+		})
+		await switchMode()
+		expect(vi.mocked(StateServiceClient.togglePlanActModeProto).mock.calls[0][0].chatContent?.message).toBe(
+			"> step 2\n\ngo ahead",
+		)
+		await settle(true)
+
+		expect(harness.chat.inputValue).toBe("")
+		expect(harness.chat.quotes).toEqual([])
+	})
+
+	it("a switch that sent the draft keeps text typed while it ran", async () => {
+		const harness = renderChatComposer()
+		act(() => harness.chat.setInputValue("go ahead"))
+		await switchMode()
+		act(() => harness.chat.setInputValue("go ahead, and add tests"))
+		await settle(true)
+
+		expect(harness.chat.inputValue).toBe("go ahead, and add tests")
+	})
+
+	it("switching twice before the first switch finishes doesn't bring a sent draft back", async () => {
+		const harness = renderChatComposer()
+		act(() => harness.chat.setInputValue("twice"))
+		await switchMode()
+		const first = finishSwitch
+		fireEvent.click(screen.getByTestId("mode-switch"))
+		await waitFor(() => expect(StateServiceClient.togglePlanActModeProto).toHaveBeenCalledTimes(2))
+		act(() => sendDraft(harness.chat))
+		await act(async () => {
+			first({ value: false })
+		})
+		await settle(false)
+
+		expect(harness.chat.inputValue).toBe("")
+	})
+
+	it("an empty composer sends no message with the switch", async () => {
+		renderChatComposer()
+		await switchMode()
+		expect(vi.mocked(StateServiceClient.togglePlanActModeProto).mock.calls[0][0].chatContent).toMatchObject({
+			message: undefined,
+			images: [],
+			files: [],
+		})
+		await settle(false)
+	})
+
+	it("without the chat's draft state, a draft sent by hand after the switch doesn't come back", async () => {
+		function LocalComposer() {
+			const [text, setText] = useState("local draft")
+			const [images, setImages] = useState<string[]>([PNG_DATA_URL])
+			return (
+				<>
+					<button
+						data-testid="send-by-hand"
+						onClick={() => {
+							setText("")
+							setImages([])
+						}}
+						type="button"
+					/>
+					<ChatTextArea
+						inputValue={text}
+						onSelectFilesAndImages={vi.fn()}
+						onSend={vi.fn()}
+						placeholderText="Type a message"
+						selectedFiles={[]}
+						selectedImages={images}
+						sendingDisabled={false}
+						setInputValue={setText}
+						setSelectedFiles={vi.fn()}
+						setSelectedImages={setImages}
+						shouldDisableFilesAndImages={false}
+					/>
+				</>
+			)
+		}
+		render(<LocalComposer />)
+		await switchMode()
+		fireEvent.click(screen.getByTestId("send-by-hand"))
+		await settle(false)
+
+		expect(screen.getByPlaceholderText("Type a message")).toHaveValue("")
+		expect(screen.queryByAltText(/./)).toBeNull()
 	})
 })
