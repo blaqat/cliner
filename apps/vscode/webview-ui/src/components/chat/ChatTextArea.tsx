@@ -563,6 +563,8 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			[threadMention, inputValue, cursorPosition, setInputValue, onThreadPicked],
 		)
 		const [modeSwitchFlash, setModeSwitchFlash] = useState(false)
+		/** A mode switch waiting on the host, and the draft text it was offered. */
+		const pendingModeSwitchRef = useRef<{ text: string; answer: Promise<boolean> } | undefined>(undefined)
 		const [pendingInsertions, setPendingInsertions] = useState<string[]>([])
 		const _shiftHoldTimerRef = useRef<NodeJS.Timeout | null>(null)
 		const [showUnsupportedFileError, setShowUnsupportedFileError] = useState(false)
@@ -995,7 +997,14 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						// blur desyncs it permanently (programmatic .focus() on an
 						// already-focused element never re-fires onFocus), which hides the
 						// plan/act mode outline until a real blur/refocus cycle.
-						if (automationInput) {
+						const switching = pendingModeSwitchRef.current
+						if (switching && switching.text.trim() && switching.text === (textAreaRef.current?.value ?? "")) {
+							// A mode switch is still rebuilding and may send this same draft itself (the
+							// send-on-switch setting). Wait for its answer, and send only if it didn't.
+							void switching.answer.then((consumed) => {
+								if (!consumed) onSend()
+							})
+						} else if (automationInput) {
 							void runAutomation()
 						} else if (automationThread || submitKind === "send" || submitKind === "steer" || !onSendAs) {
 							onSend()
@@ -1465,6 +1474,11 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		}, [inputValue, selectedImages, selectedFiles, setInputValue, setSelectedImages, setSelectedFiles])
 
 		const onModeToggle = useCallback(() => {
+			let answered: (consumed: boolean) => void = () => {}
+			const answer = new Promise<boolean>((resolve) => {
+				answered = resolve
+			})
+			pendingModeSwitchRef.current = { text: textAreaRef.current?.value ?? "", answer }
 			void (async () => {
 				const convertedProtoMode = mode === "plan" ? PlanActMode.ACT : PlanActMode.PLAN
 				// An automation draft stays put: its context isn't a message to send.
@@ -1475,12 +1489,17 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 				const { settle, ...chatContent } = draft
 				const response = await StateServiceClient.togglePlanActModeProto(
 					TogglePlanActModeRequest.create({ mode: convertedProtoMode, chatContent }),
-				)
+				).catch((error) => {
+					answered(false)
+					throw error
+				})
 				// Focus the textarea after mode toggle with slight delay
 				setTimeout(() => {
 					// A switch that didn't send the draft leaves it alone: whatever the user did to the
 					// composer meanwhile (sent it, stashed it, edited it) stands.
 					settle(response.value === true)
+					answered(response.value === true)
+					if (pendingModeSwitchRef.current?.answer === answer) pendingModeSwitchRef.current = undefined
 					textAreaRef.current?.focus()
 				}, 100)
 			})()

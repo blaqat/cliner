@@ -660,6 +660,41 @@ describe("ChatTextArea draft across an Ask/Act switch", () => {
 		await waitFor(() => expect(StateServiceClient.togglePlanActModeProto).toHaveBeenCalled())
 	}
 
+	it.each([
+		[true, 0],
+		[false, 1],
+	])("Enter during a switch that sent the draft: %s, sends it %i more time(s)", async (consumed, sends) => {
+		const onSend = vi.fn()
+		const harness = {} as Harness
+		function Composer() {
+			const chat = useChatState([])
+			harness.chat = chat
+			return (
+				<ChatTextArea
+					inputValue={chat.inputValue}
+					onSelectFilesAndImages={vi.fn()}
+					onSend={onSend}
+					placeholderText="Type a message"
+					selectedFiles={chat.selectedFiles}
+					selectedImages={chat.selectedImages}
+					sendingDisabled={false}
+					setInputValue={chat.setInputValue}
+					setSelectedFiles={chat.setSelectedFiles}
+					setSelectedImages={chat.setSelectedImages}
+					shouldDisableFilesAndImages={false}
+					takeModeSwitchDraft={() => takeModeSwitchDraft(chat)}
+				/>
+			)
+		}
+		render(<Composer />)
+		act(() => harness.chat.setInputValue("write the migration"))
+		await switchMode()
+		fireEvent.keyDown(screen.getByPlaceholderText("Type a message"), { key: "Enter" })
+		expect(onSend).not.toHaveBeenCalled()
+		await settle(consumed)
+		expect(onSend).toHaveBeenCalledTimes(sends)
+	})
+
 	it("a draft sent by hand after a switch that didn't send it doesn't come back", async () => {
 		const harness = renderChatComposer()
 		act(() => {
