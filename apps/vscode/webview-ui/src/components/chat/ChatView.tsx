@@ -434,7 +434,14 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	}, [earlierCount, visibleMessages])
 
 	// Use scroll behavior hook
-	const lastEarlierTurn = transcriptWindow?.earlierTurns.at(-1)
+	// The last earlier turn that's a real prompt: a subagent's update arrives as a user message but isn't one.
+	const lastEarlierTurn = useMemo(
+		() =>
+			[...(transcriptWindow?.earlierTurns ?? [])]
+				.reverse()
+				.find((turn) => !turn.prompt?.trim().startsWith("<subagent_update")),
+		[transcriptWindow?.earlierTurns],
+	)
 	const earlierUser = useMemo(
 		() =>
 			lastEarlierTurn
