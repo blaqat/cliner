@@ -418,6 +418,27 @@ describe("SdkTaskHistory", () => {
 		expect(JSON.stringify(messages.map((row) => row.text))).not.toContain("message_reference")
 	})
 
+	it("recovers the mode each prompt was sent in from its wrapper, and none for an unwrapped one", () => {
+		const messages = sdkMessagesToClineMessages(
+			sanitizeSdkUserMessagesForDisplay([
+				{ role: "user", content: '<user_input mode="plan">why does login loop?</user_input>' },
+				{ role: "assistant", content: [{ type: "text", text: "The cookie is dropped." }] },
+				{ role: "user", content: [{ type: "text", text: '<user_input mode="act">fix it</user_input>' }] },
+				{ role: "assistant", content: [{ type: "text", text: "Fixed." }] },
+				{ role: "user", content: [{ type: "text", text: '<user_input mode="yolo">ship it</user_input>' }] },
+				{ role: "assistant", content: [{ type: "text", text: "Shipped." }] },
+				{ role: "user", content: "an older message" },
+			] as never),
+		)
+		const user = messages.filter((row) => row.say === "task" || row.say === "user_feedback")
+		expect(user.map((row) => [row.text, row.sentMode])).toEqual([
+			["why does login loop?", "plan"],
+			["fix it", "act"],
+			["ship it", "act"],
+			["an older message", undefined],
+		])
+	})
+
 	it("derives a thread title and preview without the message_reference block", () => {
 		const block =
 			'<message_reference thread_id="7_src" thread_title="Dev plan" author="user">\nCap exports at 10k rows\n</message_reference>'

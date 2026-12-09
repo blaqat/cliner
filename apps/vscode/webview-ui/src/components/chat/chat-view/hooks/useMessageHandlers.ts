@@ -387,7 +387,8 @@ export function useMessageHandlers(
 					const optimisticMessage = pendingMessage
 						? {
 								afterTs: Math.max(0, ...messages.map((message) => message.ts)),
-								message: pendingMessage,
+								// Colored like the real row will be, so the bubble doesn't change color when it lands.
+								message: { ...pendingMessage, sentMode: mode === "plan" ? ("plan" as const) : ("act" as const) },
 							}
 						: undefined
 					if (optimisticMessage) {

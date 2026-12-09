@@ -443,6 +443,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 						say: "user_feedback" as const,
 						ts: lastEarlierTurn.ts,
 						text: lastEarlierTurn.prompt,
+						sentMode: lastEarlierTurn.sentMode,
 					}
 				: undefined,
 		[lastEarlierTurn],

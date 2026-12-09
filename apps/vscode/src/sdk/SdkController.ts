@@ -903,6 +903,7 @@ export class Controller {
 			getTask: () => this.task,
 			// Stamp seq/epoch on every message flowing to the webview from the shared authority.
 			getMinter: () => this.messageTranslatorState.getMinter(),
+			getSentMode: () => this.getDisplayedTaskMode(),
 		})
 		this.sessionHistory = new SdkSessionHistoryLoader()
 		this.sessionConfigBuilder = new SdkSessionConfigBuilder({
@@ -2308,6 +2309,11 @@ export class Controller {
 		const messages = new SdkMessageCoordinator({
 			getTask: () => context.task,
 			getMinter: () => translator.getMinter(),
+			// The running session's mode is what the SDK wraps the prompt with.
+			getSentMode: () => {
+				const mode = this.sessions.getSession(id)?.startConfig?.mode
+				return mode === "plan" || mode === "act" ? mode : context.mode
+			},
 			isFocused: () => this.task?.taskId === id,
 			onMessages: (updates) => {
 				// A side thread shown beside Main isn't focused: its rows reach the webview through state.

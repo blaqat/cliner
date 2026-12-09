@@ -121,4 +121,38 @@ describe("SdkMessageCoordinator", () => {
 		expect(m.seq).toBeUndefined()
 		expect(m.epoch).toBeUndefined()
 	})
+
+	describe("the mode a user message is sent in", () => {
+		const event = { type: "status", payload: { sessionId: "s1", status: "running" } }
+
+		it("records the thread's mode on user messages it adds, and only on those", () => {
+			const task = createTaskProxy("session-123", vi.fn(), vi.fn())
+			let mode: "plan" | "act" = "plan"
+			const coordinator = new SdkMessageCoordinator({ getTask: () => task, getSentMode: () => mode })
+			// biome-ignore lint/suspicious/noExplicitAny: test-only event shape
+			coordinator.appendAndEmit(
+				[
+					{ ts: 1, type: "say", say: "user_feedback", text: "why does it fail?" },
+					{ ts: 2, type: "say", say: "text", text: "Because…" },
+				],
+				event as any,
+			)
+			mode = "act"
+			// biome-ignore lint/suspicious/noExplicitAny: test-only event shape
+			coordinator.appendAndEmit([{ ts: 3, type: "say", say: "user_feedback", text: "fix it" }], event as any)
+
+			const [ask, reply, act] = task.messageStateHandler.getClineMessages()
+			expect(ask.sentMode).toBe("plan")
+			expect(reply.sentMode).toBeUndefined()
+			expect(act.sentMode).toBe("act")
+		})
+
+		it("keeps a mode the message already has", () => {
+			const task = createTaskProxy("session-123", vi.fn(), vi.fn())
+			const coordinator = new SdkMessageCoordinator({ getTask: () => task, getSentMode: () => "act" })
+			// biome-ignore lint/suspicious/noExplicitAny: test-only event shape
+			coordinator.appendAndEmit([{ ts: 1, type: "say", say: "task", text: "plan it", sentMode: "plan" }], event as any)
+			expect(task.messageStateHandler.getClineMessages()[0].sentMode).toBe("plan")
+		})
+	})
 })

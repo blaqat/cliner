@@ -2503,6 +2503,12 @@ type SdkMessageWithMetrics = SdkMessage & {
 	messageReferences?: MessageReferenceInfo[]
 }
 
+/** A user row's recorded mode: Ask stays Ask; Act and yolo both send as Act. */
+function sentModeOf(mode: SdkMessageWithMetrics["uiMode"]): Pick<ClineMessage, "sentMode"> {
+	if (mode === "plan") return { sentMode: "plan" }
+	return mode ? { sentMode: "act" } : {}
+}
+
 function textContentBlocksToText(content: SdkMessage["content"]): string {
 	if (typeof content === "string") {
 		return content.trim()
@@ -2830,6 +2836,7 @@ export function sdkMessagesToClineMessages(
 							type: "say",
 							say: clineMessages.length === 0 ? "task" : "user_feedback",
 							text,
+							...sentModeOf(sourceMessage.uiMode),
 							...(sourceMessage.messageReferences?.length
 								? { messageReferences: sourceMessage.messageReferences }
 								: {}),
@@ -2850,6 +2857,7 @@ export function sdkMessagesToClineMessages(
 						type: "say",
 						say: clineMessages.length === 0 ? "task" : "user_feedback",
 						text: userText,
+						...sentModeOf(sourceMessage.uiMode),
 						...(sourceMessage.messageReferences?.length
 							? { messageReferences: sourceMessage.messageReferences }
 							: {}),

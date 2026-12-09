@@ -6,7 +6,7 @@ import type { EnterSendsAs } from "../chat-view/utils/composerKeys"
 
 /** Ask mode's color: the textarea's focus outline and the Send button's fill. */
 export const PLAN_MODE_COLOR = "var(--vscode-activityWarningBadge-background)"
-const PLAN_MODE_FOREGROUND = "var(--vscode-activityWarningBadge-foreground)"
+export const PLAN_MODE_FOREGROUND = "var(--vscode-activityWarningBadge-foreground)"
 
 export const MODE_DESCRIPTIONS: Record<Mode, string> = {
 	act: "In Act mode, Cline will complete the task immediately",

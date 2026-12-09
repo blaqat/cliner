@@ -225,6 +225,7 @@ export function convertClineMessageToProto(message: AppClineMessage): ProtoCline
 		askNewTask: undefined,
 		apiReqInfo: undefined,
 		modelInfo: message.modelInfo ?? undefined,
+		sentMode: message.sentMode,
 		messageReferences: (message.messageReferences ?? []).map((reference) => ({
 			threadId: reference.threadId,
 			threadTitle: reference.threadTitle,
@@ -314,6 +315,10 @@ export function convertProtoToClineMessage(protoMessage: ProtoClineMessage): App
 	// real index, so check presence, not truthiness.
 	if (protoMessage.sdkMessageIndex !== undefined) {
 		message.sdkMessageIndex = protoMessage.sdkMessageIndex
+	}
+
+	if (protoMessage.sentMode === "plan" || protoMessage.sentMode === "act") {
+		message.sentMode = protoMessage.sentMode
 	}
 
 	// Linked messages on a sent message; dropping them left the bubble without its chips.

@@ -37,6 +37,16 @@ const fromRows = (rows: (ClineMessage | ClineMessage[])[], task?: ClineMessage, 
 const render = (messages: ClineMessage[]) => groupLowStakesTools(groupMessages(filterVisibleMessages(messages)))
 
 describe("getMinimapTurns", () => {
+	it("keeps the mode each prompt was sent in, so the pinned prompt can color an earlier one", () => {
+		const task: ClineMessage = { ...say(1, "task", "Why?"), sentMode: "plan" }
+		const rows = [
+			say(2, "text", "Because."),
+			{ ...say(3, "user_feedback", "Fix it"), sentMode: "act" as const },
+			say(4, "user_feedback", "Old"),
+		]
+		expect(fromRows(rows, task).map((turn) => turn.sentMode)).toEqual(["plan", "act", undefined])
+	})
+
 	it("makes one turn per prompt, the task prompt first, with the reply's latest text and tool count", () => {
 		const rows: (ClineMessage | ClineMessage[])[] = [
 			say(2, "reasoning", "thinking..."),

@@ -17,6 +17,15 @@ export interface SdkMessageCoordinatorOptions {
 	 * convergently and fence stale traffic. Optional for tests.
 	 */
 	getMinter?: () => MessageIdMinter
+	/**
+	 * The mode the thread sends in. A user message sent through `appendAndEmit` records it, so
+	 * its bubble keeps the mode's color after the mode changes.
+	 */
+	getSentMode?: () => "plan" | "act" | undefined
+}
+
+function isUserRow(message: ClineMessage): boolean {
+	return message.type === "say" && (message.say === "task" || message.say === "user_feedback")
 }
 
 export class SdkMessageCoordinator {
@@ -103,7 +112,14 @@ export class SdkMessageCoordinator {
 		if (messages) this.replaceMessages(messages.filter((message) => message.ts !== messageTs))
 	}
 
+	/** Adds newly produced rows. A user row among them is being sent now: it records the mode. */
 	appendAndEmit(messages: ClineMessage[], event: CoreSessionEvent): void {
+		const sentMode = this.options.getSentMode?.()
+		if (sentMode) {
+			for (const message of messages) {
+				if (isUserRow(message) && !message.sentMode) message.sentMode = sentMode
+			}
+		}
 		this.appendMessages(messages)
 		this.emitSessionEvents(messages, event)
 	}

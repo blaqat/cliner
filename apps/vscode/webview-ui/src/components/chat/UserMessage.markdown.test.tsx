@@ -126,4 +126,18 @@ describe("protectAtoms", () => {
 		expect(protectAtoms("/nosuchcommand x").atoms).toEqual([])
 		expect(protectAtoms("use /newtask later").atoms).toEqual([])
 	})
+
+	it("colors a prompt sent in Ask yellow, and Act or older prompts the badge blue", () => {
+		const { rerender } = render(<UserMessage messageTs={5} sentMode="plan" text="why?" />)
+		const bubble = () => screen.getByTestId("user-markdown").parentElement as HTMLElement
+		expect(bubble().dataset.sentMode).toBe("plan")
+		expect(bubble().style.backgroundColor).toBe("var(--vscode-activityWarningBadge-background)")
+		// Everything inside reads the badge colors, so its text and buttons follow.
+		expect(bubble().style.getPropertyValue("--vscode-badge-foreground")).toBe("var(--vscode-activityWarningBadge-foreground)")
+		rerender(<UserMessage messageTs={5} sentMode="act" text="fix it" />)
+		expect(bubble().dataset.sentMode).toBeUndefined()
+		expect(bubble().style.backgroundColor).toBe("var(--vscode-badge-background)")
+		rerender(<UserMessage messageTs={5} text="older" />)
+		expect(bubble().style.backgroundColor).toBe("var(--vscode-badge-background)")
+	})
 })

@@ -247,6 +247,9 @@ message ClineMessage {
 
   // Messages the user linked when sending (shown as chips on the bubble).
   repeated MessageReference message_references = 27;
+
+  // The mode a user message was sent in: "plan" or "act". Unset for older messages.
+  optional string sent_mode = 28;
 }
 
 // One linked message attached to a sent message (see MessageReferenceInfo).

@@ -1,3 +1,4 @@
+import type { ClineMessage } from "@shared/ExtensionMessage"
 import { type MessageReferenceInfo, parseMessageReferences } from "@shared/message-references"
 import { ComposerProvenance, Int64Request, MessageLinkRef } from "@shared/proto/cline/common"
 import { EditMessageAndRegenerateRequest } from "@shared/proto/cline/task"
@@ -14,6 +15,7 @@ import MessageLinkButton from "./MessageLinkButton"
 import { MessageReferenceTags } from "./MessageTag"
 import { makeTokenFinder } from "./styledSource"
 import { UserMarkdown } from "./UserMarkdown"
+import { userBubbleStyle } from "./userBubbleColors"
 
 // Mentions keep their highlight while editing; commands only count at the start, so none here.
 const mentionTokens = makeTokenFinder(() => false)
@@ -28,6 +30,8 @@ interface UserMessageProps {
 	sendMessageFromChatRow?: (text: string, images: string[], files: string[]) => void
 	/** True for messages that started an agent run, which are the only ones Reset Code applies to. */
 	canRestoreWorkspace?: boolean
+	/** The mode the message was sent in: Ask colors it yellow. */
+	sentMode?: ClineMessage["sentMode"]
 }
 
 /**
@@ -53,6 +57,7 @@ const UserMessage: React.FC<UserMessageProps> = ({
 	messageTs,
 	messageReferences,
 	canRestoreWorkspace,
+	sentMode,
 }) => {
 	// The host parses the blocks out already; parsing here too keeps a block from ever showing as text.
 	const parsed = useMemo(() => parseMessageReferences(rawText ?? ""), [rawText])
@@ -239,6 +244,7 @@ const UserMessage: React.FC<UserMessageProps> = ({
 			className={`group relative p-2.5 my-1 text-badge-foreground rounded-xs ${
 				editable ? "cursor-pointer pr-16" : !isEditing && text ? "pr-7" : ""
 			}`}
+			data-sent-mode={sentMode === "plan" ? "plan" : undefined}
 			onClick={
 				editable
 					? (event) => {
@@ -263,7 +269,7 @@ const UserMessage: React.FC<UserMessageProps> = ({
 			}
 			role={editable ? "button" : undefined}
 			style={{
-				backgroundColor: "var(--vscode-badge-background)",
+				...userBubbleStyle(sentMode),
 				wordWrap: "break-word",
 			}}
 			tabIndex={editable ? 0 : undefined}

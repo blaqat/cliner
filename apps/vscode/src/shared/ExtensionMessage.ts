@@ -363,6 +363,12 @@ export interface ClineMessage {
 	conversationHistoryIndex?: number
 	conversationHistoryDeletedRange?: [number, number] // for when conversation history is truncated for API requests
 	modelInfo?: ClineMessageModelInfo
+	/**
+	 * The mode a user message (`task` / `user_feedback`) was sent in. Live rows get it when they
+	 * are sent; history recovers it from the persisted <user_input mode="..."> wrapper. Older
+	 * messages have none and render like Act.
+	 */
+	sentMode?: "plan" | "act"
 }
 
 export type ClineAsk =

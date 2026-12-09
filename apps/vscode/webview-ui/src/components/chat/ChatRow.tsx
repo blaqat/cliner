@@ -1061,6 +1061,7 @@ export const ChatRowContent = memo(
 								messageReferences={message.messageReferences}
 								messageTs={currentCloudTask ? undefined : message.ts}
 								sendMessageFromChatRow={sendMessageFromChatRow}
+								sentMode={message.sentMode}
 								text={message.text}
 							/>
 						)
