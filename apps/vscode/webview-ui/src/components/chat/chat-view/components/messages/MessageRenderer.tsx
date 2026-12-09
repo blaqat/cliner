@@ -3,6 +3,8 @@ import type React from "react"
 import { useMemo } from "react"
 import BrowserSessionRow from "@/components/chat/BrowserSessionRow"
 import ChatRow from "@/components/chat/ChatRow"
+import { EditedFilesStrip } from "@/components/chat/editedFiles/EditedFilesStrip"
+import { responseEndedBy, useTurnFiles } from "@/components/chat/editedFiles/turnFilesStore"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import type { MessageHandlers } from "../../types/chatTypes"
@@ -53,9 +55,21 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 	footerActive,
 	isNewRow,
 }) => {
-	const { mode } = useExtensionState()
+	const { mode, currentTaskItem, turnState } = useExtensionState()
 
 	const isLastMessage = useMemo(() => index === groupedMessages?.length - 1, [groupedMessages, index])
+
+	// The files a response changed, under its last row once it has finished.
+	const running = turnState?.phase === "streaming" || !!modifiedMessages.at(-1)?.partial
+	const settledKey = running ? undefined : `${modifiedMessages.length}:${modifiedMessages.at(-1)?.ts}`
+	const turnFiles = useTurnFiles(currentTaskItem?.id, settledKey)
+	const firstTs = (row: ClineMessage | ClineMessage[] | undefined) => (Array.isArray(row) ? row[0]?.ts : row?.ts)
+	const ended = turnFiles && responseEndedBy(turnFiles, firstTs(messageOrGroup) ?? 0, firstTs(groupedMessages[index + 1]))
+	const editedFiles = !!currentTaskItem && !!ended?.turn.files.length && !(ended.last && running) && (
+		<div className="pr-4 pl-3">
+			<EditedFilesStrip taskId={currentTaskItem.id} turn={ended.turn} />
+		</div>
+	)
 
 	// Get reasoning content and response status for api_req_started messages
 	const reasoningData = useMemo(() => {
@@ -81,23 +95,32 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 		return false
 	}, [messageOrGroup, groupedMessages, index])
 
+	// The row keeps one shape whether or not the strip shows, so it never remounts when it appears.
 	if (isToolGroup(messageOrGroup)) {
-		return <ToolGroupRenderer allMessages={modifiedMessages} isLastGroup={isLastToolGroup} messages={messageOrGroup} />
+		return (
+			<>
+				<ToolGroupRenderer allMessages={modifiedMessages} isLastGroup={isLastToolGroup} messages={messageOrGroup} />
+				{editedFiles}
+			</>
+		)
 	}
 
 	// Browser session group
 	if (Array.isArray(messageOrGroup)) {
 		return (
-			<BrowserSessionRow
-				expandedRows={expandedRows}
-				isLast={isLastMessage}
-				key={messageOrGroup[0]?.ts}
-				lastModifiedMessage={modifiedMessages.at(-1)}
-				messages={messageOrGroup}
-				onHeightChange={onHeightChange}
-				onSetQuote={onSetQuote}
-				onToggleExpand={onToggleExpand}
-			/>
+			<>
+				<BrowserSessionRow
+					expandedRows={expandedRows}
+					isLast={isLastMessage}
+					key={messageOrGroup[0]?.ts}
+					lastModifiedMessage={modifiedMessages.at(-1)}
+					messages={messageOrGroup}
+					onHeightChange={onHeightChange}
+					onSetQuote={onSetQuote}
+					onToggleExpand={onToggleExpand}
+				/>
+				{editedFiles}
+			</>
 		)
 	}
 
@@ -128,6 +151,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 				retryFailedRequest={messageHandlers.retryFailedRequest}
 				sendMessageFromChatRow={messageHandlers.handleSendMessage}
 			/>
+			{editedFiles}
 		</div>
 	)
 }

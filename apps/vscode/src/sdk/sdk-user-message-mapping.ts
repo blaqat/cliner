@@ -143,20 +143,35 @@ export function isSyntheticSdkUserMessage(message: SdkUserMessage): boolean {
  * rows) to its index in the persisted SDK message history, skipping synthetic
  * prompts that have no visible counterpart.
  */
+function isVisibleSdkUserMessage(message: SdkUserMessage): boolean {
+	if (message.role !== "user") {
+		return false
+	}
+	const hasUserContent = !!extractSdkUserText(message) || hasAttachmentBlocks(message)
+	return hasUserContent && !isSyntheticSdkUserMessage(message)
+}
+
 export function findSdkUserMessageIndexByOrdinal(sdkMessages: SdkUserMessage[], userOrdinal: number): number {
 	let seenUsers = 0
 	return sdkMessages.findIndex((message) => {
-		if (message.role !== "user") {
-			return false
-		}
-		const text = extractSdkUserText(message)
-		const hasUserContent = !!text || hasAttachmentBlocks(message)
-		if (!hasUserContent || isSyntheticSdkUserMessage(message)) {
+		if (!isVisibleSdkUserMessage(message)) {
 			return false
 		}
 		seenUsers += 1
 		return seenUsers === userOrdinal
 	})
+}
+
+/**
+ * The inverse: how many visible user messages the history has up to and including `index`. A
+ * synthetic prompt there (a mode switch's continuation, a resume) counts as the visible one before it.
+ */
+export function visibleSdkUserOrdinalAt(sdkMessages: SdkUserMessage[], index: number): number {
+	let seenUsers = 0
+	for (let cursor = 0; cursor <= index && cursor < sdkMessages.length; cursor += 1) {
+		if (isVisibleSdkUserMessage(sdkMessages[cursor])) seenUsers += 1
+	}
+	return seenUsers
 }
 
 /**

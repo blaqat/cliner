@@ -16,6 +16,9 @@ service TaskService {
   rpc generateChangeWalkthrough(StringRequest) returns (String);
   rpc askWalkthrough(StringRequest) returns (String);
   rpc openWalkthroughDiff(StringRequest) returns (Empty);
+  // The files each response changed (shared/turn-files.ts), and opening one response's diff.
+  rpc getTurnFiles(StringRequest) returns (String);
+  rpc openTurnFileDiff(StringRequest) returns (Empty);
   rpc revertWalkthroughChange(StringRequest) returns (String);
   rpc sendWalkthroughNotes(StringRequest) returns (Empty);
   // Update from chat: saves the walkthrough and asks the thread to revise it in place.

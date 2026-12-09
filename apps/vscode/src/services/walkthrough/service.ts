@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto"
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises"
 import path from "node:path"
+import type { TurnFileDiffRequest, TurnFilesResult } from "@shared/turn-files"
 import {
 	type ChangeWalkthrough,
 	type WalkthroughAskConfig,
@@ -18,9 +19,10 @@ import { resolveEffectiveConfiguredPick } from "@/sdk/model-settings/host-settin
 import { resolveBackgroundPick } from "@/sdk/model-settings-resolver"
 import { answerWalkthrough, askReviewNote, askSelection, buildAskMessages } from "./ask"
 import { readAuthoredWalkthrough } from "./authored"
-import { collect, gitRoots, revertChange } from "./collection"
+import { collect, collectTurns, gitRoots, revertChange } from "./collection"
 import { type ContentChange, cacheKey, formatNotes, generate, hash } from "./engine"
 import { buildRoundup, chatText, postMessage, roundupSources, sanitizeComments } from "./roundup"
+import { changesByResponse, turnFilesList } from "./turn-files"
 import {
 	applyLocalLayout,
 	deleteLocalWalkthrough,
@@ -55,6 +57,37 @@ export class WalkthroughService {
 		this.validate(request)
 		if (request.scope === "authored") throw new Error("Authored walkthroughs cannot collect local changes or Generate")
 		return collect(await this.controller.getWalkthroughCollectionInput(request.taskId, request.scope))
+	}
+
+	/** The files each response changed, for the strip at the end of each response. No model call. */
+	async turnFiles(taskId: string): Promise<TurnFilesResult> {
+		return { taskId, turns: turnFilesList(await this.responseChanges(taskId)) }
+	}
+
+	/** Opens one file's change in a response (or all of them) in VS Code's diff editor. */
+	async openTurnDiff(request: TurnFileDiffRequest): Promise<void> {
+		const changes = ((await this.responseChanges(request.taskId)).get(request.ts) ?? []).filter(
+			(change) => request.path === undefined || change.path === request.path,
+		)
+		if (!changes.length)
+			throw new Error(
+				request.path ? `${request.path} no longer has changes from that response.` : "That response changed no files.",
+			)
+		await HostProvider.diff.openMultiFileDiff({
+			title: request.path ? `${request.path} · this response` : "Files this response changed",
+			diffs: changes.map((change) => ({
+				filePath: change.filePath,
+				leftContent: change.before,
+				rightContent: change.after,
+			})),
+		})
+	}
+
+	private async responseChanges(taskId: string) {
+		this.validate({ taskId, scope: "thread" })
+		const input = await this.controller.getWalkthroughCollectionInput(taskId, "thread")
+		const { turns } = await collectTurns(input)
+		return changesByResponse(turns, input.messages, this.controller.task?.messageStateHandler.getClineMessages() ?? [])
 	}
 
 	private key(request: WalkthroughRequest) {

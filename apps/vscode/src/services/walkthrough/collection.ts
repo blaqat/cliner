@@ -144,7 +144,7 @@ export function transcriptTurns(
 			!["compaction", "compaction_summary"].includes(String(metadata?.kind)) &&
 			!["system", "status", "error"].includes(String(metadata?.displayRole))
 		) {
-			const turn: EditTurn = { id: `turn${runCount}`, prose: "", context: text, changes: [] }
+			const turn: EditTurn = { id: `turn${runCount}`, prose: "", context: text, changes: [], startIndex: index }
 			turns.push(turn)
 			texts.set(turn, { texts: [], completion: "" })
 			pending = ""
@@ -400,9 +400,13 @@ export interface CollectionInput {
 	checkpointRoot: string
 }
 
-export async function collect(
+/**
+ * Each turn's own changes: its recorded edits, and what changed between its checkpoint and the next
+ * turn's (or the disk, for the last turn), which includes files commands changed.
+ */
+export async function collectTurns(
 	input: CollectionInput,
-): Promise<{ walk: ChangeWalkthrough; turns: EditTurn[]; changes: ContentChange[] }> {
+): Promise<{ roots: string[]; repositories: Set<string>; turns: EditTurn[]; warnings: string[] }> {
 	const { roots, repositories } = await resolveRoots(input.roots)
 	const { turns, toolTurns, toolNarration } = transcriptTurns(input.messages, input.runSpans)
 	const warnings: string[] = []
@@ -490,6 +494,15 @@ export async function collect(
 			warnings.push(warningFor(turn.id, error))
 		}
 	}
+
+	return { roots, repositories, turns, warnings }
+}
+
+export async function collect(
+	input: CollectionInput,
+): Promise<{ walk: ChangeWalkthrough; turns: EditTurn[]; changes: ContentChange[] }> {
+	const { roots, repositories, turns, warnings } = await collectTurns(input)
+	const checkpoints = input.checkpoints
 
 	if (input.scope === "git") {
 		const byFile = new Map<string, ContentChange>()

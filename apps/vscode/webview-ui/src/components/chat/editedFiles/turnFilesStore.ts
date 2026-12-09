@@ -1,0 +1,80 @@
+import { StringRequest } from "@shared/proto/cline/common"
+import type { TurnFiles, TurnFilesResult } from "@shared/turn-files"
+import { useEffect, useSyncExternalStore } from "react"
+import { TaskServiceClient } from "@/services/grpc-client"
+
+/** The last answer per thread, and the settled state it was asked for. */
+const results = new Map<string, { key: string; result?: TurnFilesResult }>()
+const listeners = new Set<() => void>()
+let version = 0
+
+function notify() {
+	version++
+	for (const listener of listeners) listener()
+}
+
+function subscribe(listener: () => void) {
+	listeners.add(listener)
+	return () => listeners.delete(listener)
+}
+
+/**
+ * Asks the host which files each response changed, once per settled state of the thread (a new
+ * key after a turn ends). Earlier answers stay on screen until the new one arrives.
+ */
+export function requestTurnFiles(taskId: string, key: string): void {
+	const current = results.get(taskId)
+	if (current?.key === key) return
+	results.set(taskId, { key, result: current?.result })
+	TaskServiceClient.getTurnFiles(StringRequest.create({ value: JSON.stringify({ taskId }) }))
+		.then((response) => {
+			if (results.get(taskId)?.key !== key) return
+			results.set(taskId, { key, result: JSON.parse(response.value) as TurnFilesResult })
+			notify()
+		})
+		.catch(() => {
+			// A thread that isn't focused anymore, or a host that can't read its changes: no strips.
+			// The next settled state asks again.
+		})
+}
+
+/**
+ * The files each response of the thread changed. `settledKey` is undefined while a turn runs: the
+ * answer from before stays, and a new one is asked for once the turn settles.
+ */
+export function useTurnFiles(taskId: string | undefined, settledKey: string | undefined): TurnFiles[] | undefined {
+	useSyncExternalStore(subscribe, () => version)
+	useEffect(() => {
+		if (taskId && settledKey !== undefined) requestTurnFiles(taskId, settledKey)
+	}, [taskId, settledKey])
+	return taskId ? results.get(taskId)?.result?.turns : undefined
+}
+
+/**
+ * The response a row ends: the row belongs to the latest response started at or before it, and it
+ * ends that response when the next row (or nothing) belongs to a later one.
+ */
+export function responseEndedBy(
+	turns: TurnFiles[],
+	rowTs: number,
+	nextRowTs: number | undefined,
+): { turn: TurnFiles; last: boolean } | undefined {
+	let index = -1
+	for (let i = turns.length - 1; i >= 0; i--) {
+		if (turns[i].ts <= rowTs) {
+			index = i
+			break
+		}
+	}
+	if (index === -1) return undefined
+	const nextStart = turns[index + 1]?.ts
+	const last = nextStart === undefined
+	if (nextRowTs !== undefined && (nextStart === undefined || nextRowTs < nextStart)) return undefined
+	return { turn: turns[index], last }
+}
+
+/** Tests: forget every answer. */
+export function resetTurnFiles(): void {
+	results.clear()
+	notify()
+}

@@ -40,6 +40,8 @@ export interface EditTurn {
 	context: string
 	changes: ContentChange[]
 	notes?: TurnEditNote[]
+	/** The transcript message that started the turn (undefined for recovered earlier edits). */
+	startIndex?: number
 }
 
 /** Most notes one hunk shows inside its diff. */
