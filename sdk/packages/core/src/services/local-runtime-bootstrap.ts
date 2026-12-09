@@ -590,6 +590,7 @@ export async function prepareLocalRuntimeBootstrap(
 					sessionId,
 					logger: baseConfig.logger,
 					createCheckpoint: baseConfig.checkpoint?.createCheckpoint,
+					captureEnd: input.source === "vscode",
 					telemetry: baseConfig.telemetry,
 					readSessionMetadata,
 					writeSessionMetadata,

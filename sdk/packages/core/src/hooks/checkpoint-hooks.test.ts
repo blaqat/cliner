@@ -61,7 +61,7 @@ async function runCheckpointHooks(
 		messagesBeforeRun?: AgentMessage[];
 		parentAgentId?: string | null;
 	} = {},
-): Promise<void> {
+) {
 	const messages = options.messages ?? [userMessage("first request")];
 	const snapshot = {
 		agentId: options.parentAgentId ? "agent_child" : "agent_1",
@@ -93,9 +93,63 @@ async function runCheckpointHooks(
 			tools: [],
 		},
 	});
+	return snapshot;
 }
 
 describe("createCheckpointHooks", () => {
+	it("captures tracked and untracked files at run end separately from the restore checkpoint", async () => {
+		const cwd = await createGitRepo();
+		let metadata: Record<string, unknown> | undefined;
+		try {
+			const hooks = createCheckpointHooks({
+				cwd,
+				sessionId: "run-end",
+				captureEnd: true,
+				readSessionMetadata: async () => metadata,
+				writeSessionMetadata: (next) => {
+					metadata = next;
+				},
+			});
+			const snapshot = await runCheckpointHooks(hooks);
+			await writeFile(join(cwd, "note.txt"), "command result\n");
+			await writeFile(join(cwd, "generated.txt"), "new file\n");
+			await hooks.afterRun?.({
+				snapshot,
+				result: {
+					agentId: snapshot.agentId,
+					runId: snapshot.runId,
+					status: "completed",
+					iterations: 1,
+					outputText: "Done.",
+					messages: snapshot.messages,
+					usage: snapshot.usage,
+				},
+			});
+			await writeFile(join(cwd, "note.txt"), "manual edit\n");
+
+			const checkpoint = metadata?.checkpoint as CheckpointMetadata;
+			expect(checkpoint.history).toEqual([checkpoint.latest]);
+			expect(
+				await runGit(cwd, "show", `${checkpoint.latest.ref}:note.txt`),
+			).toBe("base");
+			expect(checkpoint.endHistory).toHaveLength(1);
+			const end = checkpoint.endHistory?.[0];
+			expect(end?.runCount).toBe(1);
+			expect(await runGit(cwd, "show", `${end?.ref}:note.txt`)).toBe(
+				"command result",
+			);
+			expect(await runGit(cwd, "show", `${end?.ref}^3:generated.txt`)).toBe(
+				"new file",
+			);
+			expect(
+				await runGit(cwd, "rev-parse", "refs/cline/checkpoints/run-end/ends/1"),
+			).toBe(end?.ref);
+		} finally {
+			await deleteCheckpointRefs(cwd, "run-end");
+			await rm(cwd, { recursive: true, force: true });
+		}
+	});
+
 	it("creates one checkpoint at the start of each root run and appends metadata", async () => {
 		const cwd = await createGitRepo();
 		let metadata: Record<string, unknown> | undefined;

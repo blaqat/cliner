@@ -155,6 +155,7 @@ export async function beginWorktreeRestoreTransaction(
 
 export function readSessionCheckpointHistory(
 	session: Pick<SessionRecord, "metadata"> | undefined,
+	boundary: "start" | "end" = "start",
 ): CheckpointEntry[] {
 	const checkpoint =
 		session?.metadata?.checkpoint &&
@@ -162,7 +163,9 @@ export function readSessionCheckpointHistory(
 		!Array.isArray(session.metadata.checkpoint)
 			? (session.metadata.checkpoint as Record<string, unknown>)
 			: undefined;
-	const history = Array.isArray(checkpoint?.history) ? checkpoint.history : [];
+	const entries =
+		boundary === "end" ? checkpoint?.endHistory : checkpoint?.history;
+	const history = Array.isArray(entries) ? entries : [];
 	return history
 		.filter(
 			(entry): entry is Record<string, unknown> =>
@@ -196,7 +199,12 @@ export function createRestoredCheckpointMetadata(
 		(entry) => entry.runCount <= runCount,
 	);
 	const latest = history.at(-1);
-	return latest ? { latest, history } : undefined;
+	const endHistory = readSessionCheckpointHistory(session, "end").filter(
+		(entry) => entry.runCount < runCount,
+	);
+	return latest
+		? { latest, history, ...(endHistory.length ? { endHistory } : {}) }
+		: undefined;
 }
 
 export function findCheckpointForRun(

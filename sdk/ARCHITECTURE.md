@@ -210,6 +210,10 @@ workspace-wide operations on busy sessions (for example the desktop's
 checkpoint-restore gate) depend on this: a defaulted `running` with no owning
 turn leaves such gates blocked with nothing to clear them.
 
+When checkpoints are enabled, VS Code also captures the workspace at the end
+of each root run. The edited-files strip uses these snapshots when no next-run
+boundary is available. Restore uses the start checkpoints.
+
 Starting a session that already has a run in flight joins it rather than
 replacing it: `LocalRuntimeHost.startSession` returns the live session, and a
 start that also carries a prompt is rejected so the caller queues it instead.
