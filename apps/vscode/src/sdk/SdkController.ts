@@ -5477,11 +5477,13 @@ export class Controller {
 							throw new Error("This edit now points inside the workspace. Retry to ask for approval.")
 					})
 				},
-				approveForSession: () => {
-					if (this.sessions.getSession(sessionId) !== session) return false
-					if (!this.outsideEditsApprovals.has(session)) this.outsideEditsApprovals.set(session, randomUUID())
-					return true
-				},
+				approveForSession: this.outsideEditsApprovals.has(session)
+					? undefined
+					: () => {
+							if (this.sessions.getSession(sessionId) !== session) return false
+							this.outsideEditsApprovals.set(session, randomUUID())
+							return true
+						},
 			}
 		} catch {
 			return undefined

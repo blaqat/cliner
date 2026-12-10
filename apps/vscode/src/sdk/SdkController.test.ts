@@ -1567,6 +1567,11 @@ describe("tool approval through a symlink", () => {
 			["other", newSession()],
 		])
 		const outsideEditsApprovals = new WeakMap<object, string>()
+		const diffEdits = new SdkDiffEditCoordinator({
+			getCwd: async () => cwd,
+			isBackgroundEditEnabled: () => true,
+			isSessionVisible: () => false,
+		})
 		const controller = controllerFixture({
 			task: { taskId: "thread" },
 			taskSessions: new Map<string, Context>(),
@@ -1586,11 +1591,7 @@ describe("tool approval through a symlink", () => {
 			automations: { runner: { runForThread: () => (automation ? run : undefined) } },
 			taskHistory: {},
 			postStateToWebview: vi.fn(async () => {}),
-			diffEdits: new SdkDiffEditCoordinator({
-				getCwd: async () => cwd,
-				isBackgroundEditEnabled: () => true,
-				isSessionVisible: () => false,
-			}),
+			diffEdits,
 		})
 		const contextFor = (id: string) =>
 			(controller as unknown as { getTaskSessionContext: (id: string) => Context }).getTaskSessionContext(id)
@@ -1609,6 +1610,8 @@ describe("tool approval through a symlink", () => {
 			context: contextFor("thread"),
 			contextFor,
 			approve,
+			cwd,
+			diffEdits,
 			outside,
 			controller: controller as SdkController,
 			approvalId: () => outsideEditsApprovals.get(liveSessions.get("thread")!)!,
@@ -1669,13 +1672,15 @@ describe("tool approval through a symlink", () => {
 	})
 
 	it("approves the current outside edit and queued and later writes, including a subagent's write", async () => {
-		const { context, approve, outside, controller, approvalId } = await approvalFixture(false)
-		const edit = approve("link", "editor", { path: "link/x.txt", new_text: "changed" })
+		const { context, approve, cwd, diffEdits, outside, controller, approvalId } = await approvalFixture(false)
+		const editInput = { path: "link/x.txt", old_text: "outside", new_text: "changed" }
+		const edit = approve("link", "editor", editInput)
 		await vi.waitFor(() =>
 			expect(context.interactions.getPendingDecision()?.message.canApproveOutsideEditsForSession).toBe(true),
 		)
 		const decisionId = context.interactions.getPendingDecision()!.id
-		const patch = approve("patch", "apply_patch", { input: "*** Begin Patch\n*** Add File: link/new.txt\n+x\n*** End Patch" })
+		const patchInput = { input: "*** Begin Patch\n*** Add File: link/new.txt\n+x\n*** End Patch" }
+		const patch = approve("patch", "apply_patch", patchInput)
 
 		await expect(controller.setOutsideEditsApproval("other", decisionId)).rejects.toThrow("no longer waiting")
 		expect(approvalId()).toBeUndefined()
@@ -1683,6 +1688,11 @@ describe("tool approval through a symlink", () => {
 		expect(approvalId()).toBeTruthy()
 		await expect(edit).resolves.toEqual({ approved: true })
 		await expect(patch).resolves.toEqual({ approved: true })
+		const toolContext = { agentId: "agent", iteration: 1, sessionId: "thread" }
+		await diffEdits.executeEditorTool(editInput, cwd, { ...toolContext, toolCallId: "link" })
+		await diffEdits.executeApplyPatchTool(patchInput, cwd, { ...toolContext, toolCallId: "patch" })
+		expect(await fs.readFile(path.join(outside, "x.txt"), "utf8")).toBe("changed\n")
+		expect(await fs.readFile(path.join(outside, "new.txt"), "utf8")).toBe("x")
 		await expect(approve("child", "editor", { path: path.join(outside, "y.txt") }, "thread", "child")).resolves.toEqual({
 			approved: true,
 		})
@@ -1716,7 +1726,7 @@ describe("tool approval through a symlink", () => {
 			...DEFAULT_AUTO_APPROVAL_SETTINGS,
 			actions: { ...DEFAULT_AUTO_APPROVAL_SETTINGS.actions, editFiles: false, executeSafeCommands: false },
 		}
-		const { approve, context, controller } = await approvalFixture(false, settings)
+		const { approve, context, controller, cwd, diffEdits, outside } = await approvalFixture(false, settings)
 		const input = { path: "link/x.txt", new_text: "changed" }
 		const edit = approve("external", "editor", input)
 		await vi.waitFor(() =>
@@ -1725,6 +1735,20 @@ describe("tool approval through a symlink", () => {
 		await controller.setOutsideEditsApproval("thread", context.interactions.getPendingDecision()!.id)
 		await expect(edit).resolves.toEqual({ approved: true })
 		await expect(approve("external-again", "editor", input)).resolves.toEqual({ approved: true })
+		await fs.symlink(cwd, path.join(outside, "back"), "dir")
+		expect(await asks(context, approve("back", "editor", { ...input, path: "link/back/x.txt" }))).toBe(false)
+		await fs.unlink(path.join(cwd, "link"))
+		await fs.symlink(cwd, path.join(cwd, "link"), "dir")
+		await expect(
+			diffEdits.executeEditorTool(input, cwd, {
+				sessionId: "thread",
+				agentId: "agent",
+				iteration: 1,
+				toolCallId: "external-again",
+			}),
+		).rejects.toThrow("now points inside the workspace")
+		await fs.unlink(path.join(cwd, "link"))
+		await fs.symlink(outside, path.join(cwd, "link"), "dir")
 		const command = approve("command", "run_commands", { commands: ["touch link/command.txt"] })
 		await vi.waitFor(() => expect(context.interactions.getPendingDecision()).toBeDefined())
 		expect(context.interactions.getPendingDecision()?.message.canApproveOutsideEditsForSession).toBeUndefined()

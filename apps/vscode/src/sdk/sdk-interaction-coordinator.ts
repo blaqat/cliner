@@ -41,6 +41,11 @@ export interface ToolApprovalRequest {
 	policy: { enabled?: boolean; autoApprove?: boolean; requireApproval?: boolean }
 }
 
+interface OutsideEditApproval {
+	approveIfGranted: () => boolean
+	approveForSession?: () => boolean
+}
+
 export interface SdkInteractionCoordinatorOptions {
 	messages: SdkMessageCoordinator
 	onDecisionMessage?: (agentId: string | undefined, message: ClineMessage) => void
@@ -48,12 +53,7 @@ export interface SdkInteractionCoordinatorOptions {
 	postStateToWebview: () => Promise<void>
 	getMode?: () => "plan" | "act"
 	shouldAutoApproveTool?: (request: ToolApprovalRequest) => boolean
-	getOutsideEditApproval?: (request: ToolApprovalRequest) =>
-		| {
-				approveIfGranted: () => boolean
-				approveForSession: () => boolean
-		  }
-		| undefined
+	getOutsideEditApproval?: (request: ToolApprovalRequest) => OutsideEditApproval | undefined
 	/**
 	 * Per-script approval for the `script` tool (by script, mode and user-typed runs), which
 	 * the global auto-approval toggles never govern. "allow" runs it without asking.
@@ -273,7 +273,7 @@ export class SdkInteractionCoordinator {
 
 	private async showNextToolApproval(): Promise<void> {
 		let pending = this.toolApprovalQueue.shift()
-		let outsideEditApproval: ReturnType<NonNullable<SdkInteractionCoordinatorOptions["getOutsideEditApproval"]>>
+		let outsideEditApproval: OutsideEditApproval | undefined
 		// The earlier approval may have granted access while these edits were queued.
 		while (pending) {
 			outsideEditApproval =
@@ -305,7 +305,7 @@ export class SdkInteractionCoordinator {
 			toolAskMessage.text = JSON.stringify({ ...JSON.parse(toolAskMessage.text ?? "{}"), ...pending.review })
 		const id = String(toolAskMessage.ts)
 		toolAskMessage.decisionId = id
-		if (outsideEditApproval) toolAskMessage.canApproveOutsideEditsForSession = true
+		if (outsideEditApproval?.approveForSession) toolAskMessage.canApproveOutsideEditsForSession = true
 		this.pendingApproval = {
 			id,
 			request,

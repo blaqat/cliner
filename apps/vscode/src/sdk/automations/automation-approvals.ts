@@ -17,59 +17,74 @@ function inside(root: string, candidate: string): boolean {
 	return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
 }
 
-class OutsideWorktreePathError extends Error {}
-
-/** Capture the worktree identity at approval, then recheck every existing component at execution. */
-export function worktreePathGuard(worktree: string): (candidate: string) => void {
+function captureWorktree(worktree: string) {
 	const root = realpathSync.native(worktree)
 	const identity = statSync(root)
 	if (!identity.isDirectory()) throw new Error("The automation worktree is missing.")
-	return (candidate) => {
+	const assertUnchanged = () => {
 		const currentRoot = statSync(worktree)
 		if (realpathSync.native(worktree) !== root || currentRoot.dev !== identity.dev || currentRoot.ino !== identity.ino)
 			throw new Error("The automation worktree changed. Retry the tool to ask for approval.")
+	}
+	return { root, assertUnchanged }
+}
+
+function existingRealPath(candidate: string): string | undefined {
+	try {
+		return realpathSync.native(candidate)
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+	}
+	try {
+		lstatSync(candidate)
+		// A dangling symlink is not a new file or directory.
+		throw new Error("Unresolved symlink in file path.")
+	} catch (error) {
+		if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
+		return undefined
+	}
+}
+
+/** Capture the worktree identity at approval, then recheck every existing component at execution. */
+export function worktreePathGuard(worktree: string): (candidate: string) => void {
+	const { root, assertUnchanged } = captureWorktree(worktree)
+	return (candidate) => {
+		assertUnchanged()
 		const resolved = path.resolve(worktree, candidate)
 		const volume = path.parse(resolved).root
 		let current = volume
 		let entered = false
 		for (const component of path.relative(volume, resolved).split(path.sep)) {
 			current = path.join(current, component)
-			let real: string
-			try {
-				real = realpathSync.native(current)
-			} catch (error) {
-				if ((error as NodeJS.ErrnoException).code !== "ENOENT") throw error
-				// A dangling symlink is not a new file or directory.
-				try {
-					lstatSync(current)
-					throw new Error("Unresolved symlink in automation path.")
-				} catch (missing) {
-					if ((missing as NodeJS.ErrnoException).code !== "ENOENT") throw missing
-				}
+			const real = existingRealPath(current)
+			if (real === undefined) {
 				if (entered) continue // New paths inherit their nearest existing ancestor's location.
-				throw new OutsideWorktreePathError("Automation path is outside its worktree.")
+				throw new Error("Automation path is outside its worktree.")
 			}
 			if (inside(root, real)) entered = true
-			else if (entered) throw new OutsideWorktreePathError("Automation path leaves its worktree through a symlink.")
+			else if (entered) throw new Error("Automation path leaves its worktree through a symlink.")
 		}
-		if (!entered) throw new OutsideWorktreePathError("Automation path is outside its worktree.")
+		if (!entered) throw new Error("Automation path is outside its worktree.")
 	}
 }
 
-/** Classify against all eligible roots. Filesystem errors other than being outside still require review. */
+/** A new file takes the location of its nearest existing ancestor. */
 export function outsideWorktreePaths(cwd: string, roots: string[]): (candidate: string) => boolean {
-	const guards = roots.map(worktreePathGuard)
+	const worktrees = roots.map(captureWorktree)
 	return (candidate) => {
-		const absolute = path.resolve(cwd, candidate)
-		return guards.every((guard) => {
-			try {
-				guard(absolute)
-				return false
-			} catch (error) {
-				if (!(error instanceof OutsideWorktreePathError)) throw error
-				return true
+		let current = path.resolve(cwd, candidate)
+		for (;;) {
+			const real = existingRealPath(current)
+			if (real !== undefined) {
+				return worktrees.every(({ root, assertUnchanged }) => {
+					assertUnchanged()
+					return !inside(root, real)
+				})
 			}
-		})
+			const parent = path.dirname(current)
+			if (parent === current) throw new Error("The file path has no existing parent folder.")
+			current = parent
+		}
 	}
 }
 
