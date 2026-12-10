@@ -312,31 +312,31 @@
 				"command": "cline.splitPaneRight",
 				"key": "ctrl+\\",
 				"mac": "cmd+\\",
-				"when": "focusedView == claude-dev.SidebarProvider"
+				"when": "focusedView == claude-dev.SidebarProvider && cline.paneCommand.splitRight"
 			},
 			{
 				"command": "cline.splitPaneDown",
 				"key": "ctrl+alt+\\",
 				"mac": "cmd+alt+\\",
-				"when": "focusedView == claude-dev.SidebarProvider"
+				"when": "focusedView == claude-dev.SidebarProvider && cline.paneCommand.splitDown"
 			},
 			{
 				"command": "cline.closePane",
 				"key": "ctrl+alt+w",
 				"mac": "cmd+alt+w",
-				"when": "focusedView == claude-dev.SidebarProvider"
+				"when": "focusedView == claude-dev.SidebarProvider && cline.paneCommand.closePane"
 			},
 			{
 				"command": "cline.focusNextPane",
 				"key": "ctrl+alt+right",
 				"mac": "cmd+alt+right",
-				"when": "focusedView == claude-dev.SidebarProvider"
+				"when": "focusedView == claude-dev.SidebarProvider && cline.paneCommand.focusNextPane"
 			},
 			{
 				"command": "cline.focusPreviousPane",
 				"key": "ctrl+alt+left",
 				"mac": "cmd+alt+left",
-				"when": "focusedView == claude-dev.SidebarProvider"
+				"when": "focusedView == claude-dev.SidebarProvider && cline.paneCommand.focusPreviousPane"
 			}
 		],
 		"menus": {
@@ -429,6 +429,26 @@
 				{
 					"command": "cline.abortGitCommitMessage",
 					"when": "config.git.enabled && cline.isGeneratingCommit"
+				},
+				{
+					"command": "cline.splitPaneRight",
+					"when": "cline.paneCommand.splitRight"
+				},
+				{
+					"command": "cline.splitPaneDown",
+					"when": "cline.paneCommand.splitDown"
+				},
+				{
+					"command": "cline.closePane",
+					"when": "cline.paneCommand.closePane"
+				},
+				{
+					"command": "cline.focusNextPane",
+					"when": "cline.paneCommand.focusNextPane"
+				},
+				{
+					"command": "cline.focusPreviousPane",
+					"when": "cline.paneCommand.focusPreviousPane"
 				}
 			]
 		},

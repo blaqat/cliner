@@ -7,6 +7,7 @@ import { disableCurrentDirectoryExecutableSearch } from "@cline/shared"
 import * as vscode from "vscode"
 import { Logger } from "@/shared/services/Logger"
 import { applyTopBarButtons, registerTopBarContextSetter } from "./core/controller/state/topBarButtonsContext"
+import { registerPaneCommandContextSetter } from "./core/controller/ui/setPaneCommandsAvailable"
 import { sendAccountButtonClickedEvent } from "./core/controller/ui/subscribeToAccountButtonClicked"
 import { sendChatButtonClickedEvent } from "./core/controller/ui/subscribeToChatButtonClicked"
 import { sendHistoryButtonClickedEvent } from "./core/controller/ui/subscribeToHistoryButtonClicked"
@@ -103,6 +104,8 @@ export async function activate(context: vscode.ExtensionContext) {
 	// Title-bar buttons hidden in Settings › Layout: each has a `when` clause on a context key.
 	registerTopBarContextSetter((key, value) => vscode.commands.executeCommand("setContext", key, value))
 	applyTopBarButtons(webview.controller.stateManager.getGlobalSettingsKey("topBarHiddenButtons"))
+	// Pane keybindings claim their keys only while the webview's panes can use them.
+	registerPaneCommandContextSetter((key, value) => vscode.commands.executeCommand("setContext", key, value))
 
 	// 5. Register services and commands specific to VS Code
 	// Initialize hook discovery cache for performance optimization

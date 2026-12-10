@@ -1,13 +1,12 @@
-import { Empty, EmptyRequest } from "@shared/proto/cline/common"
+import { Empty } from "@shared/proto/cline/common"
+import type { CancelTaskRequest } from "@shared/proto/cline/task"
 import { Controller } from ".."
 
 /**
- * Cancel the currently running task
- * @param controller The controller instance
- * @param _request The empty request
- * @returns Empty response
+ * Cancel the currently running task. A request naming a thread stops that thread only: the host
+ * refuses it when another thread is focused, and never stops whatever focus moved to meanwhile.
  */
-export async function cancelTask(controller: Controller, _request: EmptyRequest): Promise<Empty> {
-	await controller.cancelTask()
+export async function cancelTask(controller: Controller, request: CancelTaskRequest): Promise<Empty> {
+	await controller.cancelTask(request.taskId || undefined)
 	return Empty.create()
 }

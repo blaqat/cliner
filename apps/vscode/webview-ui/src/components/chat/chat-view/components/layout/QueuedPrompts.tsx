@@ -31,9 +31,11 @@ function queueSummary(items: QueuedPrompt[]): string {
 
 interface QueuedPromptsProps {
 	items?: QueuedPrompt[]
+	/** The queue's own thread: Interject now goes there, never to a thread focused since. */
+	threadId?: string
 }
 
-export function QueuedPrompts({ items = [] }: QueuedPromptsProps) {
+export function QueuedPrompts({ items = [], threadId }: QueuedPromptsProps) {
 	const [cancellingIds, setCancellingIds] = useState<Set<string>>(() => new Set())
 
 	if (items.length === 0) {
@@ -59,7 +61,7 @@ export function QueuedPrompts({ items = [] }: QueuedPromptsProps) {
 	const interjectQueuedPrompt = (item: QueuedPrompt) => {
 		setCancellingIds((current) => new Set(current).add(item.id))
 		TaskServiceClient.cancelQueuedPrompt(StringRequest.create({ value: item.id }))
-			.then(() => TaskServiceClient.interjectPrompt(InterjectPromptRequest.create({ text: item.prompt })))
+			.then(() => TaskServiceClient.interjectPrompt(InterjectPromptRequest.create({ text: item.prompt, taskId: threadId })))
 			.catch((error) => {
 				console.error("Failed to interject queued prompt:", error)
 			})

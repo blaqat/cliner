@@ -72,6 +72,8 @@ export async function startAside({ text = "", images = [], files = [], ...reques
 			} else {
 				await TaskServiceClient.askResponse(
 					AskResponseRequest.create({
+						// The side thread just opened: never whatever focus moved to meanwhile.
+						taskId: asideId,
 						responseType: "messageResponse",
 						text: text.trim(),
 						images,

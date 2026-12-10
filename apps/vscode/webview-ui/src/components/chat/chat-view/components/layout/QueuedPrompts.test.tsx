@@ -43,15 +43,18 @@ describe("QueuedPrompts", () => {
 		interjectPromptMock.mockResolvedValue({})
 	})
 
-	it("interjects a queued prompt now: removes it from the queue, then interjects", async () => {
-		render(<QueuedPrompts items={queuedPrompts} />)
+	it("interjects a queued prompt now into its own thread: removes it from the queue, then interjects", async () => {
+		render(<QueuedPrompts items={queuedPrompts} threadId="t1" />)
 
 		const interjectButtons = screen.getAllByRole("button", { name: "Interject now" })
 		fireEvent.click(interjectButtons[0])
 
 		expect(cancelQueuedPromptMock).toHaveBeenCalledWith({ value: "prompt-1" })
 		await waitFor(() =>
-			expect(interjectPromptMock).toHaveBeenCalledWith(expect.objectContaining({ text: "First queued message" })),
+			// Named: the host refuses it if another thread took focus meanwhile.
+			expect(interjectPromptMock).toHaveBeenCalledWith(
+				expect.objectContaining({ text: "First queued message", taskId: "t1" }),
+			),
 		)
 		// Attachments are not exposed by the queue, so those prompts can't be interjected from here.
 		expect(interjectButtons[1]).toBeDisabled()

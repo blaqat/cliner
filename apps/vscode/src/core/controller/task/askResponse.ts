@@ -2,6 +2,7 @@ import { normalizeProvenance } from "@shared/composer-provenance"
 import { Empty } from "@shared/proto/cline/common"
 import { AskResponseRequest } from "@shared/proto/cline/task"
 import { Logger } from "@/shared/services/Logger"
+import { THREAD_NOT_FOCUSED } from "@/shared/thread-focus"
 import { ClineAskResponse } from "../../../shared/WebviewMessage"
 import { Controller } from ".."
 
@@ -27,7 +28,10 @@ export async function askResponse(controller: Controller, request: AskResponseRe
 			))
 		)
 			return Empty.create()
-		if (!controller.task || (request.taskId && controller.task.taskId !== request.taskId)) {
+		// A response named its thread (a pane's Send or approval): another thread focused by now must
+		// never receive it. Rejecting returns the draft to the composer that sent it.
+		if (request.taskId && controller.task?.taskId !== request.taskId) throw new Error(THREAD_NOT_FOCUSED)
+		if (!controller.task) {
 			Logger.warn("askResponse: No active task to receive response")
 			return Empty.create()
 		}

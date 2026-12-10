@@ -29,7 +29,8 @@ service TaskService {
   // Sends the thread the exact comments to post to the PR.
   rpc postWalkthroughRoundup(StringRequest) returns (String);
   // Cancels the currently running task
-  rpc cancelTask(EmptyRequest) returns (Empty);
+  // With task_id, the host stops that thread only: a request from a pane never stops another pane's thread.
+  rpc cancelTask(CancelTaskRequest) returns (Empty);
   // Cancels a queued prompt by ID
   rpc cancelQueuedPrompt(StringRequest) returns (Empty);
   // Cancels the currently running background command
@@ -125,6 +126,12 @@ message ForkTaskAtRequest {
   Metadata metadata = 1;
   string task_id = 2;
   int64 message_ts = 3;
+}
+
+message CancelTaskRequest {
+  Metadata metadata = 1;
+  // The thread to stop; the host refuses when another thread is focused by then. Empty = the focused thread.
+  optional string task_id = 2;
 }
 
 message InterjectPromptRequest {

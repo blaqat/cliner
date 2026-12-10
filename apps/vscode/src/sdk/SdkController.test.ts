@@ -3394,3 +3394,157 @@ describe("SdkController watched threads (side threads and panes)", () => {
 		expect(after.key).not.toBe(firstKey)
 	})
 })
+
+describe("SdkController pane actions reach only their own thread", () => {
+	it("Stop stops the thread it came from even when focus moves while the host looks it up (race)", async () => {
+		let release!: () => void
+		const lookup = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		const stopBackgroundThread = vi.fn(async () => {})
+		const controller = {
+			task: { taskId: "a" } as { taskId: string },
+			automations: { runner: { stop: vi.fn() } },
+			automationForThread: vi.fn(async () => {
+				await lookup
+				return undefined
+			}),
+			stopBackgroundThread,
+			turnStateTracker: { set: vi.fn() },
+			taskControl: { cancelTask: vi.fn() },
+			configuredDeferredSends: new Map(),
+		}
+		const stopping = SdkController.prototype.cancelTask.call(controller as never)
+		// Pane B takes focus while A's Stop is still looking A up.
+		controller.task = { taskId: "b" }
+		release()
+		await stopping
+		expect(controller.automationForThread).toHaveBeenCalledWith("a")
+		expect(stopBackgroundThread).toHaveBeenCalledWith("a")
+		// B keeps running.
+		expect(controller.taskControl.cancelTask).not.toHaveBeenCalled()
+		expect(controller.turnStateTracker.set).not.toHaveBeenCalled()
+	})
+
+	it("refuses a Stop that names a thread no longer focused", async () => {
+		const controller = {
+			task: { taskId: "b" },
+			automations: undefined,
+			taskControl: { cancelTask: vi.fn() },
+			turnStateTracker: { set: vi.fn() },
+		}
+		await expect(SdkController.prototype.cancelTask.call(controller as never, "a")).rejects.toThrow("isn't the focused one")
+		expect(controller.taskControl.cancelTask).not.toHaveBeenCalled()
+	})
+
+	it("refuses a send whose thread lost focus during the automation lookup instead of dropping it silently (race)", async () => {
+		let release!: () => void
+		const lookup = new Promise<void>((resolve) => {
+			release = resolve
+		})
+		const controller = {
+			task: { taskId: "a", taskState: {} } as { taskId: string; taskState: object },
+			submitAutomationResponse: vi.fn(async () => {
+				await lookup
+				return false
+			}),
+		}
+		const sending = SdkController.prototype.askResponse.call(controller as never, "for a")
+		controller.task = { taskId: "b", taskState: {} }
+		release()
+		await expect(sending).rejects.toThrow("isn't the focused one")
+	})
+})
+
+describe("SdkController pane thread views carry the thread's own composer and child decisions", () => {
+	const message = (ts: number, text: string, seq?: number): ClineMessage => ({ ts, type: "say", say: "text", text, seq })
+
+	function controllerWith(overrides: Record<string, unknown>) {
+		const controller = Object.create(SdkController.prototype)
+		Object.assign(controller, {
+			watchedPaneThreads: new Set<string>(),
+			paneWindows: new Map(),
+			savedPaneViews: new Map(),
+			livePaneViews: new Map(),
+			taskSessions: new Map(),
+			sessions: { getSession: () => undefined, sessionStatuses: {} },
+			postStateToWebview: vi.fn(async () => {}),
+			...overrides,
+		})
+		return controller
+	}
+
+	it("a parent thread in a pane gets its subagents' pending decisions, and its own mode", async () => {
+		const question = { ts: 5, type: "ask", ask: "followup", text: "Which?" } as ClineMessage
+		const rows = [message(1, "task", 1)]
+		const controller = controllerWith({
+			subagentThreads: new Map([["child", { id: "child", parentTaskId: "parent", agentId: "a1", task: "Look around" }]]),
+			taskSessions: new Map([
+				[
+					"parent",
+					{
+						mode: "plan",
+						task: { messageStateHandler: { getClineMessages: () => rows } },
+						turn: { get: () => ({ phase: "streaming", seq: 1 }) },
+						interactions: {
+							getPendingDecisions: () => [{ id: "d1", agentId: "a1", kind: "question", message: question }],
+						},
+					},
+				],
+			]),
+			taskHistory: { revision: 1, getClineMessages: async () => [], getTaskMode: async () => undefined },
+			stateManager: {
+				getGlobalSettingsKey: () => "act",
+				getGlobalStateKey: () => undefined,
+				getApiConfiguration: () => ({}),
+			},
+		})
+		controller.watchPaneThreads(["parent"])
+		const [view] = await controller.buildPaneThreadViews()
+		expect(view.pendingSubagentDecisions).toEqual([
+			{ taskId: "child", name: "Look around", kind: "question", message: question },
+		])
+		expect(view.composer?.mode).toBe("plan")
+	})
+
+	it("an unchanged live thread isn't rebuilt (no row copy, no queue read); unwatching drops it", async () => {
+		const rows = [message(1, "task", 1)]
+		const pendingPrompts = vi.fn(async () => [])
+		const controller = controllerWith({
+			taskSessions: new Map([
+				[
+					"t",
+					{
+						task: { messageStateHandler: { getClineMessages: () => rows } },
+						turn: { get: () => ({ phase: "completed", seq: 1 }) },
+					},
+				],
+			]),
+			sessions: {
+				getSession: () => ({ sessionId: "t", isRunning: false, sdkHost: { pendingPrompts } }),
+				sessionStatuses: {},
+			},
+			taskHistory: { revision: 1, getClineMessages: async () => [] },
+		})
+		controller.watchPaneThreads(["t"])
+		const [first] = await controller.buildPaneThreadViews()
+		const [again] = await controller.buildPaneThreadViews()
+		expect(again).toBe(first)
+		expect(pendingPrompts).not.toHaveBeenCalled()
+		rows.push(message(2, "more", 2))
+		const [after] = await controller.buildPaneThreadViews()
+		expect(after).not.toBe(first)
+		controller.watchPaneThreads([])
+		expect(controller.livePaneViews.size).toBe(0)
+		expect(controller.paneWindows.size).toBe(0)
+	})
+
+	it("a saved thread's window lets go of the rows before it", async () => {
+		const long = Array.from({ length: 250 }, (_, index) => message(index + 1, `row ${index}`))
+		const controller = controllerWith({ taskHistory: { revision: 1, getClineMessages: async () => long } })
+		controller.watchPaneThreads(["saved"])
+		await controller.buildPaneThreadViews()
+		const window = controller.paneWindows.get("saved")
+		expect(window.prefix).toBeUndefined()
+	})
+})

@@ -148,6 +148,7 @@ import { fetch } from "@/shared/net"
 import { ShowMessageRequest, ShowMessageType } from "@/shared/proto/host/window"
 import { Logger } from "@/shared/services/Logger"
 import { resolveDataDirFromEnv } from "@/shared/storage/storage-context"
+import { THREAD_NOT_FOCUSED } from "@/shared/thread-focus"
 import { isClineManagedProvider } from "@/shared/utils/cline"
 import { getCurrentBranch } from "@/utils/git-worktree"
 import { arePathsEqual, getDesktopDir } from "@/utils/path"
@@ -374,6 +375,41 @@ interface TaskSessionContext {
 	apiSelection?: TaskApiSelection
 	/** Requested changes waiting for an idle session rebuild. */
 	pendingApiSelection?: TaskApiSelection
+}
+
+/**
+ * The child approvals and questions waiting on the user that belong to `threadId`'s run (a
+ * subagent's own, or a parent's children): the focused view's, and each pane thread's.
+ */
+function pendingSubagentDecisionsFor(
+	subagentThreads: ReadonlyMap<string, HistoryItem & { agentId?: string; runtimeOwnerTaskId?: string }> | undefined,
+	taskSessions:
+		| ReadonlyMap<
+				string,
+				{
+					interactions?: {
+						getPendingDecisions?: () => { agentId?: string; kind: "approval" | "question"; message: ClineMessage }[]
+					}
+				}
+		  >
+		| undefined,
+	threadId: string | undefined,
+): NonNullable<ExtensionState["pendingSubagentDecisions"]> {
+	const decisions: NonNullable<ExtensionState["pendingSubagentDecisions"]> = []
+	if (!threadId) return decisions
+	const child = subagentThreads?.get(threadId)
+	const owner = child ? (child.runtimeOwnerTaskId ?? child.parentTaskId) : threadId
+	const interactions = owner ? taskSessions?.get(owner)?.interactions : undefined
+	for (const pending of interactions?.getPendingDecisions?.() ?? []) {
+		const item = Array.from(subagentThreads?.values() ?? []).find(
+			(item) =>
+				(item.runtimeOwnerTaskId ?? item.parentTaskId) === owner &&
+				item.agentId === pending.agentId &&
+				(!child || item.id === child.id || item.parentTaskId === child.id),
+		)
+		if (item) decisions.push({ taskId: item.id, name: item.task, kind: pending.kind, message: pending.message })
+	}
+	return decisions
 }
 
 /** An armed next-message pick is what the composer should show until that message has gone. */
@@ -3020,6 +3056,7 @@ export class Controller {
 		this.watchedPaneThreads = new Set(ids.filter(Boolean))
 		for (const id of this.paneWindows.keys()) if (!this.watchedPaneThreads.has(id)) this.paneWindows.delete(id)
 		for (const id of this.savedPaneViews.keys()) if (!this.watchedPaneThreads.has(id)) this.savedPaneViews.delete(id)
+		for (const id of this.livePaneViews?.keys() ?? []) if (!this.watchedPaneThreads.has(id)) this.livePaneViews.delete(id)
 		void this.postStateToWebview()
 	}
 
@@ -3037,20 +3074,94 @@ export class Controller {
 		return views
 	}
 
+	/**
+	 * A pane thread's own composer, as the focused view would show it there: its mode, its model
+	 * pick (a loaded thread's, else what its history says) and the models its session runs.
+	 */
+	private async paneComposer(id: string): Promise<NonNullable<PaneThreadView["composer"]>> {
+		const context = this.taskSessions.get(id)
+		const session = this.sessions.getSession(id)
+		const mode: Mode =
+			context?.mode ??
+			(await this.taskHistory.getTaskMode?.(id).catch(() => undefined)) ??
+			this.stateManager.getGlobalSettingsKey("mode") ??
+			"act"
+		const liveSelection = session ? (context?.apiSelection ?? session.apiSnapshot?.selection) : undefined
+		let selection = context?.pendingApiSelection ?? liveSelection ?? context?.apiSelection
+		if (!selection) {
+			const item = await this.taskHistory.findHistoryItem?.(id).catch(() => undefined)
+			if (item)
+				selection = {
+					...captureTaskApiSelection(this.stateManager),
+					...resolveTaskApiSelection(this.stateManager, item, mode),
+				}
+		}
+		const nextMessagePick = this.configuredNextMessageSelections?.peek(id, mode)
+		return {
+			mode,
+			composerApiSelection: withNextMessagePick(selection, nextMessagePick, mode),
+			composerNextMessageOnly: !!nextMessagePick,
+			composerApiConfiguration: selection
+				? resolveApiConfigurationForTaskSelection(
+						this.stateManager,
+						this.stateManager.getApiConfiguration(),
+						mode,
+						selection,
+					)
+				: undefined,
+			focusedSessionModels: focusedModelsFromSnapshot(session?.apiSnapshot, liveSelection),
+		}
+	}
+
+	/** A live pane thread's last view and the cheap key it was built for: unchanged, it isn't built again. */
+	private livePaneViews = new Map<string, { quickKey: string; view: PaneThreadView }>()
+
 	private async buildPaneThreadView(id: string, revision: number | undefined): Promise<PaneThreadView | undefined> {
 		const context = this.taskSessions.get(id)
 		const child = this.subagentThreads?.get(id)
 		const live = !!context || !!child
 		const saved = live ? undefined : this.savedPaneViews.get(id)
 		if (saved && saved.revision === revision) return saved.view
-		let rows = context?.task.messageStateHandler.getClineMessages() ?? (await this.taskHistory.getClineMessages(id))
-		if (!rows?.length) return undefined
+		const liveRows = context?.task.messageStateHandler.getClineMessages()
 		let turnState: TurnState | undefined = context?.turn.get()
+		// A subagent's pending approval or question lives with its parent's run, as in the focused view.
+		const owner = child ? this.taskSessions.get(child.runtimeOwnerTaskId ?? child.parentTaskId ?? "") : undefined
+		const decision = child ? owner?.interactions.getPendingDecision(child.agentId ?? "") : undefined
+		const pendingSubagentDecisions = pendingSubagentDecisionsFor(this.subagentThreads, this.taskSessions, id)
+		const session = this.sessions.getSession(id)
+		const window = this.paneWindows.get(id)
+		const last = liveRows?.[liveRows.length - 1]
+		// A row updated in place gets a newer seq: the newest one says whether any row changed.
+		let maxSeq = 0
+		for (const row of liveRows ?? []) if ((row.seq ?? 0) > maxSeq) maxSeq = row.seq ?? 0
+		// What can change a live view, read without copying its rows or asking the session anything.
+		const quickKey = live
+			? [
+					liveRows?.length ?? 0,
+					maxSeq,
+					last?.ts,
+					last?.text?.length ?? 0,
+					last?.partial ? 1 : 0,
+					turnState?.phase,
+					turnState?.seq,
+					turnState?.anchorTs,
+					window?.exportFocus()?.beforeTs,
+					decision ? `${decision.id}:${decision.kind}` : "",
+					child ? (this.sessions.sessionStatuses[id] ?? "") : "",
+					pendingSubagentDecisions.map((entry) => `${entry.taskId}:${entry.kind}:${entry.message.ts}`).join(","),
+					session?.isRunning ? 1 : 0,
+					context?.mode,
+					context?.apiSelection ? JSON.stringify(context.apiSelection) : "",
+					context?.pendingApiSelection ? JSON.stringify(context.pendingApiSelection) : "",
+				].join(":")
+			: ""
+		const previous = live ? this.livePaneViews?.get(id) : undefined
+		// A running session's queue isn't in its rows: it's read again while the session runs.
+		if (previous && previous.quickKey === quickKey && !session?.isRunning) return previous.view
+		let rows = liveRows ?? (await this.taskHistory.getClineMessages(id))
+		if (!rows?.length) return undefined
 		let subagentView: PaneThreadView["subagentView"] = null
 		if (child) {
-			// A subagent's pending approval or question lives with its parent's run, as in the focused view.
-			const owner = this.taskSessions.get(child.runtimeOwnerTaskId ?? child.parentTaskId ?? "")
-			const decision = owner?.interactions.getPendingDecision(child.agentId ?? "")
 			if (decision) {
 				rows = [...rows.filter((message) => message.ts !== decision.message.ts), decision.message]
 				turnState = {
@@ -3066,37 +3177,33 @@ export class Controller {
 				pendingDecision: decision?.kind,
 			}
 		}
-		let window = this.paneWindows.get(id)
-		if (!window) {
-			window = new TranscriptWindow()
-			this.paneWindows.set(id, window)
+		let paneWindow = window
+		if (!paneWindow) {
+			paneWindow = new TranscriptWindow()
+			this.paneWindows.set(id, paneWindow)
 		}
-		const projected = window.project(id, rows)
-		const session = this.sessions.getSession(id)
-		const queuedPrompts: QueuedPrompt[] = session
+		const projected = paneWindow.project(id, rows)
+		// A saved thread's rows are read again on the next history change: keep only the window.
+		if (!live) paneWindow.forgetRows()
+		const queuedPrompts: QueuedPrompt[] = session?.isRunning
 			? await Promise.resolve()
 					.then(() => session.sdkHost.pendingPrompts("list", { sessionId: session.sessionId }))
 					.catch(() => [])
 			: []
-		const last = rows[rows.length - 1]
-		let maxSeq = 0
-		for (const row of rows) if ((row.seq ?? 0) > maxSeq) maxSeq = row.seq ?? 0
+		// Best effort: without it the pane shows the window's composer.
+		const composer = await this.paneComposer(id).catch(() => undefined)
+		const composerKey = composer
+			? `${composer.mode}:${JSON.stringify(composer.composerApiSelection ?? null)}:${composer.composerNextMessageOnly ? 1 : 0}`
+			: ""
 		const key = live
 			? [
 					"live",
-					rows.length,
-					maxSeq,
-					last?.ts,
-					last?.text?.length ?? 0,
-					last?.partial ? 1 : 0,
-					turnState?.phase,
-					turnState?.seq,
-					turnState?.anchorTs,
+					quickKey,
 					projected.transcriptWindow.start,
 					queuedPrompts.map((prompt) => prompt.id).join(","),
-					subagentView ? `${subagentView.status}:${subagentView.pendingDecision ?? ""}` : "",
+					composerKey,
 				].join(":")
-			: `saved:${revision}:${rows.length}:${projected.transcriptWindow.start}`
+			: `saved:${revision}:${rows.length}:${projected.transcriptWindow.start}:${composerKey}`
 		const view: PaneThreadView = {
 			id,
 			key,
@@ -3105,9 +3212,16 @@ export class Controller {
 			turnState,
 			queuedPrompts,
 			subagentView,
+			composer,
+			pendingSubagentDecisions,
 		}
-		if (live) this.savedPaneViews.delete(id)
-		else if (revision !== undefined) this.savedPaneViews.set(id, { revision, view })
+		if (live) {
+			this.savedPaneViews.delete(id)
+			this.livePaneViews?.set(id, { quickKey, view })
+		} else {
+			this.livePaneViews?.delete(id)
+			if (revision !== undefined) this.savedPaneViews.set(id, { revision, view })
+		}
 		return view
 	}
 
@@ -3855,10 +3969,19 @@ export class Controller {
 		await this.taskStart.reinitExistingTaskFromId(taskId)
 	}
 
-	async cancelTask(): Promise<void> {
-		const automation = this.automations && (await this.focusedAutomation())
+	/**
+	 * Stops the focused thread's turn. The thread is the one focused when the request arrived (or
+	 * `requestedTaskId`, refused when another thread is focused by then): if focus moves while this
+	 * looks the thread up, that thread still stops and the newly focused one keeps running.
+	 */
+	async cancelTask(requestedTaskId?: string): Promise<void> {
+		const id = this.task?.taskId
+		if (requestedTaskId && id !== requestedTaskId) throw new Error(THREAD_NOT_FOCUSED)
+		const automation = this.automations && id ? await this.automationForThread(id) : undefined
 		if (automation) return this.automations.runner.stop(automation.runId)
-		const child = this.subagentThreads?.get(this.task?.taskId ?? "")
+		// Focus moved during the lookup: stop the thread that asked, never the one now focused.
+		if (id && this.task?.taskId !== id) return this.stopBackgroundThread(id)
+		const child = this.subagentThreads?.get(id ?? "")
 		if (child?.parentTaskId) {
 			await this.stopSubagent(child.runtimeOwnerTaskId ?? child.parentTaskId, child.id)
 			return
@@ -3867,7 +3990,6 @@ export class Controller {
 		// turn land on the wrong side of the UI mode. (Full fence-before-abort epoch bump lands
 		// in S6; this sets the authoritative phase now.)
 		this.turnStateTracker.set("resumable")
-		const id = this.task?.taskId
 		if (id) this.configuredDeferredSends.delete(id)
 		if (this.cloud?.cancelPendingStartFor(this.task)) {
 			// The sandbox never started and its record is being deleted, so there is
@@ -3981,7 +4103,8 @@ export class Controller {
 			(await this.submitAutomationResponse?.(taskId, { text: prompt ?? "", images, files, provenance }, decisionId))
 		)
 			return
-		if (this.task?.taskId !== taskId) return
+		// Focus moved while this looked the thread up: the response was for the thread that asked.
+		if (this.task?.taskId !== taskId) throw new Error(THREAD_NOT_FOCUSED)
 		const child = this.subagentThreads?.get(this.task?.taskId ?? "")
 		const ownerId = child ? (child.runtimeOwnerTaskId ?? child.parentTaskId) : this.task?.taskId
 		const ownerInteractions = ownerId ? this.taskSessions?.get(ownerId)?.interactions : undefined
@@ -7318,22 +7441,11 @@ export class Controller {
 						.get(child.runtimeOwnerTaskId ?? child.parentTaskId ?? "")
 						?.interactions.getPendingDecision(child.agentId ?? "")
 				: ownerInteractions?.getPendingDecision?.()
-			const pendingSubagentDecisions: NonNullable<ExtensionState["pendingSubagentDecisions"]> = []
-			for (const pending of ownerInteractions?.getPendingDecisions?.() ?? []) {
-				const item = Array.from(this.subagentThreads?.values() ?? []).find(
-					(item) =>
-						(item.runtimeOwnerTaskId ?? item.parentTaskId) === focusedOwner &&
-						item.agentId === pending.agentId &&
-						(!child || item.id === child.id || item.parentTaskId === child.id),
-				)
-				if (item)
-					pendingSubagentDecisions.push({
-						taskId: item.id,
-						name: item.task,
-						kind: pending.kind,
-						message: pending.message,
-					})
-			}
+			const pendingSubagentDecisions = pendingSubagentDecisionsFor(
+				this.subagentThreads,
+				this.taskSessions,
+				snapshotTask?.taskId,
+			)
 			const childDecisionStatuses = Object.fromEntries(
 				Array.from(this.subagentThreads?.values() ?? [])
 					.filter(

@@ -64,6 +64,16 @@ export interface PaneThreadView {
 	turnState?: TurnState
 	queuedPrompts?: QueuedPrompt[]
 	subagentView?: ExtensionState["subagentView"]
+	/** The thread's own composer: its mode, model pick and the models its session runs. */
+	composer?: {
+		mode?: ExtensionState["mode"]
+		composerApiSelection?: ExtensionState["composerApiSelection"]
+		composerApiConfiguration?: ExtensionState["composerApiConfiguration"]
+		composerNextMessageOnly?: boolean
+		focusedSessionModels?: ExtensionState["focusedSessionModels"]
+	}
+	/** Its subagents' approvals and questions waiting on the user, with inline controls in the pane. */
+	pendingSubagentDecisions?: ExtensionState["pendingSubagentDecisions"]
 }
 
 /** See {@link ExtensionState.deletedOpenThread}. */

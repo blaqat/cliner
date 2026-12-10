@@ -111,7 +111,11 @@ export function SubagentUpdateRow({ text, message }: { text: string; message?: C
 					onClick={() => {
 						setSending(true)
 						TaskServiceClient.askResponse(
-							AskResponseRequest.create({ responseType: "messageResponse", text: SEND_NOW_TEXT }),
+							AskResponseRequest.create({
+								responseType: "messageResponse",
+								text: SEND_NOW_TEXT,
+								taskId: currentTaskItem?.id,
+							}),
 						)
 							.catch((error) => console.error("Failed to send now:", error))
 							.finally(() => setSending(false))

@@ -46,4 +46,22 @@ describe("askResponse", () => {
 			} as unknown as AskResponseRequest),
 		).rejects.toThrow("has ended")
 	})
+	it("refuses a response for a thread that isn't focused any more, without touching the focused one", async () => {
+		const handleWebviewAskResponse = vi.fn()
+		const controller = {
+			task: { taskId: "b", handleWebviewAskResponse },
+			submitAutomationResponse: vi.fn(async () => false),
+		} as unknown as Controller
+		await expect(
+			askResponse(controller, {
+				taskId: "a",
+				responseType: "yesButtonClicked",
+				text: "",
+				images: [],
+				files: [],
+				decisionId: "",
+			} as unknown as AskResponseRequest),
+		).rejects.toThrow("isn't the focused one")
+		expect(handleWebviewAskResponse).not.toHaveBeenCalled()
+	})
 })

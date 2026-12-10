@@ -340,6 +340,9 @@ service UiService {
   // Pane commands from the command palette or their keybindings: "splitRight", "splitDown",
   // "closePane", "focusNextPane" or "focusPreviousPane".
   rpc subscribeToPaneCommand(EmptyRequest) returns (stream String);
+  // The pane commands that would do something now. Their keybindings apply only then, so
+  // VS Code's own command runs otherwise (Classic, one pane, the 4-pane limit).
+  rpc setPaneCommandsAvailable(PaneCommandsRequest) returns (Empty);
 
   // Returns the HTML for the webview index page. This is only used by external clients, not by the vscode webview.
   rpc getWebviewHtml(EmptyRequest) returns (String);
@@ -371,4 +374,10 @@ message OpenMessageEvent {
   // Row anchor (see ResolveMessageLinkRequest): tool call id or sibling ordinal.
   optional string tool_call_id = 4;
   optional int32 block = 5;
+}
+
+message PaneCommandsRequest {
+  Metadata metadata = 1;
+  // Any of "splitRight", "splitDown", "closePane", "focusNextPane", "focusPreviousPane".
+  repeated string commands = 2;
 }

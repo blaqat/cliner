@@ -152,6 +152,14 @@ export class TranscriptWindow {
 		return this.focus && { ...this.focus }
 	}
 
+	/**
+	 * Lets go of the rows before the window (kept to tell whether they changed). A saved thread's
+	 * rows are read again whenever its history changes, so keeping them only holds memory.
+	 */
+	forgetRows(): void {
+		this.prefix = undefined
+	}
+
 	/** Starts from pages another window loaded (see {@link exportFocus}). */
 	importFocus(focus: { threadId: string; beforeTs?: number } | undefined): void {
 		this.focus = focus && { ...focus }
