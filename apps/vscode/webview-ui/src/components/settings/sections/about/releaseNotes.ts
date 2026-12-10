@@ -27,7 +27,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "test builds fork.64–85",
+		builds: "test builds fork.64–86",
 		date: "2026-12-10",
 		features: [
 			{
@@ -75,7 +75,8 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 				notes: [
 					"Each response ends with the files it changed, with lines added and removed. Click one for its diff, or Open all",
 					"Prompts sent in Ask are yellow; Act prompts stay blue",
-					"Open in split (right-click a thread, tab, task, subagent or note) shows it beside the main view, with Open here and Close. Settings › Layout can open /side in the split too",
+					"Panes: up to 4 side by side or stacked, each with its own thread, task or note page. The focused pane has a border; the others stay live, and clicking into one (or sending, or approving there) focuses it. Drag a pane's header to move it, or use its ⋯ menu",
+					"Open in new pane is on the right-click menu of threads, tabs, tasks, subagents and notes. Settings › Layout can open /side in a new pane",
 					"The pinned prompt at the top is the prompt of the reply you're reading, shown with its markdown",
 				],
 			},
@@ -166,6 +167,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"Edits outside the thread's folder can be approved for the rest of the session, with Turn off in the chat",
 					"Picking a note in search opens its note page",
 					"Copying a reply that is just a code block copies the code without the ``` fences",
+					"The Preview / Edit switch's labels are centered",
 					"A prompt you send after switching Ask/Act no longer comes back into the composer, and quotes and message tags go along when the switch sends it",
 					"Azure keys reach the model list and connection test, and API Management keys can go in their own header",
 					"A reply that comes back as reasoning only is asked for its answer once, then explained instead of ending silently",
