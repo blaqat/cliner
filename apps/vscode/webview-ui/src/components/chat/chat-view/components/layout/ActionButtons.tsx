@@ -3,8 +3,9 @@ import type { Mode } from "@shared/storage/types"
 import { VSCodeButton } from "@vscode/webview-ui-toolkit/react"
 import type React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { APPROVE_OUTSIDE_EDITS_LABEL, approveOutsideEditsForSession } from "@/components/chat/OutsideEditsApproval"
 import { useExtensionState } from "../../../../../context/ExtensionStateContext"
-import { type ButtonActionType, getButtonConfigFromState } from "../../shared/buttonConfig"
+import { type ButtonActionType, getButtonConfigFromState, getTurnStateMessage } from "../../shared/buttonConfig"
 import type { ButtonActionInvocation, ChatState, DraftSnapshot, MessageHandlers } from "../../types/chatTypes"
 
 function createActionInvocation(action: ButtonActionType, getDraftSnapshot: () => DraftSnapshot): ButtonActionInvocation {
@@ -40,7 +41,8 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 	hideButtons,
 }) => {
 	const { getDraftSnapshot, setSendingDisabled } = chatState
-	const { turnState, foregroundCommandRunning, oneViewEnabled } = useExtensionState()
+	const { turnState, foregroundCommandRunning, oneViewEnabled, currentTaskItem } = useExtensionState()
+	const [failedOutsideApproval, setFailedOutsideApproval] = useState<string>()
 
 	// Tracks the ask the user last acted on. Clicking a footer button latches this so the
 	// buttons disable immediately (and survive the trailing bookkeeping re-renders before the
@@ -84,7 +86,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 	}, [buttonConfig, askIdentity, setSendingDisabled])
 
 	const handleActionClick = useCallback(
-		(invocation: ButtonActionInvocation) => {
+		(run: () => Promise<boolean>) => {
 			if (processedAskRef.current === askIdentity) {
 				return
 			}
@@ -98,8 +100,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 					bumpRender((n) => n + 1)
 				}
 			}
-			void messageHandlers
-				.executeButtonAction(invocation)
+			void run()
 				.then((started) => {
 					if (!started) {
 						releaseLatch()
@@ -107,7 +108,7 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 				})
 				.catch(releaseLatch)
 		},
-		[messageHandlers, askIdentity],
+		[askIdentity],
 	)
 
 	if (!task) {
@@ -117,7 +118,12 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 	const { primaryText, secondaryText, primaryAction, secondaryAction, enableButtons } = buttonConfig
 	// One view's list already has ✎ New: a lone "Start New Task" after a finished thread would repeat it.
 	const onlyStartsNewTask = primaryAction === "new_task" && !secondaryText && primaryText === "Start New Task"
-	const hasButtons = (primaryText || secondaryText) && !(oneViewEnabled && onlyStartsNewTask) && !hideButtons
+	const decision = turnState?.phase === "awaiting_approval" ? getTurnStateMessage(messages, turnState) : undefined
+	const outsideDecisionId = decision?.canApproveOutsideEditsForSession ? decision.decisionId : undefined
+	const taskId = currentTaskItem?.id
+	const showOutsideApproval = !!(taskId && outsideDecisionId)
+	const hasButtons =
+		((primaryText || secondaryText) && !(oneViewEnabled && onlyStartsNewTask) && !hideButtons) || showOutsideApproval
 	const isStreaming = task.partial === true
 	const canInteract = enableButtons && !isProcessing && !messageHandlers.recoveryActionInFlight
 
@@ -128,13 +134,17 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 	const opacity = canInteract || isStreaming ? 1 : 0.5
 
 	return (
-		<div className="flex px-3.5" style={{ opacity }}>
+		<div className="flex flex-wrap gap-y-1 px-3.5" style={{ opacity }}>
 			{primaryText && primaryAction && (
 				<VSCodeButton
 					appearance="primary"
 					className={secondaryText ? "flex-1 mr-[6px]" : "flex-2"}
 					disabled={!canInteract}
-					onClick={() => handleActionClick(createActionInvocation(primaryAction, getDraftSnapshot))}>
+					onClick={() =>
+						handleActionClick(() =>
+							messageHandlers.executeButtonAction(createActionInvocation(primaryAction, getDraftSnapshot)),
+						)
+					}>
 					{primaryText}
 				</VSCodeButton>
 			)}
@@ -143,9 +153,38 @@ export const ActionButtons: React.FC<ActionButtonsProps> = ({
 					appearance="secondary"
 					className={primaryText ? "flex-1" : "flex-2"}
 					disabled={!canInteract}
-					onClick={() => handleActionClick(createActionInvocation(secondaryAction, getDraftSnapshot))}>
+					onClick={() =>
+						handleActionClick(() =>
+							messageHandlers.executeButtonAction(createActionInvocation(secondaryAction, getDraftSnapshot)),
+						)
+					}>
 					{secondaryText}
 				</VSCodeButton>
+			)}
+			{taskId && outsideDecisionId && (
+				<button
+					className="w-full cursor-pointer rounded-xs border-0 bg-button-secondary-background px-2 py-1 text-button-secondary-foreground hover:bg-button-secondary-background-hover disabled:cursor-default"
+					disabled={!canInteract}
+					onClick={() =>
+						handleActionClick(async () => {
+							setFailedOutsideApproval(undefined)
+							try {
+								await approveOutsideEditsForSession(taskId, outsideDecisionId)
+								return true
+							} catch {
+								setFailedOutsideApproval(outsideDecisionId)
+								return false
+							}
+						})
+					}
+					type="button">
+					{APPROVE_OUTSIDE_EDITS_LABEL}
+				</button>
+			)}
+			{outsideDecisionId && failedOutsideApproval === outsideDecisionId && (
+				<span className="w-full text-[11px] text-error" role="alert">
+					Couldn't approve for this session. Try again or approve once.
+				</span>
 			)}
 		</div>
 	)

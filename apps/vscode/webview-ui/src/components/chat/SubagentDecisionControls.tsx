@@ -3,6 +3,7 @@ import { AskResponseRequest } from "@shared/proto/cline/task"
 import { useState } from "react"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { TaskServiceClient } from "@/services/grpc-client"
+import { APPROVE_OUTSIDE_EDITS_LABEL, approveOutsideEditsForSession } from "./OutsideEditsApproval"
 
 /** The decision id keeps these controls scoped even while siblings stream. */
 export function SubagentDecisionControls({ message, compact = false }: { message: ClineMessage; compact?: boolean }) {
@@ -17,9 +18,13 @@ export function SubagentDecisionControls({ message, compact = false }: { message
 		setSending(true)
 		setError(false)
 		try {
-			await TaskServiceClient.askResponse(
-				AskResponseRequest.create({ taskId: currentTaskItem.id, decisionId: message.decisionId, responseType, text }),
-			)
+			if (responseType === "approveOutsideEditsForSession" && message.decisionId) {
+				await approveOutsideEditsForSession(currentTaskItem.id, message.decisionId)
+			} else {
+				await TaskServiceClient.askResponse(
+					AskResponseRequest.create({ taskId: currentTaskItem.id, decisionId: message.decisionId, responseType, text }),
+				)
+			}
 		} catch {
 			setError(true)
 		} finally {
@@ -40,6 +45,15 @@ export function SubagentDecisionControls({ message, compact = false }: { message
 						type="button">
 						Approve
 					</button>
+					{decision.message.canApproveOutsideEditsForSession && (
+						<button
+							className={buttonClass}
+							disabled={sending}
+							onClick={() => void respond("approveOutsideEditsForSession")}
+							type="button">
+							{APPROVE_OUTSIDE_EDITS_LABEL}
+						</button>
+					)}
 					<button
 						aria-label={`Reject ${decision.name}`}
 						className={buttonClass}

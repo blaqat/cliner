@@ -1,5 +1,5 @@
 import type { ClineMessage, TurnState } from "@shared/ExtensionMessage"
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import type { ReactNode } from "react"
 import { describe, expect, it, vi } from "vitest"
 import type { ChatState, MessageHandlers } from "../../types/chatTypes"
@@ -16,8 +16,12 @@ vi.mock("@vscode/webview-ui-toolkit/react", () => ({
 
 const mockTurnState = vi.fn<() => TurnState | undefined>(() => undefined)
 const mockOneView = vi.fn(() => false)
+const setOutsideEditsApproval = vi.fn().mockResolvedValue({})
 vi.mock("../../../../../context/ExtensionStateContext", () => ({
-	useExtensionState: () => ({ turnState: mockTurnState(), oneViewEnabled: mockOneView() }),
+	useExtensionState: () => ({ turnState: mockTurnState(), oneViewEnabled: mockOneView(), currentTaskItem: { id: "thread" } }),
+}))
+vi.mock("@/services/grpc-client", () => ({
+	TaskServiceClient: { setOutsideEditsApproval: (...args: unknown[]) => setOutsideEditsApproval(...args) },
 }))
 
 function fileApprovalAsk(ts: number, path: string): ClineMessage {
@@ -49,6 +53,30 @@ function makeChatState(): ChatState {
 }
 
 describe("ActionButtons", () => {
+	it("offers session approval only for the active outside edit and sends its decision id", async () => {
+		const task = fileApprovalAsk(1, "/notes.txt")
+		const outsideEdit = { ...task, decisionId: "external", canApproveOutsideEditsForSession: true }
+		const props = {
+			task,
+			chatState: makeChatState(),
+			messageHandlers: { executeButtonAction: vi.fn() } as unknown as MessageHandlers,
+			mode: "act" as const,
+		}
+		const label = "Approve all outside this folder for this session"
+		mockTurnState.mockReturnValue({ phase: "awaiting_approval", seq: 1, anchorTs: 1 })
+		const { rerender } = render(<ActionButtons {...props} messages={[outsideEdit]} />)
+		expect(screen.getByRole("button", { name: "Save" })).toBeEnabled()
+		expect(screen.getByRole("button", { name: "Reject" })).toBeEnabled()
+		fireEvent.click(screen.getByRole("button", { name: label }))
+		await waitFor(() => expect(setOutsideEditsApproval).toHaveBeenCalledWith({ taskId: "thread", decisionId: "external" }))
+		expect(props.messageHandlers.executeButtonAction).not.toHaveBeenCalled()
+		expect(props.chatState.getDraftSnapshot).not.toHaveBeenCalled()
+
+		mockTurnState.mockReturnValue({ phase: "awaiting_approval", seq: 2, anchorTs: 2 })
+		rerender(<ActionButtons {...props} messages={[outsideEdit, fileApprovalAsk(2, "inside.txt")]} />)
+		expect(screen.queryByRole("button", { name: label })).not.toBeInTheDocument()
+	})
+
 	it("does not cancel or reject a pending approval on Escape", () => {
 		mockTurnState.mockReturnValue({ phase: "awaiting_approval", seq: 1, anchorTs: 10 })
 		const executeButtonAction = vi.fn()

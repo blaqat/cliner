@@ -69,6 +69,7 @@ import {
 import { subagentReportText } from "./chat-view/utils/subagentReport"
 import type { LineageRow } from "./chat-view/utils/threadUtils"
 import { LOAD_EARLIER_ROW } from "./chat-view/utils/transcriptWindow"
+import { OutsideEditsSessionStatus } from "./OutsideEditsApproval"
 import { clearSubagentExpandTarget, emitSubagentExpand } from "./subagentExpand"
 
 interface ChatViewProps {
@@ -708,6 +709,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 
 	const composerControls = (
 		<>
+			{task && !taskGroupView && <OutsideEditsSessionStatus />}
 			{!subagentView && task && !taskGroupView && (
 				<>
 					<SideQuestionCard />
