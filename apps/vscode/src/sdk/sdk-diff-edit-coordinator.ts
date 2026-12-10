@@ -105,13 +105,18 @@ export class SdkDiffEditCoordinator {
 	approveInWorktree(toolCallId: string, toolName: string, input: unknown, cwd: string, sessionId = ""): boolean {
 		if (!staysInWorktree(toolName, input, cwd)) return false
 		if (toolName === "editor" || toolName === "apply_patch") {
-			if (!toolCallId) return false
 			try {
-				this.worktreeApprovals.set(`${sessionId}:${toolCallId}`, worktreePathGuard(cwd))
+				return this.approveWithPathGuard(sessionId, toolCallId, worktreePathGuard(cwd))
 			} catch {
 				return false
 			}
 		}
+		return true
+	}
+
+	approveWithPathGuard(sessionId: string, toolCallId: string, guard: (filePath: string) => void): boolean {
+		if (!toolCallId) return false
+		this.worktreeApprovals.set(`${sessionId}:${toolCallId}`, guard)
 		return true
 	}
 

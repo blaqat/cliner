@@ -89,17 +89,21 @@ export interface ToolApprovalScope {
 /**
  * Whether a tool call runs without asking. The toggles say which kinds of tools may; file tools
  * are then judged by where their paths really are. An edit whose real location is outside the
- * thread's folder (directly, or through a symlink) is an external edit and always asks: no setting
- * approves those in advance. An automation thread's reads are held to its worktree the same way.
+ * thread's folder (directly, or through a symlink) needs separate session approval.
+ * An automation thread's reads are held to its worktree the same way.
  */
 export function approvesWithoutAsking(toolName: string, scope: ToolApprovalScope): boolean {
 	if (!scope.settings || !isToolAutoApproved(toolName, scope.settings)) return false
 	if (!isEditTool(toolName) && !(scope.confined && isReadTool(toolName))) return true
-	if (!scope.cwd) return false
-	if (scope.approveInside(scope.cwd)) return true
+	return fileApprovalRoots(scope).some(scope.approveInside)
+}
+
+export function fileApprovalRoots(scope: Pick<ToolApprovalScope, "cwd" | "confined" | "workspaceRoots">): string[] {
+	const { cwd } = scope
+	if (!cwd) return []
 	const roots = scope.workspaceRoots ?? []
-	if (scope.confined || !roots.some((root) => arePathsEqual(root, scope.cwd))) return false
-	return roots.some((root) => !arePathsEqual(root, scope.cwd) && scope.approveInside(root))
+	if (scope.confined || !roots.some((root) => arePathsEqual(root, cwd))) return [cwd]
+	return [cwd, ...roots.filter((root) => !arePathsEqual(root, cwd))]
 }
 
 export function isReadTool(toolName: string): boolean {

@@ -17,6 +17,8 @@ function inside(root: string, candidate: string): boolean {
 	return relative === "" || (relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative))
 }
 
+class OutsideWorktreePathError extends Error {}
+
 /** Capture the worktree identity at approval, then recheck every existing component at execution. */
 export function worktreePathGuard(worktree: string): (candidate: string) => void {
 	const root = realpathSync.native(worktree)
@@ -45,12 +47,29 @@ export function worktreePathGuard(worktree: string): (candidate: string) => void
 					if ((missing as NodeJS.ErrnoException).code !== "ENOENT") throw missing
 				}
 				if (entered) continue // New paths inherit their nearest existing ancestor's location.
-				throw new Error("Automation path is outside its worktree.")
+				throw new OutsideWorktreePathError("Automation path is outside its worktree.")
 			}
 			if (inside(root, real)) entered = true
-			else if (entered) throw new Error("Automation path leaves its worktree through a symlink.")
+			else if (entered) throw new OutsideWorktreePathError("Automation path leaves its worktree through a symlink.")
 		}
-		if (!entered) throw new Error("Automation path is outside its worktree.")
+		if (!entered) throw new OutsideWorktreePathError("Automation path is outside its worktree.")
+	}
+}
+
+/** Classify against all eligible roots. Filesystem errors other than being outside still require review. */
+export function outsideWorktreePaths(cwd: string, roots: string[]): (candidate: string) => boolean {
+	const guards = roots.map(worktreePathGuard)
+	return (candidate) => {
+		const absolute = path.resolve(cwd, candidate)
+		return guards.every((guard) => {
+			try {
+				guard(absolute)
+				return false
+			} catch (error) {
+				if (!(error instanceof OutsideWorktreePathError)) throw error
+				return true
+			}
+		})
 	}
 }
 

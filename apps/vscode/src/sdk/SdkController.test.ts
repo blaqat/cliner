@@ -9,7 +9,7 @@ import type { ClineMessage, TurnState } from "@shared/ExtensionMessage"
 import { GetTaskHistoryRequest } from "@shared/proto/cline/task"
 import { ShowMessageType } from "@shared/proto/host/window"
 import { SKILL_DRAFTS_ID } from "@shared/skillsets"
-import { describe, expect, it, vi } from "vitest"
+import { afterEach, describe, expect, it, vi } from "vitest"
 import { HostProvider } from "@/hosts/host-provider"
 import { ClineError } from "@/services/error/ClineError"
 import { telemetryService } from "@/services/telemetry"
@@ -1540,9 +1540,15 @@ describe("child approval task ownership", () => {
 
 describe("tool approval through a symlink", () => {
 	type Context = { task: TaskProxy; interactions: SdkInteractionCoordinator }
+	const roots: string[] = []
+
+	afterEach(async () => {
+		await Promise.all(roots.splice(0).map((root) => fs.rm(root, { recursive: true, force: true })))
+	})
 
 	async function approvalFixture(automation: boolean, autoApprovalSettings?: object) {
 		const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), "cline-symlink-approval-")))
+		roots.push(root)
 		const workspace = path.join(root, "ws")
 		const worktree = path.join(workspace, ".worktrees", "step")
 		const outside = path.join(root, "outside")
@@ -1555,9 +1561,16 @@ describe("tool approval through a symlink", () => {
 			status: "running",
 			steps: [{ threads: [{ threadId: "thread", worktree: automation ? "step" : undefined, mode: "act" }] }],
 		}
+		const newSession = () => ({ isRunning: true, startConfig: { cwd } })
+		const liveSessions = new Map([
+			["thread", newSession()],
+			["other", newSession()],
+		])
+		const outsideEditsApprovals = new WeakMap<object, string>()
 		const controller = controllerFixture({
 			task: { taskId: "thread" },
 			taskSessions: new Map<string, Context>(),
+			outsideEditsApprovals,
 			homeContext: { translator: new MessageTranslatorState() },
 			sessionEventStream: { emitSessionEvents: vi.fn() },
 			stateManager: {
@@ -1566,7 +1579,7 @@ describe("tool approval through a symlink", () => {
 			},
 			sessions: {
 				assertTaskAvailable: vi.fn(),
-				getSession: () => ({ isRunning: true, startConfig: { cwd } }),
+				getSession: (id: string) => liveSessions.get(id),
 				setStatus: vi.fn(),
 			},
 			lastKnownWorkspaceRoot: workspace,
@@ -1579,13 +1592,12 @@ describe("tool approval through a symlink", () => {
 				isSessionVisible: () => false,
 			}),
 		})
-		const factory = (SdkController.prototype as unknown as { getTaskSessionContext: (id: string) => Context })
-			.getTaskSessionContext
-		const context = factory.call(controller, "thread")
-		const approve = (toolCallId: string, toolName: string, input: unknown) =>
-			context.interactions.handleRequestToolApproval({
-				sessionId: "thread",
-				agentId: "agent",
+		const contextFor = (id: string) =>
+			(controller as unknown as { getTaskSessionContext: (id: string) => Context }).getTaskSessionContext(id)
+		const approve = (toolCallId: string, toolName: string, input: unknown, sessionId = "thread", agentId = "agent") =>
+			contextFor(sessionId).interactions.handleRequestToolApproval({
+				sessionId,
+				agentId,
 				conversationId: "conversation",
 				iteration: 1,
 				toolCallId,
@@ -1593,7 +1605,15 @@ describe("tool approval through a symlink", () => {
 				input,
 				policy: { autoApprove: false },
 			})
-		return { context, approve, outside }
+		return {
+			context: contextFor("thread"),
+			contextFor,
+			approve,
+			outside,
+			controller: controller as SdkController,
+			approvalId: () => outsideEditsApprovals.get(liveSessions.get("thread")!)!,
+			resume: () => liveSessions.set("thread", newSession()),
+		}
 	}
 
 	async function asks(context: Context, approval: Promise<{ approved: boolean }>) {
@@ -1646,6 +1666,81 @@ describe("tool approval through a symlink", () => {
 		}
 		const { context, approve } = await approvalFixture(false, settings)
 		expect(await asks(context, approve("inside", "editor", { path: "feature.txt", new_text: "ok" }))).toBe(false)
+	})
+
+	it("approves the current outside edit and queued and later writes, including a subagent's write", async () => {
+		const { context, approve, outside, controller, approvalId } = await approvalFixture(false)
+		const edit = approve("link", "editor", { path: "link/x.txt", new_text: "changed" })
+		await vi.waitFor(() =>
+			expect(context.interactions.getPendingDecision()?.message.canApproveOutsideEditsForSession).toBe(true),
+		)
+		const decisionId = context.interactions.getPendingDecision()!.id
+		const patch = approve("patch", "apply_patch", { input: "*** Begin Patch\n*** Add File: link/new.txt\n+x\n*** End Patch" })
+
+		await expect(controller.setOutsideEditsApproval("other", decisionId)).rejects.toThrow("no longer waiting")
+		expect(approvalId()).toBeUndefined()
+		await controller.setOutsideEditsApproval("thread", decisionId)
+		expect(approvalId()).toBeTruthy()
+		await expect(edit).resolves.toEqual({ approved: true })
+		await expect(patch).resolves.toEqual({ approved: true })
+		await expect(approve("child", "editor", { path: path.join(outside, "y.txt") }, "thread", "child")).resolves.toEqual({
+			approved: true,
+		})
+		expect(context.interactions.getPendingDecision()).toBeUndefined()
+	})
+
+	it("keeps approval in the live session and asks again after Turn off or session replacement", async () => {
+		const { context, contextFor, approve, controller, approvalId, resume } = await approvalFixture(false)
+		const input = { path: "link/x.txt", new_text: "changed" }
+		const grant = async (id: string) => {
+			const result = approve(id, "editor", input)
+			await vi.waitFor(() => expect(context.interactions.getPendingDecision()).toBeDefined())
+			await controller.setOutsideEditsApproval("thread", context.interactions.getPendingDecision()!.id)
+			expect((await result).approved).toBe(true)
+		}
+		await grant("grant")
+		expect(await asks(contextFor("other"), approve("other", "editor", input, "other"))).toBe(false)
+		const firstApprovalId = approvalId()
+		await controller.setOutsideEditsApproval("thread", undefined, firstApprovalId)
+		expect(await asks(context, approve("revoked", "editor", input))).toBe(false)
+
+		await grant("grant-again")
+		await controller.setOutsideEditsApproval("thread", undefined, firstApprovalId)
+		await expect(approve("old-revoke", "editor", input)).resolves.toEqual({ approved: true })
+		resume()
+		expect(await asks(context, approve("resumed", "editor", input))).toBe(false)
+	})
+
+	it("keeps commands and in-folder edits subject to their own approval settings", async () => {
+		const settings = {
+			...DEFAULT_AUTO_APPROVAL_SETTINGS,
+			actions: { ...DEFAULT_AUTO_APPROVAL_SETTINGS.actions, editFiles: false, executeSafeCommands: false },
+		}
+		const { approve, context, controller } = await approvalFixture(false, settings)
+		const input = { path: "link/x.txt", new_text: "changed" }
+		const edit = approve("external", "editor", input)
+		await vi.waitFor(() =>
+			expect(context.interactions.getPendingDecision()?.message.canApproveOutsideEditsForSession).toBe(true),
+		)
+		await controller.setOutsideEditsApproval("thread", context.interactions.getPendingDecision()!.id)
+		await expect(edit).resolves.toEqual({ approved: true })
+		await expect(approve("external-again", "editor", input)).resolves.toEqual({ approved: true })
+		const command = approve("command", "run_commands", { commands: ["touch link/command.txt"] })
+		await vi.waitFor(() => expect(context.interactions.getPendingDecision()).toBeDefined())
+		expect(context.interactions.getPendingDecision()?.message.canApproveOutsideEditsForSession).toBeUndefined()
+		await expect(
+			controller.setOutsideEditsApproval("thread", context.interactions.getPendingDecision()!.id),
+		).rejects.toThrow()
+		expect(await asks(context, command)).toBe(false)
+		expect(await asks(context, approve("inside", "editor", { path: "x.txt", new_text: "changed" }))).toBe(false)
+		expect(
+			await asks(
+				context,
+				approve("mixed", "apply_patch", {
+					input: "*** Begin Patch\n*** Add File: link/new.txt\n+x\n*** Add File: new.txt\n+y\n*** End Patch",
+				}),
+			),
+		).toBe(false)
 	})
 })
 

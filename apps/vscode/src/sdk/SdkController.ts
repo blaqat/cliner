@@ -153,7 +153,7 @@ import { getTerminalEnvWorkspaceRoot } from "@/utils/terminal-env-root"
 import { worktreePath } from "@/utils/worktree-paths"
 import { ClineAccountService } from "./account-service"
 import { AuthService, LogoutReason } from "./auth-service"
-import { describeDecision } from "./automations/automation-approvals"
+import { describeDecision, outsideWorktreePaths, toolPaths } from "./automations/automation-approvals"
 import { automationFromTask } from "./automations/automation-from-task"
 import { AutomationsHost } from "./automations/automation-host"
 import { plainWorktreeReason, precheckSteps, worktreeFix } from "./automations/automation-precheck"
@@ -166,6 +166,7 @@ import {
 } from "./automations/automation-runner"
 import { BUILTIN_SLASH_COMMANDS } from "./builtin-slash-commands"
 import {
+	type ActiveSession,
 	buildStartSessionInput,
 	createHistoryItemFromSession,
 	getSessionApiSnapshot,
@@ -224,7 +225,7 @@ import {
 import { prepareTaskResumeStartInput } from "./sdk-task-resume"
 import { SdkTaskStartCoordinator } from "./sdk-task-start-coordinator"
 import { createVscodeSdkTelemetryHandle, type VscodeSdkTelemetryHandle } from "./sdk-telemetry"
-import { approvesWithoutAsking } from "./sdk-tool-policies"
+import { approvesWithoutAsking, fileApprovalRoots } from "./sdk-tool-policies"
 import {
 	extractSdkUserText,
 	findSdkUserMessageIndexByOrdinal,
@@ -489,6 +490,7 @@ export class Controller {
 	// active SDK session.
 	private focusedTask?: TaskProxy
 	private readonly taskSessions = new Map<string, TaskSessionContext>()
+	private readonly outsideEditsApprovals = new WeakMap<ActiveSession, string>()
 	private sessionEventStream!: SdkMessageCoordinator
 	private readonly subagentThreads = new Map<string, HistoryItem>()
 	private homeContext!: Pick<TaskSessionContext, "translator" | "turn" | "messages" | "interactions">
@@ -2432,6 +2434,7 @@ export class Controller {
 				void this.diffEdits.discardPreview(callId)
 			},
 			shouldAutoApproveTool: (request) => this.approvesWithoutAsking(id, request),
+			getOutsideEditApproval: (request) => this.getOutsideEditApproval(id, request),
 			prepareScriptApproval: (request, scriptMode) =>
 				this.scripts.prepareApproval(
 					request,
@@ -5417,15 +5420,7 @@ export class Controller {
 		})
 	}
 
-	/**
-	 * The one place a tool call is approved without asking: an automation's own worktree rule first,
-	 * then the auto-approve toggles, which never cover an edit whose real path leaves the thread's
-	 * folder (see approvesWithoutAsking). The approving check also guards the write itself.
-	 */
-	private approvesWithoutAsking(
-		threadId: string,
-		request: { sessionId?: string; toolCallId: string; toolName: string; input: unknown },
-	): boolean {
+	private toolApprovalScope(threadId: string, sessionId: string) {
 		// Test doubles build contexts without the automations host.
 		const automationThread = this.automations
 			? this.automations.runner
@@ -5433,18 +5428,81 @@ export class Controller {
 					?.steps.flatMap((step) => step.threads)
 					.find((candidate) => candidate.threadId === threadId)
 			: undefined
-		if (automationThread && this.automationApproves(threadId, request.toolCallId, request.toolName, request.input))
-			return true
-		const sessionId = request.sessionId || threadId
 		const isolated = this.sessionWorktrees?.get(sessionId) ?? this.sessionWorktrees?.get(threadId)
-		return approvesWithoutAsking(request.toolName, {
+		return {
+			automationThread,
 			settings: this.stateManager.getGlobalSettingsKey("autoApprovalSettings"),
 			cwd: isolated?.cwd ?? this.sessions.getSession(sessionId)?.startConfig?.cwd,
 			confined: !!automationThread && (!!isolated || automationThread.worktree),
 			workspaceRoots: isolated ? [isolated.cwd] : this._workspaceManager?.getRoots().map((root) => root.path),
+		}
+	}
+
+	private approvesWithoutAsking(
+		threadId: string,
+		request: { sessionId?: string; toolCallId: string; toolName: string; input: unknown },
+	): boolean {
+		const sessionId = request.sessionId || threadId
+		const scope = this.toolApprovalScope(threadId, sessionId)
+		if (scope.automationThread && this.automationApproves(threadId, request.toolCallId, request.toolName, request.input))
+			return true
+		return approvesWithoutAsking(request.toolName, {
+			...scope,
 			approveInside: (root) =>
 				this.diffEdits.approveInWorktree(request.toolCallId, request.toolName, request.input, root, sessionId),
 		})
+	}
+
+	private getOutsideEditApproval(
+		threadId: string,
+		request: { sessionId?: string; toolCallId: string; toolName: string; input: unknown },
+	) {
+		if (request.toolName !== "editor" && request.toolName !== "apply_patch") return
+		const sessionId = request.sessionId || threadId
+		const session = this.sessions.getSession(sessionId)
+		const scope = this.toolApprovalScope(threadId, sessionId)
+		const paths = toolPaths(request.toolName, request.input)
+		if (!session || !scope.cwd || !paths?.length) return
+		try {
+			const isOutside = outsideWorktreePaths(scope.cwd, fileApprovalRoots(scope))
+			const outside = paths.map(isOutside)
+			if (!outside.includes(true)) return
+			return {
+				approveIfGranted: () => {
+					if (!this.outsideEditsApprovals.get(session)) return false
+					const allowInside = !!scope.settings?.actions.editFiles
+					if (!allowInside && outside.includes(false)) return false
+					return this.diffEdits.approveWithPathGuard(sessionId, request.toolCallId, (candidate) => {
+						if (!isOutside(candidate) && !allowInside)
+							throw new Error("This edit now points inside the workspace. Retry to ask for approval.")
+					})
+				},
+				approveForSession: () => {
+					if (this.sessions.getSession(sessionId) !== session) return false
+					if (!this.outsideEditsApprovals.has(session)) this.outsideEditsApprovals.set(session, randomUUID())
+					return true
+				},
+			}
+		} catch {
+			return undefined
+		}
+	}
+
+	async setOutsideEditsApproval(taskId: string, decisionId?: string, approvalId?: string): Promise<void> {
+		if (!taskId || !!decisionId === !!approvalId) throw new Error("Choose an edit approval or turn off a session approval.")
+		if (decisionId) {
+			const child = this.subagentThreads?.get(taskId)
+			const ownerId = child ? (child.runtimeOwnerTaskId ?? child.parentTaskId) : taskId
+			const interactions = this.taskSessions.get(ownerId ?? "")?.interactions
+			const decision = interactions?.getPendingDecision(child?.agentId)
+			if (decision?.id !== decisionId || !interactions?.approveOutsideEditsForSession(decisionId)) {
+				throw new Error("This edit is no longer waiting for approval in this session.")
+			}
+		} else {
+			const session = this.sessions.getSession(taskId)
+			if (session && this.outsideEditsApprovals.get(session) === approvalId) this.outsideEditsApprovals.delete(session)
+		}
+		await this.postStateToWebview()
 	}
 
 	/**
@@ -7110,6 +7168,8 @@ export class Controller {
 			const child = snapshotTask ? this.subagentThreads?.get(snapshotTask.taskId) : undefined
 			const focusedOwner = child ? (child.runtimeOwnerTaskId ?? child.parentTaskId) : snapshotTask?.taskId
 			const ownerInteractions = focusedOwner ? this.taskSessions.get(focusedOwner)?.interactions : undefined
+			const approvalSession = child && focusedOwner ? this.sessions.getSession?.(focusedOwner) : snapshotSession
+			const outsideEditsApprovalId = approvalSession && this.outsideEditsApprovals?.get(approvalSession)
 			const decision = child
 				? this.taskSessions
 						.get(child.runtimeOwnerTaskId ?? child.parentTaskId ?? "")
@@ -7186,6 +7246,8 @@ export class Controller {
 					: { subagentView: null }),
 				focusedSessionModels,
 				pendingSubagentDecisions,
+				outsideEditsApproval:
+					focusedOwner && outsideEditsApprovalId ? { taskId: focusedOwner, id: outsideEditsApprovalId } : undefined,
 				composerApiSelection: withNextMessagePick(pickerSelection, nextMessagePick, state.mode),
 				composerNextMessageOnly: !!nextMessagePick,
 				composerApiConfiguration: pickerSelection

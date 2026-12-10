@@ -60,6 +60,7 @@ service TaskService {
   rpc getTaskHistory(GetTaskHistoryRequest) returns (TaskHistoryArray);
   // Sends a response to a previous ask operation
   rpc askResponse(AskResponseRequest) returns (Empty);
+  rpc setOutsideEditsApproval(OutsideEditsApprovalRequest) returns (Empty);
   // Edits a previous user message, truncates following conversation, and regenerates
   rpc editMessageAndRegenerate(EditMessageAndRegenerateRequest) returns (Empty);
   // Records task feedback (thumbs up/down)
@@ -226,6 +227,14 @@ message TaskItem {
   string title = 1018;
   // Task group this thread is filed under; empty when unfiled.
   string task_group_id = 1019;
+}
+
+message OutsideEditsApprovalRequest {
+  string task_id = 1;
+  // Approve this pending edit and grant approval for the live session.
+  optional string decision_id = 2;
+  // Revoke the grant displayed for the live session.
+  optional string approval_id = 3;
 }
 
 // Request for ask response operation

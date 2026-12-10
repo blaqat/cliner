@@ -84,6 +84,7 @@ export interface ExtensionState {
 	>
 
 	sessionStatuses: Record<string, "running" | "waiting" | "done" | "error" | "stopped">
+	outsideEditsApproval?: { taskId: string; id: string }
 	/** Child threads use the normal transcript, with decisions forwarded to their parent. */
 	subagentView?: {
 		parentTaskId: string
@@ -327,6 +328,7 @@ export interface QueuedPrompt {
 
 export interface ClineMessage {
 	decisionId?: string
+	canApproveOutsideEditsForSession?: boolean
 	subagentTaskId?: string
 	subagentName?: string
 	/** Index in the persisted SDK transcript, for conversation-only forks. */

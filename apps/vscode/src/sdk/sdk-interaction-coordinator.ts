@@ -48,6 +48,12 @@ export interface SdkInteractionCoordinatorOptions {
 	postStateToWebview: () => Promise<void>
 	getMode?: () => "plan" | "act"
 	shouldAutoApproveTool?: (request: ToolApprovalRequest) => boolean
+	getOutsideEditApproval?: (request: ToolApprovalRequest) =>
+		| {
+				approveIfGranted: () => boolean
+				approveForSession: () => boolean
+		  }
+		| undefined
 	/**
 	 * Per-script approval for the `script` tool (by script, mode and user-typed runs), which
 	 * the global auto-approval toggles never govern. "allow" runs it without asking.
@@ -113,7 +119,13 @@ export class SdkInteractionCoordinator {
 	>()
 	private preparingApproval: { request: ToolApprovalRequest; resolve: ApprovalResolver } | undefined
 	private pendingApproval:
-		| { id: string; request: ToolApprovalRequest; message: ClineMessage; resolve: ApprovalResolver }
+		| {
+				id: string
+				request: ToolApprovalRequest
+				message: ClineMessage
+				resolve: ApprovalResolver
+				approveOutsideEdits?: () => boolean
+		  }
 		| undefined
 	private toolApprovalQueue: { request: ToolApprovalRequest; resolve: ApprovalResolver; review?: Record<string, string> }[] = []
 
@@ -260,7 +272,18 @@ export class SdkInteractionCoordinator {
 	}
 
 	private async showNextToolApproval(): Promise<void> {
-		const pending = this.toolApprovalQueue.shift()
+		let pending = this.toolApprovalQueue.shift()
+		let outsideEditApproval: ReturnType<NonNullable<SdkInteractionCoordinatorOptions["getOutsideEditApproval"]>>
+		// The earlier approval may have granted access while these edits were queued.
+		while (pending) {
+			outsideEditApproval =
+				pending.request.policy.requireApproval !== true
+					? this.options.getOutsideEditApproval?.(pending.request)
+					: undefined
+			if (!outsideEditApproval?.approveIfGranted()) break
+			pending.resolve({ approved: true })
+			pending = this.toolApprovalQueue.shift()
+		}
 		if (!pending) return
 		const { request, resolve } = pending
 		this.pendingApproval = undefined
@@ -282,7 +305,14 @@ export class SdkInteractionCoordinator {
 			toolAskMessage.text = JSON.stringify({ ...JSON.parse(toolAskMessage.text ?? "{}"), ...pending.review })
 		const id = String(toolAskMessage.ts)
 		toolAskMessage.decisionId = id
-		this.pendingApproval = { id, request, message: toolAskMessage, resolve }
+		if (outsideEditApproval) toolAskMessage.canApproveOutsideEditsForSession = true
+		this.pendingApproval = {
+			id,
+			request,
+			message: toolAskMessage,
+			resolve,
+			approveOutsideEdits: outsideEditApproval?.approveForSession,
+		}
 		this.preparingApproval = undefined
 		this.options.onDecisionMessage?.(request.agentId, toolAskMessage)
 
@@ -298,6 +328,12 @@ export class SdkInteractionCoordinator {
 				if (this.pendingApproval?.id === id)
 					this.clearPending(TOOL_APPROVAL_DELIVERY_FAILED_REASON, request.agentId, resolve)
 			})
+	}
+
+	approveOutsideEditsForSession(decisionId: string): boolean {
+		const pending = this.pendingApproval
+		if (pending?.id !== decisionId || !pending.approveOutsideEdits?.()) return false
+		return this.resolvePendingToolApproval(undefined, "yesButtonClicked", undefined, undefined, decisionId)
 	}
 
 	async handleAskQuestion(
