@@ -20,18 +20,32 @@ async function loadKeybindings(): Promise<Keybinding[]> {
 
 /**
  * VS Code forwards webview keydowns to the workbench, so any webview shortcut
- * that also has a global workbench binding needs a keybinding scoped to
- * `focusedView == <sidebar view>` that claims the key before the default
- * (save, chords, …) can fire. These checks keep the manifest honest — command
- * ids mirror the `cline.*` names in src/registry.ts.
+ * that also has a global workbench binding needs a keybinding that claims the
+ * key before the default (save, chords, split editor, …) can fire. It must be
+ * scoped to `cline.webviewFocused`, which the webview sets from its own focus:
+ * VS Code hosts a webview view outside the view's DOM, so `focusedView` stays
+ * empty while the composer has focus and a `focusedView == …` binding never
+ * matches. These checks keep the manifest honest — command ids mirror the
+ * `cline.*` names in src/registry.ts.
  */
 describe("package.json keybindings", () => {
-	it("scopes every focusedView binding to the Cline sidebar view", async () => {
+	it("scopes Cline's webview shortcuts to the webview's own focus, never focusedView", async () => {
 		const keybindings = await loadKeybindings()
-		const focused = keybindings.filter((k) => k.when?.includes("focusedView"))
-		expect(focused.length).toBeGreaterThan(0)
-		for (const binding of focused) {
-			expect(binding.when?.split(" && ")[0]).toBe("focusedView == claude-dev.SidebarProvider")
+		expect(keybindings.filter((k) => k.when?.includes("focusedView"))).toEqual([])
+		const scoped = keybindings.filter((k) => k.when?.includes("cline.webviewFocused"))
+		expect(scoped.map((k) => k.command).sort()).toEqual(
+			[
+				"cline.closePane",
+				"cline.focusNextPane",
+				"cline.focusPreviousPane",
+				"cline.searchShortcut",
+				"cline.splitPaneDown",
+				"cline.splitPaneRight",
+				"cline.stashShortcut",
+			].sort(),
+		)
+		for (const binding of scoped) {
+			expect(binding.when?.split(" && ")[0]).toBe("cline.webviewFocused")
 		}
 	})
 
@@ -46,8 +60,23 @@ describe("package.json keybindings", () => {
 		}
 		for (const [command, paneCommand] of Object.entries(panes)) {
 			const binding = keybindings.find((k) => k.command === command)
-			expect(binding?.when).toBe(`focusedView == claude-dev.SidebarProvider && cline.paneCommand.${paneCommand}`)
+			expect(binding?.when).toBe(`cline.webviewFocused && cline.paneCommand.${paneCommand}`)
 		}
+	})
+
+	it("keeps context keys' names in the fork build, so its when-clauses can still be true", async () => {
+		const { renameForkIds } = await import("../../scripts/fork-manifest.mjs")
+		const manifest = JSON.parse(renameForkIds(await readFile(packagePath, "utf8"))) as {
+			contributes: { keybindings: Keybinding[]; menus: { commandPalette: Keybinding[] } }
+		}
+		const split = manifest.contributes.keybindings.find((k) => k.command === "cliner.splitPaneRight")
+		expect(split?.when).toBe("cline.webviewFocused && cline.paneCommand.splitRight")
+		const stash = manifest.contributes.keybindings.find((k) => k.command === "cliner.stashShortcut")
+		expect(stash?.when).toBe("cline.webviewFocused")
+		const palette = manifest.contributes.menus.commandPalette.find((k) => k.command === "cliner.splitPaneRight")
+		expect(palette?.when).toBe("cline.paneCommand.splitRight")
+		// Command IDs are still the fork's own.
+		expect(manifest.contributes.keybindings.some((k) => k.command.startsWith("cline."))).toBe(false)
 	})
 
 	it("claims ⌘K / Ctrl+K while Cline is focused so the chord prefix can't eat the next key", async () => {

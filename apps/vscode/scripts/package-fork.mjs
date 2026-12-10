@@ -15,13 +15,13 @@ import { execFileSync } from "node:child_process"
 import fs from "node:fs"
 import path from "node:path"
 import { fileURLToPath } from "node:url"
+import { FORK_NAME, renameForkIds } from "./fork-manifest.mjs"
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url))
 const projectRoot = path.resolve(__dirname, "..")
 const repoRoot = path.resolve(projectRoot, "../..")
 const packageJsonPath = path.join(projectRoot, "package.json")
 
-const FORK_NAME = "cliner"
 const FORK_DISPLAY_NAME = "Cline (Fork)"
 
 const original = fs.readFileSync(packageJsonPath, "utf-8")
@@ -29,7 +29,7 @@ const original = fs.readFileSync(packageJsonPath, "utf-8")
 function writeForkManifest() {
 	// Command IDs ("cline.*") and view/container IDs ("claude-dev*") must not
 	// collide with the Marketplace extension's contributions.
-	const pkg = JSON.parse(original.replaceAll("claude-dev", FORK_NAME).replaceAll('"cline.', `"${FORK_NAME}.`))
+	const pkg = JSON.parse(renameForkIds(original))
 	pkg.name = FORK_NAME
 	pkg.displayName = FORK_DISPLAY_NAME
 	for (const container of pkg.contributes.viewsContainers.activitybar) {

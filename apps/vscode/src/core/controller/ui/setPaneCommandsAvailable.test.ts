@@ -1,5 +1,10 @@
 import { afterEach, describe, expect, it, vi } from "vitest"
-import { registerPaneCommandContextSetter, resetPaneCommandContext, updatePaneCommands } from "./setPaneCommandsAvailable"
+import {
+	registerPaneCommandContextSetter,
+	resetPaneCommandContext,
+	updatePaneCommands,
+	updateWebviewFocus,
+} from "./setPaneCommandsAvailable"
 
 describe("pane command keybindings", () => {
 	afterEach(() => resetPaneCommandContext())
@@ -25,5 +30,24 @@ describe("pane command keybindings", () => {
 		updatePaneCommands("sidebar", [])
 		expect(setContext).toHaveBeenCalledWith("cline.paneCommand.closePane", false)
 		expect(setContext).toHaveBeenCalledWith("cline.paneCommand.focusNextPane", false)
+	})
+
+	it("turns cline.webviewFocused on only while a webview holds focus, so its shortcuts leave the editor's alone", () => {
+		const setContext = vi.fn()
+		registerPaneCommandContextSetter(setContext)
+		expect(setContext).toHaveBeenCalledWith("cline.webviewFocused", false)
+		setContext.mockClear()
+		updateWebviewFocus("sidebar", true)
+		expect(setContext).toHaveBeenCalledWith("cline.webviewFocused", true)
+		setContext.mockClear()
+		// Focus didn't change: nothing to set.
+		updateWebviewFocus("sidebar", true)
+		expect(setContext).not.toHaveBeenCalled()
+		// Another webview blurring doesn't clear the focused one.
+		updateWebviewFocus("other", false)
+		expect(setContext).not.toHaveBeenCalled()
+		// The editor took focus (or the view was hidden).
+		updateWebviewFocus("sidebar", false)
+		expect(setContext).toHaveBeenCalledWith("cline.webviewFocused", false)
 	})
 })

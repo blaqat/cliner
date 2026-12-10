@@ -300,43 +300,43 @@
 				"command": "cline.searchShortcut",
 				"key": "ctrl+k",
 				"mac": "cmd+k",
-				"when": "focusedView == claude-dev.SidebarProvider"
+				"when": "cline.webviewFocused"
 			},
 			{
 				"command": "cline.stashShortcut",
 				"key": "ctrl+s",
 				"mac": "cmd+s",
-				"when": "focusedView == claude-dev.SidebarProvider"
+				"when": "cline.webviewFocused"
 			},
 			{
 				"command": "cline.splitPaneRight",
 				"key": "ctrl+\\",
 				"mac": "cmd+\\",
-				"when": "focusedView == claude-dev.SidebarProvider && cline.paneCommand.splitRight"
+				"when": "cline.webviewFocused && cline.paneCommand.splitRight"
 			},
 			{
 				"command": "cline.splitPaneDown",
 				"key": "ctrl+alt+\\",
 				"mac": "cmd+alt+\\",
-				"when": "focusedView == claude-dev.SidebarProvider && cline.paneCommand.splitDown"
+				"when": "cline.webviewFocused && cline.paneCommand.splitDown"
 			},
 			{
 				"command": "cline.closePane",
 				"key": "ctrl+alt+w",
 				"mac": "cmd+alt+w",
-				"when": "focusedView == claude-dev.SidebarProvider && cline.paneCommand.closePane"
+				"when": "cline.webviewFocused && cline.paneCommand.closePane"
 			},
 			{
 				"command": "cline.focusNextPane",
 				"key": "ctrl+alt+right",
 				"mac": "cmd+alt+right",
-				"when": "focusedView == claude-dev.SidebarProvider && cline.paneCommand.focusNextPane"
+				"when": "cline.webviewFocused && cline.paneCommand.focusNextPane"
 			},
 			{
 				"command": "cline.focusPreviousPane",
 				"key": "ctrl+alt+left",
 				"mac": "cmd+alt+left",
-				"when": "focusedView == claude-dev.SidebarProvider && cline.paneCommand.focusPreviousPane"
+				"when": "cline.webviewFocused && cline.paneCommand.focusPreviousPane"
 			}
 		],
 		"menus": {

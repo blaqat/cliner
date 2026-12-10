@@ -1,3 +1,4 @@
+import { updateWebviewFocus } from "@core/controller/ui/setPaneCommandsAvailable"
 import { sendShowWebviewEvent } from "@core/controller/ui/subscribeToShowWebview"
 import { sendWindowFocusEvent } from "@core/controller/ui/subscribeToWindowFocus"
 import { WebviewProvider } from "@core/webview"
@@ -92,6 +93,9 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 					telemetryService.capturePanelOpened("sidebar_visible")
 					// View becoming visible should not steal editor focus.
 					await sendShowWebviewEvent(true)
+				} else {
+					// A hidden view can't hold focus, and its webview may never post the blur.
+					updateWebviewFocus(this.controller, false)
 				}
 			},
 			null,
@@ -238,6 +242,7 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 			}
 		}
 		this.webview = undefined
+		updateWebviewFocus(this.controller, false)
 	}
 
 	override async dispose() {

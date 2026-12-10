@@ -343,6 +343,10 @@ service UiService {
   // The pane commands that would do something now. Their keybindings apply only then, so
   // VS Code's own command runs otherwise (Classic, one pane, the 4-pane limit).
   rpc setPaneCommandsAvailable(PaneCommandsRequest) returns (Empty);
+  // Whether keyboard focus is inside this webview now. VS Code hosts a webview view outside the
+  // view's DOM, so `focusedView` stays empty while the webview has focus; the keybindings that
+  // claim a key for Cline use this instead.
+  rpc setWebviewFocused(BooleanRequest) returns (Empty);
 
   // Returns the HTML for the webview index page. This is only used by external clients, not by the vscode webview.
   rpc getWebviewHtml(EmptyRequest) returns (String);

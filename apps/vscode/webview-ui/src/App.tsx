@@ -17,6 +17,7 @@ import WalkthroughView from "./components/walkthrough/WalkthroughView"
 import WorktreesView from "./components/worktrees/WorktreesView"
 import { useClineAuth } from "./context/ClineAuthContext"
 import { useExtensionState } from "./context/ExtensionStateContext"
+import { useWebviewFocusReport } from "./hooks/useWebviewFocusReport"
 import { Providers } from "./Providers"
 import { UiServiceClient } from "./services/grpc-client"
 
@@ -53,6 +54,7 @@ const AppContent = () => {
 
 	const { clineUser, organizations, activeOrganization, accountSwitch, accountSwitchError } = useClineAuth()
 	const panelPage = useTopBarPage()
+	useWebviewFocusReport()
 	useEffect(() => {
 		if (showWalkthrough && !currentTaskItem) hideWalkthrough()
 	}, [showWalkthrough, currentTaskItem, hideWalkthrough])

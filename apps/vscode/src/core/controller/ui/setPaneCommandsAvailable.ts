@@ -8,7 +8,17 @@ type SetContext = (key: string, value: boolean) => unknown
 let setContext: SetContext | undefined
 /** Each webview's available pane commands; a key is on while any webview has it. */
 const available = new Map<unknown, ReadonlySet<PaneCommand>>()
-const applied = new Map<PaneCommand, boolean>()
+/** The webviews that hold keyboard focus now. */
+const focused = new Set<unknown>()
+const applied = new Map<string, boolean>()
+
+/**
+ * The `when`-clause key that is on while keyboard focus is inside a Cline webview. VS Code hosts
+ * a webview view in an overlay outside the view's DOM, so `focusedView` stays empty while the
+ * webview (its composer, say) has focus: a key forwarded from the webview never matches a
+ * `focusedView == …` binding, and VS Code's own command for the key runs instead.
+ */
+export const WEBVIEW_FOCUSED_CONTEXT_KEY = "cline.webviewFocused"
 
 /** The `when`-clause key that a pane command's keybinding requires. */
 export function paneCommandContextKey(command: PaneCommand): string {
@@ -22,14 +32,21 @@ export function registerPaneCommandContextSetter(setter: SetContext | undefined)
 	apply()
 }
 
+function set(key: string, on: boolean): void {
+	if (!setContext || applied.get(key) === on) return
+	applied.set(key, on)
+	void Promise.resolve(setContext(key, on)).catch(() => applied.delete(key))
+}
+
 function apply(): void {
 	if (!setContext) return
 	for (const command of PANE_COMMANDS) {
-		const on = Array.from(available.values()).some((commands) => commands.has(command))
-		if (applied.get(command) === on) continue
-		applied.set(command, on)
-		void Promise.resolve(setContext(paneCommandContextKey(command), on)).catch(() => applied.delete(command))
+		set(
+			paneCommandContextKey(command),
+			Array.from(available.values()).some((commands) => commands.has(command)),
+		)
 	}
+	set(WEBVIEW_FOCUSED_CONTEXT_KEY, focused.size > 0)
 }
 
 /** Records which pane commands would do something in `owner`'s webview now. */
@@ -37,6 +54,16 @@ export function updatePaneCommands(owner: unknown, commands: readonly string[]):
 	const known = new Set(commands.filter((command): command is PaneCommand => PANE_COMMANDS.includes(command as PaneCommand)))
 	if (known.size) available.set(owner, known)
 	else available.delete(owner)
+	apply()
+}
+
+/**
+ * Records whether keyboard focus is inside `owner`'s webview. The host also clears it when the
+ * view is hidden or disposed, since a webview that goes away may never post its blur.
+ */
+export function updateWebviewFocus(owner: unknown, isFocused: boolean): void {
+	if (isFocused) focused.add(owner)
+	else focused.delete(owner)
 	apply()
 }
 
@@ -53,5 +80,6 @@ export async function setPaneCommandsAvailable(controller: Controller, request: 
 export function resetPaneCommandContext(): void {
 	setContext = undefined
 	available.clear()
+	focused.clear()
 	applied.clear()
 }
