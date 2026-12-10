@@ -27,6 +27,10 @@ function parseChanges(raw: unknown): NotebookChange[] | undefined {
 }
 
 /** Parses a `notebook_changes` message text. Anything malformed returns null so the row renders nothing. */
+
+/** The opened change last clicked in, which takes an Escape pressed while focus is on the page body. */
+let lastUsedChange: HTMLElement | null = null
+
 export function parseNotebookChangesPayload(text: string | undefined): NotebookChangesPayload | null {
 	if (!text) return null
 	try {
@@ -406,6 +410,30 @@ function ReviewCard({
 			if (region?.isConnected && !region.contains(document.activeElement)) region.focus({ preventScroll: true })
 		}, 0)
 	}
+	// A control clicked inside the change can go away while focused (Discard, Save), leaving focus on the
+	// page body, where no row sees the Escape. The change last clicked takes that Escape, ahead of the
+	// chat's own handlers.
+	useEffect(() => {
+		if (!open) return
+		const onKeyDown = (event: globalThis.KeyboardEvent) => {
+			if (event.key !== "Escape" || event.defaultPrevented || event.isComposing) return
+			const active = document.activeElement
+			if (active && active !== document.body) return
+			const region = regionRef.current
+			if (!region?.isConnected || lastUsedChange !== region) return
+			event.preventDefault()
+			event.stopImmediatePropagation()
+			if (region.querySelector('[data-dirty="true"]')) {
+				region.focus({ preventScroll: true })
+				return
+			}
+			returnFocusTo.current = opener.current ?? `chip:${open}`
+			opener.current = undefined
+			setOpen(undefined)
+		}
+		window.addEventListener("keydown", onKeyDown, true)
+		return () => window.removeEventListener("keydown", onKeyDown, true)
+	}, [open])
 	const invalid = entries.find(({ change }) => change.skill?.validationError)
 	const blocked = entries.find(({ change }) => change.skill?.conflict || (!hasWorkspace && change.skill?.scope === "workspace"))
 	const keepBlocked = invalid || blocked
@@ -606,6 +634,9 @@ function ReviewCard({
 					data-testid="notebook-opened-region"
 					onKeyDown={collapseOnEscape}
 					onKeyDownCapture={keepFocusAfterEditorEscape}
+					onPointerDownCapture={() => {
+						lastUsedChange = regionRef.current
+					}}
 					ref={regionRef}
 					tabIndex={-1}>
 					{opened.kind === "skills" ? (

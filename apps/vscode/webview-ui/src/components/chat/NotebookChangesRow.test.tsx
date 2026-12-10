@@ -1,7 +1,7 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { SKILL_DRAFTS_ID } from "@shared/skillsets"
 import type { NotebookChangesPayload } from "@shared/task-groups"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { forgetOpenChanges, NotebookChangesRow, parseNotebookChangesPayload } from "./NotebookChangesRow"
 
@@ -433,6 +433,23 @@ describe("Escape on an opened change", () => {
 		fireEvent.keyDown(region, { key: "Escape" })
 		expect(screen.getByTestId("notebook-opened-change")).toBeInTheDocument()
 		expect(screen.getByTestId("doc-editor")).toHaveAttribute("data-dirty", "true")
+		cleanup()
+	})
+
+	it("after Discard drops the focused button, the next Escape still collapses the change", async () => {
+		const { chatEscape, cleanup } = renderInChat()
+		open()
+		fireEvent.click(screen.getByRole("button", { name: "Edit Plan" }))
+		fireEvent.change(screen.getByRole("textbox", { name: "Plan body" }), { target: { value: "changed text" } })
+		const discard = within(screen.getByTestId("doc-editor")).getAllByRole("button", { name: "Discard" })[0]
+		fireEvent.pointerDown(discard)
+		fireEvent.click(discard)
+		;(document.activeElement as HTMLElement | null)?.blur()
+		expect(document.activeElement).toBe(document.body)
+
+		fireEvent.keyDown(document.body, { key: "Escape" })
+		expect(screen.queryByTestId("notebook-opened-change")).not.toBeInTheDocument()
+		expect(chatEscape).not.toHaveBeenCalled()
 		cleanup()
 	})
 
