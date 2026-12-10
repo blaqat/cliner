@@ -284,7 +284,11 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 	const swapStack = useCallback(
 		(stack: NavLocation[]) => {
 			const previous = visitedRef.current
-			restore(stack.length ? stack : [HOME])
+			const next = stack.length ? stack : [HOME]
+			restore(next)
+			// A pane on a task page has no thread: the one the last pane had leaves the host's focus
+			// (it keeps running), as opening a task page from a thread does.
+			if (next[next.length - 1].kind === "task" && actionsRef.current.currentTaskItem) chatRef.current?.closeThread()
 			return previous
 		},
 		[restore],

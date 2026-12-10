@@ -2,7 +2,7 @@ import { act, fireEvent, render, screen } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { BACK_LABEL_MAX_WIDTH, BackButton } from "./BackButton"
 import { NavigationHistoryProvider, useNavigationHistory } from "./NavigationHistoryContext"
-import { locationKey } from "./navHistory"
+import { locationKey, type NavLocation } from "./navHistory"
 
 const openTask = vi.hoisted(() => vi.fn(() => Promise.resolve()))
 vi.mock("@/components/inbox/sessionActions", () => ({ openTask }))
@@ -41,6 +41,8 @@ let state = baseState()
 vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: () => state }))
 
 const chat = { closeThread: vi.fn(), openSearch: vi.fn(), closeSearch: vi.fn() }
+let nextStack: NavLocation[] = []
+let swapped: NavLocation[] = []
 
 const Probe = ({ crumbIds }: { crumbIds: string[] }) => {
 	const nav = useNavigationHistory()
@@ -52,6 +54,13 @@ const Probe = ({ crumbIds }: { crumbIds: string[] }) => {
 			</button>
 			<button onClick={() => nav?.reportSearch(true, "export")} type="button">
 				open-search
+			</button>
+			<button
+				onClick={() => {
+					swapped = nav?.swapStack?.(nextStack) ?? []
+				}}
+				type="button">
+				swap
 			</button>
 			<BackButton crumbIds={crumbIds} />
 		</div>
@@ -191,6 +200,29 @@ describe("navigation history", () => {
 		expect(entries()).toBe("home")
 		expect(screen.queryByTestId("crumb-back")).toBeNull()
 		expect(actions.navigateToSettings).not.toHaveBeenCalled()
+	})
+
+	it("a pane focus swaps in its Back history, shows its place and hands back the one it replaced", () => {
+		const { go } = setup()
+		go({ currentTaskItem: { id: "a" } })
+		nextStack = [{ kind: "home" }, { kind: "thread", id: "b" }]
+		fireEvent.click(screen.getByText("swap"))
+		expect(swapped.map(locationKey)).toEqual(["home", "thread:a"])
+		expect(entries()).toBe("home > thread:b")
+		expect(openTask).toHaveBeenCalledWith("b")
+		// Screens on the way aren't visits; the thread arriving is where the pane is.
+		go({ currentTaskItem: undefined })
+		go({ currentTaskItem: { id: "b" } })
+		expect(entries()).toBe("home > thread:b")
+	})
+
+	it("focusing a pane on a task page closes the last pane's thread on the host (it keeps running)", () => {
+		const { go } = setup()
+		go({ currentTaskItem: { id: "a" } })
+		nextStack = [{ kind: "task", id: "t", page: "home" }]
+		fireEvent.click(screen.getByText("swap"))
+		expect(actions.navigateToTaskGroup).toHaveBeenCalledWith("t", "home")
+		expect(chat.closeThread).toHaveBeenCalled()
 	})
 
 	it("Home from a task page and a thread both reset", () => {
