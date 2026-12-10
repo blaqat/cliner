@@ -27,14 +27,14 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "test builds fork.64–84",
-		date: "2026-12-09",
+		builds: "test builds fork.64–85",
+		date: "2026-12-10",
 		features: [
 			{
 				heading: "Skillsets",
 				notes: [
-					"Share rules, hooks, skills, workflows and automations as one .skillset.zip, picked by search and kind on the Share a skillset page",
-					"Add one from Skills › Add skillset…, or hold Shift and drop it on Cline. New items arrive switched off, hooks are marked Runs code, and Remove all takes a set back out",
+					"Share rules, hooks, skills, workflows and automations as one .skillset.zip with Export skillset, at the bottom of Rules & workflows, picked by search and kind",
+					"Add one with Import skillset, or hold Shift and drop it on Cline. New items arrive switched off, hooks are marked Runs code, and Remove all takes a set back out",
 					"A name that's already taken asks what to do: Keep both (the new one becomes name-2), Replace, or Skip",
 					"The Skills, Workflows, Rules and Automations lists mark items that share a name across places, with Keep this one and Rename…",
 				],
@@ -75,6 +75,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 				notes: [
 					"Each response ends with the files it changed, with lines added and removed. Click one for its diff, or Open all",
 					"Prompts sent in Ask are yellow; Act prompts stay blue",
+					"Open in split (right-click a thread, tab, task, subagent or note) shows it beside the main view, with Open here and Close. Settings › Layout can open /side in the split too",
 					"The pinned prompt at the top is the prompt of the reply you're reading, shown with its markdown",
 				],
 			},
@@ -161,7 +162,10 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 			{
 				heading: "Fixes",
 				notes: [
-					"Opening a proposal, a change or a note in the chat keeps it in view instead of scrolling it away",
+					"Opening a proposal, a change or a note in the chat keeps it in view instead of scrolling it away, and Escape collapses it again",
+					"Edits outside the thread's folder can be approved for the rest of the session, with Turn off in the chat",
+					"Picking a note in search opens its note page",
+					"Copying a reply that is just a code block copies the code without the ``` fences",
 					"A prompt you send after switching Ask/Act no longer comes back into the composer, and quotes and message tags go along when the switch sends it",
 					"Azure keys reach the model list and connection test, and API Management keys can go in their own header",
 					"A reply that comes back as reasoning only is asked for its answer once, then explained instead of ending silently",
