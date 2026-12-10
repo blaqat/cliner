@@ -14,7 +14,7 @@ export const PANEL_TITLES: Record<TopBarPanel, { title: string; icon: string; de
 
 /** The open item's name: a rule's file, a workflow's /command, a skill's folder, an automation's /name. */
 export function rulesItemName(item: RulesPanelItem): string {
-	if (item.kind === "share") return "Share a skillset"
+	if (item.kind === "share") return "Export skillset"
 	if (item.kind === "automation") return automationItemName(item.target)
 	return docTitle(item.target)
 }

@@ -136,7 +136,7 @@ export function SkillsetDropLayer() {
 		}
 	}, [])
 
-	// Added from the command palette (Cline: Add skillset…): the same moment, minus the chewing.
+	// Added from the command palette (Cline: Import skillset…): the same moment, minus the chewing.
 	useEffect(() => {
 		const cancel = SkillsetServiceClient.subscribeToSkillsetImports(EmptyRequest.create(), {
 			onResponse: (response) => {

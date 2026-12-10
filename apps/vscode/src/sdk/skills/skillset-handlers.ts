@@ -132,11 +132,11 @@ export async function importDroppedSkillset(
 	return result
 }
 
-/** Add skillset…: VS Code's open dialog, then the same import. */
+/** Import skillset: VS Code's open dialog, then the same import. */
 export async function pickAndImportSkillset(controller: Controller): Promise<SkillsetImportResult> {
 	const picked = await HostProvider.window.showOpenDialogue({
 		canSelectMany: false,
-		openLabel: "Add skillset",
+		openLabel: "Import skillset",
 		filters: { files: ["zip"] },
 	})
 	const file = picked.paths?.[0]
@@ -144,7 +144,7 @@ export async function pickAndImportSkillset(controller: Controller): Promise<Ski
 	return importDroppedSkillset(controller, { fileName: path.basename(file), uri: file })
 }
 
-/** The Cline: Add skillset command: shows the panel, then imports and lets the panel play the moment. */
+/** The Cline: Import skillset… command: shows the panel, then imports and lets the panel play the moment. */
 export async function runAddSkillsetCommand(controller: Controller, focusPanel: () => Promise<unknown>): Promise<void> {
 	const result = await pickAndImportSkillset(controller)
 	if (result.cancelled) return
@@ -202,7 +202,7 @@ export async function saveSkillset(
 	const { skills, workflows, rules = [], hooks = [], automations = [] } = await listSkillsetLibrary(env)
 	const library = [...skills, ...workflows, ...rules, ...hooks, ...automations]
 	if (input.items.some((item) => !library.some((entry) => entry.kind === item.kind && entry.path === item.path))) {
-		throw new Error("A selected item is no longer available. Open Share a skillset again and reselect it.")
+		throw new Error("A selected item is no longer available. Open Export skillset again and reselect it.")
 	}
 	const result = await exportSkillset(
 		input.items,

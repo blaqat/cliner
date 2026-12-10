@@ -92,7 +92,7 @@ export function dismissSkillsetToast(id: number): void {
 	set({ toasts: state.toasts.filter((toast) => toast.id !== id) })
 }
 
-/** Opens Rules & workflows on a tab (the toast's View, Share…, What's a skillset?). */
+/** Opens Rules & workflows on a tab (the toast's View, Export skillset, What's a skillset?). */
 export function openSkills(request: SkillsRequest): void {
 	set({ request })
 	openTopBarPanel("rules")

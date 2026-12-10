@@ -19,9 +19,9 @@ export const SKILLSET_SUFFIX = ".skillset.zip"
 
 /** How the receiver adds a set: the README in the zip and the sender's Copy how-to say the same. */
 export const SKILLSET_HOW_TO =
-	"To add it in VS Code: hold Shift and drop the file on the Cline panel, or open Rules & workflows › Skills › Add skillset…"
+	"To add it in VS Code: hold Shift and drop the file on the Cline panel, or open Rules & workflows › Import skillset"
 
-/** Webview drops are read in the webview and sent as bytes; bigger files must come from Add skillset… */
+/** Webview drops are read in the webview and sent as bytes; bigger files must come from Import skillset */
 export const SKILLSET_MAX_DROP_BYTES = 20 * 1024 * 1024
 
 /** One file inside a skill or workflow, as listed to the user. */

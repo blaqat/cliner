@@ -4,7 +4,7 @@ import { addSkillsetImportListener } from "@/sdk/skills/skillset-handlers"
 import type { Controller } from ".."
 import { getRequestRegistry, type StreamingResponseHandler } from "../grpc-handler"
 
-/** Imports started outside the webview (the Cline: Add skillset command) reach the panel here. */
+/** Imports started outside the webview (the Cline: Import skillset… command) reach the panel here. */
 export async function subscribeToSkillsetImports(
 	_controller: Controller,
 	_request: EmptyRequest,

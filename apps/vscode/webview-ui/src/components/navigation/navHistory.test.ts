@@ -243,7 +243,7 @@ describe("panel pages", () => {
 			detail: "Rules & workflows",
 		})
 		expect(describeLocation({ kind: "panelItem", panel: "rules", item: { kind: "share" } }, [], []).label).toBe(
-			"Share a skillset",
+			"Export skillset",
 		)
 	})
 

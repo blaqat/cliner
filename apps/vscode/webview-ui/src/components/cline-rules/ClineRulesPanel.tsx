@@ -80,9 +80,9 @@ const ClineRulesPanel: React.FC<{
 	const [localSkills, setLocalSkills] = useState<SkillInfo[]>([])
 
 	const isWindows = !isMacOSOrLinux()
-	// A skillset toast's View (or Share…) can ask for a tab before the panel opens; take it once.
+	// A skillset toast's View (or Export skillset) can ask for a tab before the panel opens; take it once.
 	const [initialRequest] = useState(() => takeSkillsRequest())
-	// A rule, workflow or skill open in the doc editor, an automation in the builder, or the Share a
+	// A rule, workflow or skill open in the doc editor, an automation in the builder, or the Export
 	// skillset page, in place of the list (Back returns). Kept outside the panel so navigation history
 	// can open and close it.
 	const openItem = useRulesPanelItem()
@@ -583,17 +583,11 @@ const ClineRulesPanel: React.FC<{
 							)}
 						</div>
 						{skillsOrWorkflows && (
-							<>
-								<SkillsetToolbar
-									onAdded={setHighlightSetId}
-									onShare={() => setRulesPanelItem({ kind: "share" })}
-								/>
-								<NewSkillsStrip
-									highlightSetId={highlightSetId}
-									onChanged={() => void refreshSkillsetLibrary()}
-									sets={skillsetLibrary?.sets ?? []}
-								/>
-							</>
+							<NewSkillsStrip
+								highlightSetId={highlightSetId}
+								onChanged={() => void refreshSkillsetLibrary()}
+								sets={skillsetLibrary?.sets ?? []}
+							/>
 						)}
 						{isRemoteConfigLoading && remoteConfigSettings.length === 0 && (
 							<div className="text-xs text-description mb-3" role="status">
@@ -924,6 +918,10 @@ const ClineRulesPanel: React.FC<{
 						) : null}
 					</div>
 				</div>
+				{/* The same on every tab; an open item (an editor, the builder, Export skillset) is its own page. */}
+				{!openItem && (
+					<SkillsetToolbar onExport={() => setRulesPanelItem({ kind: "share" })} onImported={setHighlightSetId} />
+				)}
 			</div>
 		</DocFileEditorContext.Provider>
 	)

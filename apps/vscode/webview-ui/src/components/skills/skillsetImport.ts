@@ -94,7 +94,7 @@ export function importDroppedFile(file: File, still: boolean): Promise<SkillsetI
 				skills: 0,
 				workflows: 0,
 				alreadyHad: 0,
-				error: "It's bigger than 20 MB, too big to drop. Use Skills › Add skillset… instead.",
+				error: "It's bigger than 20 MB, too big to drop. Use Rules & workflows › Import skillset instead.",
 			}),
 			{ still },
 		)
@@ -140,7 +140,7 @@ export function resolveSkillsetClashes(
 	)
 }
 
-/** Skills › Add skillset…: VS Code's open dialog; the logo plays only once a file was picked. */
+/** Rules & workflows › Import skillset: VS Code's open dialog; the logo plays only once a file was picked. */
 export async function pickSkillset(still: boolean): Promise<SkillsetImportResult> {
 	const result = parseImportResult((await SkillsetServiceClient.pickSkillset(EmptyRequest.create())).json)
 	if (result.cancelled) return result

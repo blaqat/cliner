@@ -41,7 +41,7 @@ export function howToText(result: SkillsetExportResult, name: string, items: Ski
 const key = (item: SkillsetItem) => `${item.kind}:${item.path}`
 
 /**
- * Share a skillset: pick skills and workflows from both scopes, name the set,
+ * Export skillset: pick skills and workflows from both scopes, name the set,
  * save it with the save dialog. After saving: Reveal and Copy how-to, the
  * line that tells the receiver to hold Shift and drop it on Cline.
  */
@@ -113,10 +113,10 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 
 	const header = (
 		<div className="mb-3 flex items-center gap-2">
-			<Button aria-label="Back to skills" onClick={onBack} size="xs" variant="icon">
+			<Button aria-label="Back to Rules & workflows" onClick={onBack} size="xs" variant="icon">
 				<span aria-hidden className="codicon codicon-arrow-left" />
 			</Button>
-			<span className="text-[13px] font-semibold">Share a skillset</span>
+			<span className="text-[13px] font-semibold">Export skillset</span>
 		</div>
 	)
 
@@ -254,7 +254,7 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 					<PickList items={visible} onToggle={toggle} picked={picked} />
 					{!visible.length && (
 						<p className="m-0 mb-2 text-[11px] text-description">
-							{all.length ? "No items match. " : "Create an item in Rules & workflows before sharing. "}
+							{all.length ? "No items match. " : "Create an item in Rules & workflows before exporting. "}
 							<Button
 								onClick={
 									all.length
@@ -266,7 +266,7 @@ export function ShareSkillsetPage({ onBack }: { onBack: () => void }) {
 								}
 								size="xs"
 								variant="secondary">
-								{all.length ? "Clear filters" : "Back to Skills"}
+								{all.length ? "Clear filters" : "Back"}
 							</Button>
 						</p>
 					)}
@@ -334,7 +334,7 @@ function PickList({
 }) {
 	return (
 		<fieldset className="m-0 mb-3 min-w-0 border-0 p-0">
-			<legend className="sr-only">Items to share</legend>
+			<legend className="sr-only">Items to export</legend>
 			<ul className="m-0 flex list-none flex-col gap-px p-0">
 				{items.map((item) => {
 					const checked = picked.has(key(item))
