@@ -26,6 +26,7 @@ import type { SdkSessionEventCoordinator } from "./sdk-session-event-coordinator
 import { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { SdkTaskControlCoordinator } from "./sdk-task-control-coordinator"
 import { createTaskProxy, type TaskProxy } from "./task-proxy"
+import { TranscriptWindow } from "./transcript-window"
 import { resolveWorkspaceManagerPaths, resolveWorkspaceRootPath } from "./workspace-root"
 import { worktreeProject } from "./worktrees/temp-project.test-support"
 import { taskWorktreeKey } from "./worktrees/thread-worktree-manager"
@@ -3283,24 +3284,21 @@ describe("focusing a live automation thread", () => {
 	})
 })
 
-describe("SdkController watched threads (side threads and the split)", () => {
-	const message = (ts: number, text: string): ClineMessage => ({ ts, type: "say", say: "text", text })
+describe("SdkController watched threads (side threads and panes)", () => {
+	const message = (ts: number, text: string, seq?: number): ClineMessage => ({ ts, type: "say", say: "text", text, seq })
 
-	it("posts a side thread's own rows and any other thread's latest rows", async () => {
+	it("posts a side thread's own rows, and nothing for threads that aren't side threads", async () => {
 		const controller = Object.create(SdkController.prototype)
-		const long = Array.from({ length: 250 }, (_, index) => message(index + 1, `row ${index}`))
 		const items: Record<string, unknown> = {
 			side: { id: "side", parentTaskId: "main", sideForkIndex: 2, task: "aside" },
 			plain: { id: "plain", task: "thread" },
-			sub: { id: "sub", isSubagent: true, parentTaskId: "main", task: "subagent" },
 		}
 		const messages: Record<string, ClineMessage[]> = {
 			side: [message(1, "main 1"), message(2, "main 2"), message(3, "own")],
-			plain: long,
-			sub: [message(1, "sub work")],
+			plain: [message(1, "row")],
 		}
 		Object.assign(controller, {
-			watchedSideThreads: new Set(["side", "plain", "sub", "gone"]),
+			watchedSideThreads: new Set(["side", "plain", "gone"]),
 			taskSessions: new Map(),
 			sessions: { getSession: () => undefined },
 			taskHistory: {
@@ -3309,37 +3307,90 @@ describe("SdkController watched threads (side threads and the split)", () => {
 			},
 		})
 		const views = await controller.buildSideThreadViews()
-		expect(views.map((view: { id: string }) => view.id)).toEqual(["side", "plain", "sub"])
-		const plain = views.find((view: { id: string }) => view.id === "plain")
-		expect(plain.messages).toHaveLength(200)
-		expect(plain.messages[0].text).toBe("row 50")
-		expect(plain.earlier).toBe(50)
-		const sub = views.find((view: { id: string }) => view.id === "sub")
-		expect(sub.messages.map((row: ClineMessage) => row.text)).toEqual(["sub work"])
-		expect(sub.earlier).toBeUndefined()
+		expect(views.map((view: { id: string }) => view.id)).toEqual(["side"])
+		expect(views[0].messages.at(-1).text).toBe("own")
 	})
 
-	it("reads a saved thread once per history revision, and shows a live subagent that isn't saved yet", async () => {
+	function paneController(overrides: Record<string, unknown> = {}) {
 		const controller = Object.create(SdkController.prototype)
-		const getClineMessages = vi.fn(async (_id: string) => [message(1, "saved row")])
-		const history = {
-			revision: 1,
-			findHistoryItem: async (id: string) => (id === "plain" ? { id: "plain", task: "thread" } : undefined),
-			getClineMessages,
-		}
 		Object.assign(controller, {
-			watchedSideThreads: new Set(["plain", "live-sub"]),
+			watchedPaneThreads: new Set<string>(),
+			paneWindows: new Map(),
+			savedPaneViews: new Map(),
 			taskSessions: new Map(),
-			sessions: { getSession: () => undefined },
-			subagentThreads: new Map([["live-sub", { id: "live-sub", isSubagent: true, task: "subagent" }]]),
-			taskHistory: history,
+			sessions: { getSession: () => undefined, sessionStatuses: {} },
+			postStateToWebview: vi.fn(async () => {}),
+			...overrides,
 		})
-		const first = await controller.buildSideThreadViews()
-		expect(first.map((view: { id: string }) => view.id)).toEqual(["plain", "live-sub"])
-		await controller.buildSideThreadViews()
-		expect(getClineMessages.mock.calls.filter(([id]) => id === "plain")).toHaveLength(1)
+		return controller
+	}
+
+	it("gives each pane thread the focused view's transcript window, not a cut of its latest rows", async () => {
+		const long = Array.from({ length: 250 }, (_, index) => message(index + 1, `row ${index}`))
+		const controller = paneController({
+			taskHistory: { revision: 1, getClineMessages: async (id: string) => (id === "plain" ? long : []) },
+		})
+		controller.watchPaneThreads(["plain", "gone"])
+		const views = await controller.buildPaneThreadViews()
+		expect(views.map((view: { id: string }) => view.id)).toEqual(["plain"])
+		const [view] = views
+		// The same window the focused view would show, with Load earlier for the rest.
+		const focused = new TranscriptWindow().project("plain", long)
+		expect(view.clineMessages).toEqual(focused.clineMessages)
+		expect(view.transcriptWindow).toEqual(focused.transcriptWindow)
+		expect(view.transcriptWindow.start).toBeGreaterThan(1)
+		expect(view.subagentView).toBeNull()
+		expect(view.key).toMatch(/^saved:1:/)
+	})
+
+	it("reads a saved pane thread once per history revision", async () => {
+		const getClineMessages = vi.fn(async (_id: string) => [message(1, "saved row")])
+		const history = { revision: 1, getClineMessages }
+		const controller = paneController({ taskHistory: history })
+		controller.watchPaneThreads(["plain"])
+		const first = await controller.buildPaneThreadViews()
+		const again = await controller.buildPaneThreadViews()
+		expect(again[0]).toBe(first[0])
+		expect(getClineMessages).toHaveBeenCalledTimes(1)
 		history.revision = 2
-		await controller.buildSideThreadViews()
-		expect(getClineMessages.mock.calls.filter(([id]) => id === "plain")).toHaveLength(2)
+		const next = await controller.buildPaneThreadViews()
+		expect(getClineMessages).toHaveBeenCalledTimes(2)
+		expect(next[0].key).not.toBe(first[0].key)
+		// Unwatching forgets its window and cache.
+		controller.watchPaneThreads([])
+		expect(controller.paneWindows.size).toBe(0)
+		expect(controller.savedPaneViews.size).toBe(0)
+	})
+
+	it("shows a live subagent's pending question with its turn state, and keys change with its rows", async () => {
+		const rows = [message(1, "task", 1), message(2, "working", 2)]
+		const question = { ts: 3, type: "ask", ask: "followup", text: "Which file?" } as ClineMessage
+		const decision = { kind: "question", message: question }
+		const controller = paneController({
+			subagentThreads: new Map([["sub", { id: "sub", isSubagent: true, parentTaskId: "main", agentId: "a1", task: "s" }]]),
+			taskSessions: new Map([
+				[
+					"sub",
+					{
+						task: { messageStateHandler: { getClineMessages: () => rows } },
+						turn: { get: () => ({ phase: "streaming", seq: 7 }) },
+					},
+				],
+				[
+					"main",
+					{ interactions: { getPendingDecision: (agentId: string) => (agentId === "a1" ? decision : undefined) } },
+				],
+			]),
+			taskHistory: { revision: 1, getClineMessages: async () => [] },
+		})
+		controller.watchPaneThreads(["sub"])
+		const [view] = await controller.buildPaneThreadViews()
+		expect(view.clineMessages.at(-1)).toBe(question)
+		expect(view.turnState).toMatchObject({ phase: "awaiting_followup", anchorTs: 3 })
+		expect(view.subagentView).toEqual({ parentTaskId: "main", agentId: "a1", status: "waiting", pendingDecision: "question" })
+		const firstKey = view.key
+		rows.push(message(4, "more", 3))
+		const [after] = await controller.buildPaneThreadViews()
+		expect(after.key).not.toBe(firstKey)
 	})
 })

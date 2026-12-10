@@ -12,6 +12,7 @@ import { sendChatButtonClickedEvent } from "./core/controller/ui/subscribeToChat
 import { sendHistoryButtonClickedEvent } from "./core/controller/ui/subscribeToHistoryButtonClicked"
 import { sendMarketplaceButtonClickedEvent } from "./core/controller/ui/subscribeToMarketplaceButtonClicked"
 import { sendMcpButtonClickedEvent } from "./core/controller/ui/subscribeToMcpButtonClicked"
+import { sendPaneCommandEvent } from "./core/controller/ui/subscribeToPaneCommand"
 import { sendRulesButtonClickedEvent } from "./core/controller/ui/subscribeToRulesButtonClicked"
 import { sendSettingsButtonClickedEvent } from "./core/controller/ui/subscribeToSettingsButtonClicked"
 import { sendStashShortcutEvent } from "./core/controller/ui/subscribeToStashShortcut"
@@ -35,6 +36,7 @@ import { sendAddToInputEvent } from "./core/controller/ui/subscribeToAddToInput"
 import { sendShowWebviewEvent } from "./core/controller/ui/subscribeToShowWebview"
 import { HookDiscoveryCache } from "./core/hooks/HookDiscoveryCache"
 import { migrateOpenAiCompatibleBaseUrlToV1 } from "./core/storage/openai-base-url-migration"
+import { migrateSideInSplitToNewPane } from "./core/storage/side-in-new-pane-migration"
 import {
 	cleanupMcpMarketplaceCatalogFromGlobalState,
 	cleanupOldApiKey,
@@ -92,6 +94,7 @@ export async function activate(context: vscode.ExtensionContext) {
 	const storageContext = createStorageContext({ workspacePath })
 	await exportVSCodeStorageToSharedFiles(context, storageContext)
 	migrateOpenAiCompatibleBaseUrlToV1(storageContext)
+	migrateSideInSplitToNewPane(storageContext)
 
 	// 4. Register services and perform common initialization
 	// IMPORTANT: Must be done after host provider is setup and migrations are complete
@@ -175,6 +178,16 @@ export async function activate(context: vscode.ExtensionContext) {
 	// stashes the draft — the same path as Esc-to-stash, but reliable because it
 	// doesn't depend on which element inside the view holds DOM focus.
 	context.subscriptions.push(vscode.commands.registerCommand(commands.StashShortcut, () => sendStashShortcutEvent()))
+	// Panes in the Cline view: the webview owns the layout, so these only forward the command.
+	for (const [command, paneCommand] of [
+		[commands.SplitPaneRight, "splitRight"],
+		[commands.SplitPaneDown, "splitDown"],
+		[commands.ClosePane, "closePane"],
+		[commands.FocusNextPane, "focusNextPane"],
+		[commands.FocusPreviousPane, "focusPreviousPane"],
+	] as const) {
+		context.subscriptions.push(vscode.commands.registerCommand(command, () => sendPaneCommandEvent(paneCommand)))
+	}
 
 	context.subscriptions.push(vscode.workspace.registerTextDocumentContentProvider(DIFF_VIEW_URI_SCHEME, diffContentProvider))
 

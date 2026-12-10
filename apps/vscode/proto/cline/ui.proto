@@ -337,6 +337,9 @@ service UiService {
   // Subscribe to stash shortcut events (⌘S / Ctrl+S while the Cline view is
   // focused; the workbench keybinding claims the key so it can't save a file)
   rpc subscribeToStashShortcut(EmptyRequest) returns (stream Empty);
+  // Pane commands from the command palette or their keybindings: "splitRight", "splitDown",
+  // "closePane", "focusNextPane" or "focusPreviousPane".
+  rpc subscribeToPaneCommand(EmptyRequest) returns (stream String);
 
   // Returns the HTML for the webview index page. This is only used by external clients, not by the vscode webview.
   rpc getWebviewHtml(EmptyRequest) returns (String);

@@ -44,16 +44,26 @@ export const DEFAULT_PLATFORM = "unknown"
 
 export const COMMAND_CANCEL_TOKEN = "__cline_command_cancel__"
 
-/**
- * A thread shown without being the focused thread: a side thread's messages after its fork, or
- * the latest messages of the thread in the split.
- */
+/** A side thread shown without being the focused thread: its own messages after its fork. */
 export interface SideThreadView {
 	id: string
 	messages: ClineMessage[]
 	phase?: TurnPhase
-	/** Rows left out before `messages` (the split shows only the latest). */
-	earlier?: number
+}
+
+/**
+ * A thread shown in a pane other than the focused one: what the focused view would get for it
+ * (its transcript window, turn state and queue), so the pane renders the full chat.
+ */
+export interface PaneThreadView {
+	id: string
+	/** Changes whenever the view does; a state post leaves out views whose key the webview already has. */
+	key: string
+	clineMessages: ClineMessage[]
+	transcriptWindow?: import("./transcript-window").TranscriptWindowState
+	turnState?: TurnState
+	queuedPrompts?: QueuedPrompt[]
+	subagentView?: ExtensionState["subagentView"]
 }
 
 /** See {@link ExtensionState.deletedOpenThread}. */
@@ -195,6 +205,10 @@ export interface ExtensionState {
 	deletedOpenThread?: DeletedOpenThread
 	/** Own messages of the side threads the webview watches (shown beside main or in the side-question card). */
 	sideThreadViews?: SideThreadView[]
+	/** Views of the threads in unfocused panes that changed since the last post (see {@link paneThreadIds}). */
+	paneThreadViews?: PaneThreadView[]
+	/** Every thread the host watches for panes: a view not in this list is gone, one not in paneThreadViews is unchanged. */
+	paneThreadIds?: string[]
 	mcpMarketplaceEnabled?: boolean
 	mcpDisplayMode: McpDisplayMode
 	planActSeparateModelsSetting: boolean
@@ -281,7 +295,7 @@ export interface ExtensionState {
 	/** Switching to Act right after an Ask answer also continues it (default on). */
 	continueAnswerOnActSwitch?: boolean
 	/** Settings › Layout: /side opens its side thread in the split pane. */
-	sideInSplit?: boolean
+	sideInNewPane?: boolean
 	/** One view (beta): the thread list beside the chat instead of a separate home page (default off). */
 	oneViewEnabled?: boolean
 	/** Title-bar buttons the user hid in Settings › Layout (Customize and Account by default). */

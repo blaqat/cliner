@@ -19,6 +19,8 @@ interface StateSubscription {
 	}
 	// Live statuses/counts can change independently of the persisted history.
 	derived: Partial<Record<"sessionStatuses" | "subagentCounts" | "taskGroups", string>>
+	/** The key of each pane view this subscriber has (see PaneThreadView.key). */
+	paneViewKeys?: Map<string, string>
 }
 const activeStateSubscriptions = new Map<StreamingResponseHandler<State>, StateSubscription>()
 
@@ -36,6 +38,17 @@ function deliver(subscription: StateSubscription, snapshot: ExtensionStateUpdate
 				const json = JSON.stringify(state[key])
 				if (version !== undefined && json === derived[key]) delete update[key]
 				derived[key] = json
+			}
+			// Pane views go out only when they change; a view no longer watched is forgotten, so it's sent
+			// again in full if it comes back.
+			let paneViewKeys = subscription.paneViewKeys
+			if (state.paneThreadIds) {
+				const watched = new Set(state.paneThreadIds)
+				const keys = new Map([...(paneViewKeys ?? [])].filter(([id]) => watched.has(id)))
+				const changed = (state.paneThreadViews ?? []).filter((view) => keys.get(view.id) !== view.key)
+				for (const view of changed) keys.set(view.id, view.key)
+				update.paneThreadViews = changed
+				paneViewKeys = keys
 			}
 			const threadId = state.transcriptWindow?.threadId
 			const previous = subscription.transcript
@@ -62,6 +75,7 @@ function deliver(subscription: StateSubscription, snapshot: ExtensionStateUpdate
 			if (state.taskHistory !== undefined) subscription.historyVersion = version
 			subscription.derived = derived
 			subscription.transcript = transcript
+			subscription.paneViewKeys = paneViewKeys
 		})
 		.catch((error) => {
 			Logger.error("Error sending state update:", error)

@@ -237,6 +237,34 @@
 				"icon": "$(lightbulb)"
 			},
 			{
+				"command": "cline.splitPaneRight",
+				"title": "Split Pane Right",
+				"category": "Cline",
+				"icon": "$(split-horizontal)"
+			},
+			{
+				"command": "cline.splitPaneDown",
+				"title": "Split Pane Down",
+				"category": "Cline",
+				"icon": "$(split-vertical)"
+			},
+			{
+				"command": "cline.closePane",
+				"title": "Close Pane",
+				"category": "Cline",
+				"icon": "$(close)"
+			},
+			{
+				"command": "cline.focusNextPane",
+				"title": "Focus Next Pane",
+				"category": "Cline"
+			},
+			{
+				"command": "cline.focusPreviousPane",
+				"title": "Focus Previous Pane",
+				"category": "Cline"
+			},
+			{
 				"command": "cline.openWalkthrough",
 				"title": "Open Walkthrough",
 				"category": "Cline"
@@ -278,6 +306,36 @@
 				"command": "cline.stashShortcut",
 				"key": "ctrl+s",
 				"mac": "cmd+s",
+				"when": "focusedView == claude-dev.SidebarProvider"
+			},
+			{
+				"command": "cline.splitPaneRight",
+				"key": "ctrl+\\",
+				"mac": "cmd+\\",
+				"when": "focusedView == claude-dev.SidebarProvider"
+			},
+			{
+				"command": "cline.splitPaneDown",
+				"key": "ctrl+alt+\\",
+				"mac": "cmd+alt+\\",
+				"when": "focusedView == claude-dev.SidebarProvider"
+			},
+			{
+				"command": "cline.closePane",
+				"key": "ctrl+alt+w",
+				"mac": "cmd+alt+w",
+				"when": "focusedView == claude-dev.SidebarProvider"
+			},
+			{
+				"command": "cline.focusNextPane",
+				"key": "ctrl+alt+right",
+				"mac": "cmd+alt+right",
+				"when": "focusedView == claude-dev.SidebarProvider"
+			},
+			{
+				"command": "cline.focusPreviousPane",
+				"key": "ctrl+alt+left",
+				"mac": "cmd+alt+left",
 				"when": "focusedView == claude-dev.SidebarProvider"
 			}
 		],

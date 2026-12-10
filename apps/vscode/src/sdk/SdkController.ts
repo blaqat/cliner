@@ -57,8 +57,11 @@ import type {
 	ClineSay,
 	DeletedOpenThread,
 	ExtensionState,
+	PaneThreadView,
+	QueuedPrompt,
 	SideThreadView,
 	TurnPhase,
+	TurnState,
 } from "@shared/ExtensionMessage"
 import { getApiMetrics } from "@shared/getApiMetrics"
 import type { HistoryItem } from "@shared/HistoryItem"
@@ -290,9 +293,6 @@ import {
 /**
  * Log a stub warning and return undefined.
  */
-/** A thread in the split (not a side thread) reaches the webview as its latest rows only; Open here shows the rest. */
-const WATCHED_THREAD_MAX_ROWS = 200
-
 function stubWarn(name: string): void {
 	Logger.warn(`[SdkController] STUB: ${name} not yet implemented`)
 }
@@ -2321,8 +2321,9 @@ export class Controller {
 			},
 			isFocused: () => this.task?.taskId === id,
 			onMessages: (updates) => {
-				// A side thread shown beside Main isn't focused: its rows reach the webview through state.
-				if (this.watchedSideThreads?.has(id) && this.task?.taskId !== id) this.scheduleSideThreadPost()
+				// A side thread shown beside Main, or a thread in another pane, isn't focused: its rows reach the webview through state.
+				if ((this.watchedSideThreads?.has(id) || this.watchedPaneThreads?.has(id)) && this.task?.taskId !== id)
+					this.scheduleSideThreadPost()
 				const line = updates
 					.map(messageLastLine)
 					.filter((line) => line !== undefined)
@@ -2974,27 +2975,125 @@ export class Controller {
 				views.push(saved.view)
 				continue
 			}
-			// A live subagent or a just-started thread may not be saved yet.
-			const item =
-				this.subagentThreads?.get(id) ?? this.liveTaskHistoryItem(id) ?? (await this.taskHistory.findHistoryItem(id))
-			if (!item) continue
+			// A just-started side thread may not be saved yet.
+			const item = this.liveTaskHistoryItem(id) ?? (await this.taskHistory.findHistoryItem(id))
+			// Only side threads show beside Main; a thread in another pane is a pane view.
+			if (!item || !isAsideThread(item)) continue
 			const messages = context?.task.messageStateHandler.getClineMessages() ?? (await this.taskHistory.getClineMessages(id))
 			const view: SideThreadView = {
 				id,
-				// A side thread shows its own rows; any other thread (the split) its latest ones.
-				messages: isAsideThread(item)
-					? sideThreadOwnMessages(messages, item.sideForkIndex)
-					: messages.slice(-WATCHED_THREAD_MAX_ROWS),
+				messages: sideThreadOwnMessages(messages, item.sideForkIndex),
 				phase: context?.turn.currentPhase,
-				...(!isAsideThread(item) && messages.length > WATCHED_THREAD_MAX_ROWS
-					? { earlier: messages.length - WATCHED_THREAD_MAX_ROWS }
-					: {}),
 			}
 			if (context) savedViews.delete(id)
 			else if (revision !== undefined) savedViews.set(id, { revision, view })
 			views.push(view)
 		}
 		return views
+	}
+
+	// ---- Panes: threads shown in panes other than the focused one ----
+
+	/** Threads the webview shows in unfocused panes; each gets the view the focused thread would. */
+	private watchedPaneThreads = new Set<string>()
+	/** Each pane thread's own transcript window (the focused thread's is {@link transcriptWindow}). */
+	private paneWindows = new Map<string, TranscriptWindow>()
+	/** A pane thread that isn't running, read from disk once per history revision. */
+	private savedPaneViews = new Map<string, { revision: number; view: PaneThreadView }>()
+
+	watchPaneThreads(ids: string[]): void {
+		this.watchedPaneThreads = new Set(ids.filter(Boolean))
+		for (const id of this.paneWindows.keys()) if (!this.watchedPaneThreads.has(id)) this.paneWindows.delete(id)
+		for (const id of this.savedPaneViews.keys()) if (!this.watchedPaneThreads.has(id)) this.savedPaneViews.delete(id)
+		void this.postStateToWebview()
+	}
+
+	private async buildPaneThreadViews(): Promise<PaneThreadView[]> {
+		const views: PaneThreadView[] = []
+		const revision = this.taskHistory.revision
+		for (const id of this.watchedPaneThreads) {
+			try {
+				const view = await this.buildPaneThreadView(id, revision)
+				if (view) views.push(view)
+			} catch (error) {
+				Logger.warn(`[SdkController] Could not build the pane view of ${id}:`, error)
+			}
+		}
+		return views
+	}
+
+	private async buildPaneThreadView(id: string, revision: number | undefined): Promise<PaneThreadView | undefined> {
+		const context = this.taskSessions.get(id)
+		const child = this.subagentThreads?.get(id)
+		const live = !!context || !!child
+		const saved = live ? undefined : this.savedPaneViews.get(id)
+		if (saved && saved.revision === revision) return saved.view
+		let rows = context?.task.messageStateHandler.getClineMessages() ?? (await this.taskHistory.getClineMessages(id))
+		if (!rows?.length) return undefined
+		let turnState: TurnState | undefined = context?.turn.get()
+		let subagentView: PaneThreadView["subagentView"] = null
+		if (child) {
+			// A subagent's pending approval or question lives with its parent's run, as in the focused view.
+			const owner = this.taskSessions.get(child.runtimeOwnerTaskId ?? child.parentTaskId ?? "")
+			const decision = owner?.interactions.getPendingDecision(child.agentId ?? "")
+			if (decision) {
+				rows = [...rows.filter((message) => message.ts !== decision.message.ts), decision.message]
+				turnState = {
+					phase: decision.kind === "approval" ? "awaiting_approval" : "awaiting_followup",
+					anchorTs: decision.message.ts,
+					seq: turnState?.seq ?? 0,
+				}
+			}
+			subagentView = {
+				parentTaskId: child.parentTaskId ?? "",
+				agentId: child.agentId ?? "",
+				status: decision ? "waiting" : (this.sessions.sessionStatuses[id] ?? "done"),
+				pendingDecision: decision?.kind,
+			}
+		}
+		let window = this.paneWindows.get(id)
+		if (!window) {
+			window = new TranscriptWindow()
+			this.paneWindows.set(id, window)
+		}
+		const projected = window.project(id, rows)
+		const session = this.sessions.getSession(id)
+		const queuedPrompts: QueuedPrompt[] = session
+			? await Promise.resolve()
+					.then(() => session.sdkHost.pendingPrompts("list", { sessionId: session.sessionId }))
+					.catch(() => [])
+			: []
+		const last = rows[rows.length - 1]
+		let maxSeq = 0
+		for (const row of rows) if ((row.seq ?? 0) > maxSeq) maxSeq = row.seq ?? 0
+		const key = live
+			? [
+					"live",
+					rows.length,
+					maxSeq,
+					last?.ts,
+					last?.text?.length ?? 0,
+					last?.partial ? 1 : 0,
+					turnState?.phase,
+					turnState?.seq,
+					turnState?.anchorTs,
+					projected.transcriptWindow.start,
+					queuedPrompts.map((prompt) => prompt.id).join(","),
+					subagentView ? `${subagentView.status}:${subagentView.pendingDecision ?? ""}` : "",
+				].join(":")
+			: `saved:${revision}:${rows.length}:${projected.transcriptWindow.start}`
+		const view: PaneThreadView = {
+			id,
+			key,
+			clineMessages: projected.clineMessages,
+			transcriptWindow: projected.transcriptWindow,
+			turnState,
+			queuedPrompts,
+			subagentView,
+		}
+		if (live) this.savedPaneViews.delete(id)
+		else if (revision !== undefined) this.savedPaneViews.set(id, { revision, view })
+		return view
 	}
 
 	/**
@@ -7031,15 +7130,17 @@ export class Controller {
 							}),
 						(records) => `${records.length}`,
 					)
-			const [state, sdkHistoryRecords, taskGroups, currentBranch, queuedPrompts, , sideThreadViews] = await Promise.all([
-				baseStatePromise,
-				recordsPromise,
-				groupsPromise,
-				branchPromise,
-				promptsPromise,
-				timeOpenPart("automations", () => this.automations?.runner.load()),
-				this.watchedSideThreads?.size ? timeOpenPart("sides", () => this.buildSideThreadViews()) : undefined,
-			])
+			const [state, sdkHistoryRecords, taskGroups, currentBranch, queuedPrompts, , sideThreadViews, paneThreadViews] =
+				await Promise.all([
+					baseStatePromise,
+					recordsPromise,
+					groupsPromise,
+					branchPromise,
+					promptsPromise,
+					timeOpenPart("automations", () => this.automations?.runner.load()),
+					this.watchedSideThreads?.size ? timeOpenPart("sides", () => this.buildSideThreadViews()) : undefined,
+					this.watchedPaneThreads?.size ? timeOpenPart("panes", () => this.buildPaneThreadViews()) : undefined,
+				])
 			const projectStart = performance.now()
 			let processedTaskHistory: HistoryItem[]
 			let historyStatuses: ExtensionState["sessionStatuses"]
@@ -7291,6 +7392,9 @@ export class Controller {
 				deletedOpenThread: this.deletedOpenThread,
 				// Optional-called: unit tests build state from partial controller stubs.
 				sideThreadViews,
+				// Every post carries them all; the subscription leaves out the ones a webview already has.
+				paneThreadViews,
+				paneThreadIds: paneThreadViews ? [...this.watchedPaneThreads] : [],
 				taskHistory: processedTaskHistory,
 				taskHistoryVersion: reuse
 					? cached.version

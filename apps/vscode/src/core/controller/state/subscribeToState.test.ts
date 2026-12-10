@@ -127,3 +127,26 @@ describe("transcript transport", () => {
 		cleanups.get("paged")!()
 	})
 })
+
+describe("pane thread views transport", () => {
+	const view = (id: string, key: string) => ({ id, key, clineMessages: [] })
+
+	it("sends a pane view only when its key changes, and again in full after it was unwatched", async () => {
+		const stream = vi.fn().mockResolvedValue(undefined)
+		const posted = () => JSON.parse(stream.mock.calls.at(-1)![0].stateJson).paneThreadViews?.map((v: { id: string }) => v.id)
+		await subscribeToState({ getStateToPostToWebview: async () => snapshot() } as never, {}, stream, "panes")
+		await sendStateUpdate({ paneThreadIds: ["a", "b"], paneThreadViews: [view("a", "1"), view("b", "1")] })
+		await settle()
+		expect(posted()).toEqual(["a", "b"])
+		await sendStateUpdate({ paneThreadIds: ["a", "b"], paneThreadViews: [view("a", "1"), view("b", "2")] })
+		await settle()
+		expect(posted()).toEqual(["b"])
+		await sendStateUpdate({ paneThreadIds: ["b"], paneThreadViews: [view("b", "2")] })
+		await settle()
+		expect(posted()).toEqual([])
+		await sendStateUpdate({ paneThreadIds: ["a", "b"], paneThreadViews: [view("a", "1"), view("b", "2")] })
+		await settle()
+		expect(posted()).toEqual(["a"])
+		cleanups.get("panes")!()
+	})
+})
