@@ -419,6 +419,23 @@ describe("Escape on an opened change", () => {
 		cleanup()
 	})
 
+	it("keeps a change with unsaved text open on Escape", async () => {
+		const { cleanup } = renderInChat()
+		open()
+		fireEvent.click(screen.getByRole("button", { name: "Edit Plan" }))
+		const body = screen.getByRole("textbox", { name: "Plan body" })
+		fireEvent.change(body, { target: { value: "changed text" } })
+		body.focus()
+		fireEvent.keyDown(body, { key: "Escape" })
+		const region = screen.getByTestId("notebook-opened-region")
+		await waitFor(() => expect(region).toHaveFocus())
+
+		fireEvent.keyDown(region, { key: "Escape" })
+		expect(screen.getByTestId("notebook-opened-change")).toBeInTheDocument()
+		expect(screen.getByTestId("doc-editor")).toHaveAttribute("data-dirty", "true")
+		cleanup()
+	})
+
 	it("collapses a skill proposal and returns focus to the Open link that opened it", () => {
 		const candidate = {
 			...payload,

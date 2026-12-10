@@ -239,6 +239,7 @@ export function DocEditor({
 	return (
 		<div
 			className={cn("flex flex-col gap-2", className)}
+			data-dirty={dirty || undefined}
 			data-testid="doc-editor"
 			onKeyDown={(event) => {
 				if (isMod(event) && event.key.toLowerCase() === "s") {

@@ -389,6 +389,8 @@ function ReviewCard({
 		// The change's Escape only: not the composer's stash or the chat's own Escape.
 		event.preventDefault()
 		event.stopPropagation()
+		// Unsaved text stays: the editor's Save / Discard bar is showing, and collapsing would drop it.
+		if (regionRef.current?.querySelector('[data-dirty="true"]')) return
 		returnFocusTo.current = opener.current ?? `chip:${open}`
 		opener.current = undefined
 		setOpen(undefined)
