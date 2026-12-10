@@ -7,6 +7,11 @@ export interface PaneScopeValue {
 	focused: boolean
 	/** It shows the controller's real state (focused, and no switch still landing). */
 	live: boolean
+	/**
+	 * Why the pane can't act at all, when its focus switch failed: its composer is disabled with
+	 * this reason (the pane offers Retry). Undefined otherwise.
+	 */
+	blocked?: string
 }
 
 export const PaneScopeContext = createContext<PaneScopeValue | undefined>(undefined)

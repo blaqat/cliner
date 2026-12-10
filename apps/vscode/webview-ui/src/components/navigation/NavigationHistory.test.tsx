@@ -6,6 +6,8 @@ import { locationKey, type NavLocation } from "./navHistory"
 
 const openTask = vi.hoisted(() => vi.fn(() => Promise.resolve()))
 vi.mock("@/components/inbox/sessionActions", () => ({ openTask }))
+const clearTask = vi.hoisted(() => vi.fn(() => Promise.resolve({})))
+vi.mock("@/services/grpc-client", () => ({ TaskServiceClient: { clearTask } }))
 
 const actions = {
 	navigateToSettings: vi.fn(),
@@ -100,7 +102,7 @@ describe("navigation history", () => {
 				disconnect() {}
 			},
 		)
-		for (const fn of [...Object.values(actions), ...Object.values(chat), openTask]) fn.mockClear()
+		for (const fn of [...Object.values(actions), ...Object.values(chat), openTask, clearTask]) fn.mockClear()
 	})
 
 	it("records where you go and has no Back on the first page", () => {
@@ -216,13 +218,39 @@ describe("navigation history", () => {
 		expect(entries()).toBe("home > thread:b")
 	})
 
-	it("focusing a pane on a task page closes the last pane's thread on the host (it keeps running)", () => {
+	it("focusing a pane on a task page lets go of the last pane's thread on the host, without closing its chat or going Home", () => {
 		const { go } = setup()
 		go({ currentTaskItem: { id: "a" } })
 		nextStack = [{ kind: "task", id: "t", page: "home" }]
 		fireEvent.click(screen.getByText("swap"))
 		expect(actions.navigateToTaskGroup).toHaveBeenCalledWith("t", "home")
-		expect(chat.closeThread).toHaveBeenCalled()
+		expect(clearTask).toHaveBeenCalledTimes(1)
+		// Closing the chat would go Home (clearing the task page) and drop the outgoing pane's quotes and tags.
+		expect(chat.closeThread).not.toHaveBeenCalled()
+		expect(actions.navigateToChat).not.toHaveBeenCalled()
+		go({ currentTaskItem: undefined, taskGroupView: { id: "t", page: "home" } })
+		expect(entries()).toBe("task:t:home")
+	})
+
+	it("a pane focus asks the host for its thread even when the view seems to show it already (an earlier switch can't land after it)", () => {
+		const { go } = setup()
+		// A on screen; a switch to B is on its way, but the view still shows A.
+		go({ currentTaskItem: { id: "a" } })
+		nextStack = [{ kind: "thread", id: "b" }]
+		fireEvent.click(screen.getByText("swap"))
+		// Straight back to A before B arrives: A is asked for again, superseding B on the host.
+		nextStack = [{ kind: "thread", id: "a" }]
+		fireEvent.click(screen.getByText("swap"))
+		expect(openTask.mock.calls.map((call) => (call as unknown[])[0])).toEqual(["b", "a"])
+	})
+
+	it("a pane focus on Home lets go of the host's thread even before the view shows it", () => {
+		const { go } = setup()
+		go({ currentTaskItem: undefined })
+		nextStack = [{ kind: "home" }]
+		fireEvent.click(screen.getByText("swap"))
+		expect(clearTask).toHaveBeenCalledTimes(1)
+		expect(chat.closeThread).not.toHaveBeenCalled()
 	})
 
 	it("Home from a task page and a thread both reset", () => {

@@ -1,6 +1,7 @@
 import { CLOUD_CREATION_UNCONFIRMED_ERROR_CODE } from "@shared/cloud/cloud-sessions"
 import type { ClineMessage, TurnState } from "@shared/ExtensionMessage"
 import { act, renderHook } from "@testing-library/react"
+import type { ReactNode } from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { ClineError } from "../../../../../../src/services/error/ClineError"
 
@@ -55,6 +56,7 @@ vi.mock("@shared/proto/cline/task", () => ({
 	NewTaskRequest: { create: (x: unknown) => x },
 	InterjectPromptRequest: { create: (x: unknown) => x },
 	ForkTaskAtRequest: { create: (x: unknown) => x },
+	CancelTaskRequest: { create: (x: unknown) => x },
 }))
 vi.mock("@shared/proto/cline/side_thread", () => ({
 	StartSideThreadRequest: { create: (x: unknown) => x },
@@ -94,6 +96,9 @@ vi.mock("@/context/ExtensionStateContext", () => ({
 	}),
 }))
 
+import { PaneScopeContext } from "@/components/panes/paneScopeContext"
+import { getPaneNotice, openInNewPane, PANE_THREAD_MISMATCH, syncFocusedPane } from "@/components/panes/paneStore"
+import { setUpPanes } from "@/components/panes/paneTestUtils"
 import { getSideThreadSlots, resetSideThreadSlots, setPanelRoom, showQuestion } from "@/components/sideThreads/sideThreadStore"
 import { getComposerTaskGroup, setComposerPageTaskGroup, setComposerTaskGroup } from "@/components/taskGroup/composerTaskGroup"
 import type { ChatState } from "../types/chatTypes"
@@ -2312,3 +2317,83 @@ describe("useMessageHandlers — automation threads", () => {
 		expect(interjectPrompt).toHaveBeenCalledWith(expect.objectContaining({ taskId: "plain", text: "Now" }))
 	})
 })
+
+describe("useMessageHandlers — in a pane, actions reach only the pane's own thread", () => {
+	const paneWrapper =
+		(paneId: string) =>
+		({ children }: { children: ReactNode }) => (
+			<PaneScopeContext.Provider value={{ paneId, focused: true, live: true }}>{children}</PaneScopeContext.Provider>
+		)
+
+	beforeEach(() => {
+		setUpPanes()
+		askResponse.mockReset()
+		askResponse.mockResolvedValue(undefined)
+		cancelTask.mockReset()
+		cancelTask.mockResolvedValue(undefined)
+		mockTurnState = { phase: "completed", seq: 3 }
+		mockCurrentTaskItem = { id: "a" }
+		syncFocusedPane([{ kind: "thread", id: "a" }], { kind: "thread", id: "a" })
+	})
+
+	afterEach(() => {
+		mockCurrentTaskItem = undefined
+	})
+
+	it("Stop names its thread, so the host stops that one only (finding 1)", async () => {
+		mockTurnState = { phase: "streaming", seq: 4 }
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)), {
+			wrapper: paneWrapper("p1"),
+		})
+		await act(async () => {
+			await result.current.executeButtonAction({ type: "cancel" })
+		})
+		expect(cancelTask).toHaveBeenCalledWith(expect.objectContaining({ taskId: "a" }))
+	})
+
+	it("race: a send from a pane whose switch is still landing sends nothing and says why", async () => {
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)), {
+			wrapper: paneWrapper("p2"),
+		})
+		// p2 takes focus; the host still shows A.
+		openInNewPane({ kind: "thread", id: "b" })
+		await act(async () => {
+			await result.current.handleSendMessage("for b", [], [])
+			await result.current.executeButtonAction({ type: "cancel" })
+		})
+		expect(askResponse).not.toHaveBeenCalled()
+		expect(cancelTask).not.toHaveBeenCalled()
+		expect(getPaneNotice("p2")?.text).toBeTruthy()
+	})
+
+	it("race: the host showing another thread than the pane's refuses the action (no send to it)", async () => {
+		// The pane is live but the host moved on to Z before the pane caught up.
+		mockCurrentTaskItem = { id: "z" }
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)), {
+			wrapper: paneWrapper("p1"),
+		})
+		await act(async () => {
+			await result.current.executeButtonAction({ type: "approve", draft: emptyDraft() })
+		})
+		expect(askResponse).not.toHaveBeenCalled()
+		expect(getPaneNotice("p1")?.text).toBe(PANE_THREAD_MISMATCH)
+	})
+
+	it("a live pane on its own thread acts as usual, naming the thread", async () => {
+		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)), {
+			wrapper: paneWrapper("p1"),
+		})
+		await act(async () => {
+			await result.current.handleSendMessage("go on", [], [])
+		})
+		expect(askResponse).toHaveBeenCalledWith(expect.objectContaining({ taskId: "a", text: "go on" }))
+	})
+})
+
+function emptyDraft() {
+	return { text: "", quotes: [], images: [], files: [], messageTags: [] } as unknown as Parameters<
+		ReturnType<typeof useMessageHandlers>["executeButtonAction"]
+	>[0] extends { draft: infer D }
+		? D
+		: never
+}

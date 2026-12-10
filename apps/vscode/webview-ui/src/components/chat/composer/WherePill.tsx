@@ -13,6 +13,7 @@ import {
 	setComposerTaskGroup,
 	setComposerTaskSheetOpen,
 	useComposerPageTaskGroup,
+	useComposerScope,
 	useComposerTaskGroup,
 	useComposerTaskSheetOpen,
 } from "@/components/taskGroup/composerTaskGroup"
@@ -82,6 +83,7 @@ export function TaskPickerMenu({ onClose, onOpenTaskGroup, suggestion }: TaskPic
 	const [query, setQuery] = useState("")
 	const [moveError, setMoveError] = useState<string>()
 	const { threadId, selectedId, fixedTitle } = useWhereTask()
+	const scope = useComposerScope()
 	const recent = useMemo(
 		() => [...(taskGroups ?? [])].sort((a, b) => b.updatedAt - a.updatedAt).filter((group) => matchesQuery(group, query)),
 		[taskGroups, query],
@@ -90,7 +92,7 @@ export function TaskPickerMenu({ onClose, onOpenTaskGroup, suggestion }: TaskPic
 	const pick = (id: string | undefined) => {
 		if (!threadId) {
 			onClose()
-			setComposerTaskGroup(id)
+			setComposerTaskGroup(id, scope)
 			return
 		}
 		// Clicking the thread's own task opens it (there's no separate Open task row).
@@ -294,13 +296,14 @@ export const ComposerTaskGroupSheet = memo(({ draftText = "" }: { draftText?: st
 	const { currentTaskItem } = useExtensionState()
 	const open = useComposerTaskSheetOpen()
 	const threadId = currentTaskItem?.id
+	const scope = useComposerScope()
 	const detectedTickets = useMemo(() => (open ? extractTicketTags(draftText) : []), [open, draftText])
 	return (
 		<NewTaskGroupSheet
 			detectedTickets={detectedTickets}
 			onCreated={(id) => {
 				expandTaskGroupInInbox(id)
-				if (!threadId) setComposerTaskGroup(id)
+				if (!threadId) setComposerTaskGroup(id, scope)
 			}}
 			onOpenChange={setComposerTaskSheetOpen}
 			open={open}

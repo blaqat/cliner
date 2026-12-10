@@ -1,6 +1,8 @@
+import { EmptyRequest } from "@shared/proto/cline/common"
 import type React from "react"
 import { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from "react"
 import { openTask } from "@/components/inbox/sessionActions"
+import { retargetFocusedPane } from "@/components/panes/paneStore"
 import {
 	DEFAULT_SETTINGS_PAGE,
 	type SettingsNavigationTarget,
@@ -15,6 +17,7 @@ import {
 	useTopBarPage,
 } from "@/components/topbar/topBarPanels"
 import { useExtensionState } from "@/context/ExtensionStateContext"
+import { TaskServiceClient } from "@/services/grpc-client"
 import {
 	backTarget,
 	canonicalSettingsLocation,
@@ -54,9 +57,13 @@ export interface NavigationHistory {
 	reportSettingsSection: (section: string | undefined) => void
 	/**
 	 * Panes: makes `stack` the Back history and shows its last place, returning the history it
-	 * replaced. Focusing another pane swaps its history in. Only the app's provider has it.
+	 * replaced. Focusing another pane swaps its history in. Always asks the host for the place, even
+	 * one the view seems to show already, so an earlier switch still in flight can't land after it.
+	 * It never closes a chat (the outgoing pane keeps its drafts). Only the app's provider has it.
 	 */
 	swapStack?: (stack: NavLocation[]) => NavLocation[]
+	/** Panes: makes `stack` the Back history without going anywhere (a reload restoring it). */
+	adoptStack?: (stack: NavLocation[]) => void
 }
 
 /** Exported for stories and tests that stand in a history; the app uses NavigationHistoryProvider. */
@@ -212,11 +219,16 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 		setEntries((previous) => pushLocation(previous, current))
 	}, [current])
 
-	const goTo = useCallback((location: NavLocation) => {
+	const goTo = useCallback((location: NavLocation, swap = false) => {
 		const actions = actionsRef.current
 		const chat = chatRef.current
 		const threadOpen = !!actions.currentTaskItem
 		pendingRef.current = { location, until: Date.now() + RESTORE_WINDOW_MS }
+		// A pane switching focus lets go of the host's focused thread without closing any chat, and
+		// asks for a thread even when it seems on screen already.
+		const release = () => void TaskServiceClient.clearTask(EmptyRequest.create({})).catch(() => {})
+		// The focused pane going somewhere itself while its switch lands (or failed) waits for this place now.
+		if (!swap) retargetFocusedPane(location)
 		if (location.kind === "panel") {
 			openTopBarPage(location.panel, null)
 			return
@@ -248,25 +260,29 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 				return
 			case "task":
 				actions.navigateToTaskGroup(location.id, location.page)
+				// A pane on a task page has no thread: the last pane's leaves the host's focus (it keeps running).
+				if (swap) release()
 				return
 			case "walkthrough":
 				actions.navigateToWalkthrough(location.authoredId)
-				if (actions.currentTaskItem?.id !== location.id) void openTask(location.id)
+				if (swap || actions.currentTaskItem?.id !== location.id) void openTask(location.id)
 				return
 			case "thread":
 				actions.navigateToChat()
 				chat?.closeSearch()
-				if (actions.currentTaskItem?.id !== location.id) void openTask(location.id)
+				if (swap || actions.currentTaskItem?.id !== location.id) void openTask(location.id)
 				return
 			case "search":
 				actions.navigateToChat()
-				if (threadOpen) chat?.closeThread()
+				if (swap) release()
+				else if (threadOpen) chat?.closeThread()
 				chat?.openSearch(searchQueryRef.current)
 				return
 			case "home":
 				actions.navigateToChat()
 				chat?.closeSearch()
-				if (threadOpen) chat?.closeThread()
+				if (swap) release()
+				else if (threadOpen) chat?.closeThread()
 				return
 		}
 	}, [])
@@ -284,15 +300,16 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 	const swapStack = useCallback(
 		(stack: NavLocation[]) => {
 			const previous = visitedRef.current
-			const next = stack.length ? stack : [HOME]
-			restore(next)
-			// A pane on a task page has no thread: the one the last pane had leaves the host's focus
-			// (it keeps running), as opening a task page from a thread does.
-			if (next[next.length - 1].kind === "task" && actionsRef.current.currentTaskItem) chatRef.current?.closeThread()
+			const next = (stack.length ? stack : [HOME]).map(canonicalSettingsLocation)
+			setEntries(next)
+			goTo(next[next.length - 1], true)
 			return previous
 		},
-		[restore],
+		[goTo],
 	)
+	const adoptStack = useCallback((stack: NavLocation[]) => {
+		if (stack.length) setEntries(stack.map(canonicalSettingsLocation))
+	}, [])
 
 	const back = useCallback(() => restore(popLocation(entries)), [entries, restore])
 	const jumpTo = useCallback((index: number) => restore(jumpToLocation(entries, index)), [entries, restore])
@@ -334,8 +351,21 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 			reportSearch,
 			reportSettingsSection,
 			swapStack,
+			adoptStack,
 		}),
-		[entries, current, back, jumpTo, navigate, describe, registerChat, reportSearch, reportSettingsSection, swapStack],
+		[
+			entries,
+			current,
+			back,
+			jumpTo,
+			navigate,
+			describe,
+			registerChat,
+			reportSearch,
+			reportSettingsSection,
+			swapStack,
+			adoptStack,
+		],
 	)
 
 	return <NavigationHistoryContext.Provider value={value}>{children}</NavigationHistoryContext.Provider>

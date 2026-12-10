@@ -2,7 +2,7 @@ import { GetTaskGroupResponse } from "@shared/proto/cline/task_group"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { PaneScopeContext } from "@/components/panes/paneScopeContext"
-import { getPanesState, takePaneNote } from "@/components/panes/paneStore"
+import { getPanesState, openInNewPane, paneNote, resetPanesState, setPaneRoom, splitPaneAt } from "@/components/panes/paneStore"
 import { focusedPaneLocation, setUpPanes } from "@/components/panes/paneTestUtils"
 import { NotebookView, noteSlugFromPath } from "./NotebookView"
 import { consumeOpenNoteRequest, requestNewNoteForm, requestOpenNote } from "./useTaskGroup"
@@ -259,7 +259,7 @@ describe("NotebookView › panes", () => {
 		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-new-pane"))
 		expect(focusedPaneLocation()).toEqual({ kind: "task", id: "g1", page: "notebook" })
 		// The new pane's notebook opens at the note; this one doesn't take it.
-		expect(takePaneNote(getPanesState().focusedId, "g1")).toBe("review-checklist")
+		expect(paneNote(getPanesState().focusedId, "g1")?.slug).toBe("review-checklist")
 		expect(screen.queryByTestId("notebook-note-view")).toBeNull()
 	})
 
@@ -274,5 +274,48 @@ describe("NotebookView › panes", () => {
 		expect(screen.getByRole("heading", { name: "Decisions" })).toBeInTheDocument()
 		expect(screen.getByTestId("notebook-note-header").parentElement).not.toHaveClass("hidden")
 		expect(consumeOpenNoteRequest()).toBe("ticket-brief")
+	})
+
+	it("a reused pane already showing this notebook moves to the note Open in new pane asked for (finding 12)", async () => {
+		let now = 1
+		resetPanesState({ clock: () => now++ })
+		setPaneRoom(1400, 900)
+		// Four panes; the oldest unfocused one shows this notebook at Decisions.
+		const reused = openInNewPane({ kind: "note", taskGroupId: "g1", slug: "decisions" }, { focus: false })!
+		splitPaneAt("right", { focus: false })
+		splitPaneAt("right", { focus: false })
+		render(
+			<PaneScopeContext.Provider value={{ paneId: reused, focused: false, live: false }}>
+				<NotebookView now={NOW} taskGroupId="g1" />
+			</PaneScopeContext.Provider>,
+		)
+		expect(await screen.findByRole("heading", { name: "Decisions" })).toBeInTheDocument()
+		// The same notebook's other note, at the limit: the stalest unfocused pane (this one) is reused.
+		act(() => {
+			expect(openInNewPane({ kind: "note", taskGroupId: "g1", slug: "ticket-brief" }, { focus: false })).toBe(reused)
+		})
+		expect(await screen.findByRole("heading", { name: "Ticket brief" })).toBeInTheDocument()
+	})
+
+	it("a pane's open note is saved and opens again after a reload", async () => {
+		// The webview's own state, as VS Code keeps it across reloads.
+		let saved: unknown
+		;(window as unknown as { __clineVsCodeApi?: unknown }).__clineVsCodeApi = {
+			getState: () => saved,
+			setState: (value: unknown) => {
+				saved = value
+			},
+		}
+		resetPanesState()
+		const id = openInNewPane({ kind: "note", taskGroupId: "g1", slug: "decisions" }, { focus: false })!
+		resetPanesState({ restore: true })
+		expect(paneNote(id, "g1")?.slug).toBe("decisions")
+		render(
+			<PaneScopeContext.Provider value={{ paneId: id, focused: false, live: false }}>
+				<NotebookView now={NOW} taskGroupId="g1" />
+			</PaneScopeContext.Provider>,
+		)
+		expect(await screen.findByRole("heading", { name: "Decisions" })).toBeInTheDocument()
+		;(window as unknown as { __clineVsCodeApi?: unknown }).__clineVsCodeApi = undefined
 	})
 })

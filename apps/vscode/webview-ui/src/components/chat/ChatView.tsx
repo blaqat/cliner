@@ -621,7 +621,8 @@ export const ChatPane = ({ isHidden, showAnnouncement, hideAnnouncement, showHis
 		onPageOpen: closeSearch,
 	})
 
-	useClearComposerTaskOnLeavingTask(taskGroupView?.id ?? currentTaskItem?.taskGroupId, !pane)
+	// Each composer (each pane's) drops its own task pick when its pane leaves the task.
+	useClearComposerTaskOnLeavingTask(taskGroupView?.id ?? currentTaskItem?.taskGroupId)
 
 	// One view: Esc in an empty new chat returns to the last thread.
 	const lastThreadIdRef = useRef<string | undefined>(undefined)
@@ -741,7 +742,7 @@ export const ChatPane = ({ isHidden, showAnnouncement, hideAnnouncement, showHis
 					task={task}
 				/>
 			)}
-			{!subagentView && <QueuedPrompts items={queuedPrompts} />}
+			{!subagentView && <QueuedPrompts items={queuedPrompts} threadId={currentTaskItem?.id} />}
 			{(!subagentView || subagentView.pendingDecision === "question") && (
 				<InputSection
 					apiMetrics={apiMetrics}

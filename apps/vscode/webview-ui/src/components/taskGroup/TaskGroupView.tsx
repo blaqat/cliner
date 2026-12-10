@@ -30,7 +30,7 @@ import { useAutomationRuns } from "@/hooks/useAutomationRuns"
 import { cn } from "@/lib/utils"
 import { TaskGroupServiceClient } from "@/services/grpc-client"
 import { dismissBranchHint, isBranchHintDismissed } from "./branchSuggestion"
-import { getComposerPageTaskGroup, setComposerPageTaskGroup } from "./composerTaskGroup"
+import { getComposerPageTaskGroup, setComposerPageTaskGroup, useComposerScope } from "./composerTaskGroup"
 import { useSettleAll } from "./settleAll"
 import { TaskGroupDeleteConfirm } from "./TaskGroupDeleteConfirm"
 import { TaskGroupPageHeader } from "./TaskGroupPageHeader"
@@ -118,15 +118,15 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 	const allRuns = useAutomationRuns()
 	const historyById = useMemo(() => new Map((taskHistory ?? []).map((item) => [item.id, item])), [taskHistory])
 
-	// The composer below starts threads in this task, however many are sent. Only the focused pane's page.
+	// The composer below starts threads in this task, however many are sent: this pane's composer only.
 	const background = !useIsActivePane()
+	const composerScope = useComposerScope()
 	useEffect(() => {
-		if (background) return
-		setComposerPageTaskGroup(taskGroupId)
+		setComposerPageTaskGroup(taskGroupId, composerScope)
 		return () => {
-			if (getComposerPageTaskGroup() === taskGroupId) setComposerPageTaskGroup(undefined)
+			if (getComposerPageTaskGroup(composerScope) === taskGroupId) setComposerPageTaskGroup(undefined, composerScope)
 		}
-	}, [taskGroupId, background])
+	}, [taskGroupId, composerScope])
 
 	const notes = useMemo(() => [...(details?.notes ?? [])].sort((a, b) => b.updatedAt - a.updatedAt), [details?.notes])
 	// A side question that wasn't kept isn't part of the task's story; its thread panel lists it. An automation's

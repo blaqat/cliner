@@ -15,6 +15,7 @@ import { handleMenuKeyDown } from "@/components/chat/composer/menuKeyboard"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import { HEADER_MENU_CLASS } from "@/components/common/menuStyles"
 import { type RowMenuEntry, RowMenuItems } from "@/components/common/RowContextMenu"
+import { composerScope, forgetComposerScope } from "@/components/taskGroup/composerTaskGroup"
 import { Popover, PopoverContent } from "@/components/ui/popover"
 import { type ExtensionStateContextType, useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
@@ -35,6 +36,7 @@ import {
 } from "./paneLayout"
 import {
 	canSplit,
+	clearPaneNotice,
 	closePane,
 	dropPane,
 	focusPane,
@@ -42,12 +44,17 @@ import {
 	isPaneLive,
 	moveBlockedReason,
 	movePaneBy,
+	notifyPane,
+	PANE_SWITCH_PENDING,
 	type PaneLocation,
+	paneBlockReason,
 	paneLocation,
 	resizePanes,
+	retryPaneFocus,
 	setPaneRoom,
 	setPanesUnavailable,
 	splitPaneAt,
+	usePaneNotice,
 	usePanesState,
 } from "./paneStore"
 import { describePaneTitle, paneIcon } from "./paneTitle"
@@ -60,6 +67,12 @@ const DIVIDER_STEP = 0.05
 const KEYBOARD_FOCUS_MS = 400
 
 export const SPLIT_LIMIT_HINT = `${MAX_PANES_REASON}. Close a pane to split again.`
+/** A held action whose switch was replaced by another (focus moved on first). */
+export const HELD_SUPERSEDED = "Focus moved to another pane before this one opened, so that didn't run. Try it again."
+/** A held action whose switch failed. */
+export const HELD_FAILED = "This pane couldn't open its thread, so that didn't run."
+/** How long a pane's notice stays up. */
+const NOTICE_MS = 8000
 
 export interface PaneInfo {
 	title: string
@@ -247,8 +260,15 @@ export const PaneArea = ({ renderPane, hidden }: { renderPane: () => ReactNode; 
 	)
 }
 
-/** A replayable action held back while its pane takes focus. */
-type HeldAction = { kind: "click"; target: Element } | { kind: "key"; target: Element; init: KeyboardEventInit }
+/** What a held action replays. */
+type HeldInput = { kind: "click"; target: Element } | { kind: "key"; target: Element; init: KeyboardEventInit }
+
+/**
+ * A replayable action held back while its pane takes focus. It belongs to one switch: it runs only
+ * when that switch lands, and is dropped (and the pane says so) when the switch fails or another
+ * replaces it, so it can never run later against another thread.
+ */
+type HeldAction = HeldInput & { generation: number }
 
 const PaneFrame = ({
 	id,
@@ -272,15 +292,29 @@ const PaneFrame = ({
 	const location = paneLocation(panes.panes[id])
 	const info = describePane(location, state)
 	const held = useRef<HeldAction>()
+	const failed = focused && !!panes.focusSwitch?.failed
 
 	// An action started in a pane that isn't live (Send, Approve, Stop, a link) focuses the pane
-	// first, then runs once the host shows the pane's thread, so it acts on that thread.
+	// first, then runs once the host shows the pane's thread, so it acts on that thread. It's tied
+	// to its switch: superseded, failed or timed out, it's dropped and the pane says so.
 	useEffect(() => {
-		if (!live) return
 		const action = held.current
+		if (!action) return
+		const pending = panes.focusSwitch
+		if (pending?.paneId === id && pending.generation === action.generation && !pending.failed) return
 		held.current = undefined
-		if (!action || getPanesState().failedPaneId === id) return
+		const landed = panes.landed
+		if (landed?.paneId !== id || landed.generation !== action.generation || !isPaneLive(panes, id)) {
+			notifyPane(id, pending?.failed && pending.generation === action.generation ? HELD_FAILED : HELD_SUPERSEDED)
+			return
+		}
 		setTimeout(() => {
+			// Checked again as it runs: still this switch, still live.
+			const now = getPanesState()
+			if (now.landed?.generation !== action.generation || !isPaneLive(now, id)) {
+				notifyPane(id, HELD_SUPERSEDED)
+				return
+			}
 			if (!action.target.isConnected) return
 			if (action.kind === "click") {
 				action.target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
@@ -288,19 +322,41 @@ const PaneFrame = ({
 				action.target.dispatchEvent(new KeyboardEvent("keydown", { ...action.init, bubbles: true, cancelable: true }))
 			}
 		}, 0)
-	}, [live, id])
+	}, [panes, id])
+	// A held action, a notice and a composer's task pick never outlive their pane.
+	useEffect(
+		() => () => {
+			held.current = undefined
+			clearPaneNotice(id)
+			forgetComposerScope(composerScope(id))
+		},
+		[id],
+	)
 
 	const notLive = () => !isPaneLive(getPanesState(), id)
-	const hold = (event: SyntheticEvent, action: HeldAction) => {
+	const hold = (event: SyntheticEvent, action: HeldInput) => {
 		event.preventDefault()
 		event.stopPropagation()
-		held.current = action
 		focusPane(id)
+		const current = getPanesState()
+		const pending = current.focusSwitch
+		if (pending?.paneId === id && !pending.failed) {
+			held.current = { ...action, generation: pending.generation }
+			return
+		}
+		// Focused but not live with no switch to wait for (it failed): nothing runs.
+		notifyPane(id, paneBlockReason(current, id) ?? PANE_SWITCH_PENDING)
 	}
 
 	const thread = location.kind === "thread" ? location.id : undefined
 	const item = thread ? state.taskHistory?.find((entry) => entry.id === thread) : undefined
 	const waiting = !!thread && !live && !threadSnapshot(state, thread)
+	const notice = usePaneNotice(id)
+	useEffect(() => {
+		if (!notice) return
+		const timer = setTimeout(() => clearPaneNotice(id), NOTICE_MS)
+		return () => clearTimeout(timer)
+	}, [notice, id])
 
 	return (
 		<section
@@ -339,13 +395,56 @@ const PaneFrame = ({
 			}}
 			style={rectStyle(rect)}>
 			{multi && <PaneHeader focused={focused} id={id} info={info} onStartDrag={onStartDrag} />}
+			{failed && (
+				<div
+					className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-0 border-b border-solid border-editor-group-border bg-(--vscode-sideBarSectionHeader-background) px-2 py-1.5 text-[12px]"
+					data-pane-chrome
+					data-testid="pane-switch-failed"
+					role="alert">
+					<span aria-hidden className="codicon codicon-warning text-[12px]! text-(--vscode-editorWarning-foreground)" />
+					<span className="min-w-0 flex-1">
+						Couldn't open {info.title}. This pane can't send or approve until it does.
+					</span>
+					<button
+						className="cursor-pointer border-0 bg-transparent p-0 text-[12px] text-link hover:underline"
+						data-testid="pane-switch-retry"
+						onClick={() => retryPaneFocus(id)}
+						type="button">
+						Retry
+					</button>
+					{multi && (
+						<button
+							className="cursor-pointer border-0 bg-transparent p-0 text-[12px] text-link hover:underline"
+							onClick={() => closePane(id)}
+							type="button">
+							Close pane
+						</button>
+					)}
+				</div>
+			)}
+			{notice && (
+				<div
+					className="flex shrink-0 items-center gap-2 border-0 border-b border-solid border-editor-group-border px-2 py-1 text-[12px] text-description"
+					data-pane-chrome
+					data-testid="pane-notice"
+					role="status">
+					<span aria-hidden className="codicon codicon-info text-[12px]!" />
+					<span className="min-w-0 flex-1">{notice.text}</span>
+					<button
+						className="cursor-pointer border-0 bg-transparent p-0 text-[12px] text-link hover:underline"
+						onClick={() => clearPaneNotice(id)}
+						type="button">
+						Dismiss
+					</button>
+				</div>
+			)}
 			<div className="relative flex min-h-0 flex-1 flex-col">
 				<PaneStateScope paneId={id}>{children}</PaneStateScope>
 				{waiting && (
 					<div
 						className="absolute inset-0 z-10 flex flex-col items-start gap-1.5 bg-(--vscode-sidebar-background) p-3 text-[12px] text-description"
 						data-testid="pane-loading">
-						{item || !state.taskHistory?.length ? (
+						{item || !state.didHydrateState ? (
 							<span className="flex items-center gap-1.5">
 								<span
 									aria-hidden

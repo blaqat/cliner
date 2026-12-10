@@ -10,7 +10,16 @@ import {
 import { backTarget, HOME, jumpToLocation, type NavLocation, popLocation, pushLocation } from "@/components/navigation/navHistory"
 import { ExtensionStateContext, type ExtensionStateContextType, useExtensionState } from "@/context/ExtensionStateContext"
 import { PaneScopeContext } from "./paneScopeContext"
-import { focusPane, isPaneLive, type PaneLocation, paneLocation, paneLocationOf, setPaneStack, usePanesState } from "./paneStore"
+import {
+	focusPane,
+	isPaneLive,
+	PANE_SWITCH_FAILED,
+	type PaneLocation,
+	paneLocation,
+	paneLocationOf,
+	setPaneStack,
+	usePanesState,
+} from "./paneStore"
 
 export { PaneScopeContext, type PaneScopeValue, useIsActivePane, usePaneScope } from "./paneScopeContext"
 
@@ -22,6 +31,12 @@ export interface ThreadSnapshot {
 	turnState?: ExtensionState["turnState"]
 	queuedPrompts?: ExtensionState["queuedPrompts"]
 	subagentView?: ExtensionState["subagentView"]
+	/**
+	 * The thread's own composer and decision state (its mode, model pick, running models and child
+	 * decisions), from the host's view. Missing: the pane shows the window's.
+	 */
+	composer?: PaneThreadView["composer"]
+	pendingSubagentDecisions?: ExtensionState["pendingSubagentDecisions"]
 }
 
 /**
@@ -54,6 +69,14 @@ function liveSnapshot(state: ExtensionStateContextType, threadId: string): Threa
 		turnState: state.turnState,
 		queuedPrompts: state.queuedPrompts,
 		subagentView: state.subagentView,
+		composer: {
+			mode: state.mode,
+			composerApiSelection: state.composerApiSelection,
+			composerApiConfiguration: state.composerApiConfiguration,
+			composerNextMessageOnly: state.composerNextMessageOnly,
+			focusedSessionModels: state.focusedSessionModels,
+		},
+		pendingSubagentDecisions: state.pendingSubagentDecisions,
 	}
 }
 
@@ -65,6 +88,8 @@ function viewSnapshot(view: PaneThreadView): ThreadSnapshot {
 		turnState: view.turnState,
 		queuedPrompts: view.queuedPrompts,
 		subagentView: view.subagentView,
+		composer: view.composer,
+		pendingSubagentDecisions: view.pendingSubagentDecisions,
 	}
 }
 
@@ -133,6 +158,10 @@ export function paneState(
 			queuedPrompts: snapshot?.queuedPrompts ?? [],
 			subagentView: snapshot?.subagentView ?? null,
 			taskGroupView: null,
+			// The thread's own mode and models, so its chip and Send check its own pick, not the focused thread's.
+			...threadComposer(snapshot?.composer),
+			// Its subagents' pending approvals and questions keep their inline controls.
+			pendingSubagentDecisions: snapshot?.pendingSubagentDecisions ?? [],
 		} as ExtensionStateContextType
 	}
 	return {
@@ -146,6 +175,19 @@ export function paneState(
 		subagentView: null,
 		taskGroupView: location.kind === "task" ? { id: location.id, page: location.page } : null,
 	} as ExtensionStateContextType
+}
+
+/** A thread's composer state over the window's; without the host's view, the window's stays. */
+function threadComposer(composer: ThreadSnapshot["composer"]): Partial<ExtensionStateContextType> {
+	if (!composer) return {}
+	const state: Partial<ExtensionStateContextType> = {
+		composerApiSelection: composer.composerApiSelection,
+		composerApiConfiguration: composer.composerApiConfiguration,
+		composerNextMessageOnly: composer.composerNextMessageOnly,
+		focusedSessionModels: composer.focusedSessionModels,
+	}
+	if (composer.mode) state.mode = composer.mode
+	return state
 }
 
 /** Back history for an unfocused pane: its own stack. Places outside panes (Settings, …) go to the app's. */
@@ -210,7 +252,11 @@ export const PaneStateScope = ({ paneId, children }: { paneId: string; children:
 	const snapshot = real && threadId && !live ? threadSnapshot(real, threadId) : undefined
 	const item = threadId ? real?.taskHistory.find((entry) => entry.id === threadId) : undefined
 
-	const scope = useMemo(() => ({ paneId, focused, live }), [paneId, focused, live])
+	const failed = focused && panes.focusSwitch?.paneId === paneId && !!panes.focusSwitch.failed
+	const scope = useMemo(
+		() => ({ paneId, focused, live, blocked: failed ? PANE_SWITCH_FAILED : undefined }),
+		[paneId, focused, live, failed],
+	)
 	const locationKey = JSON.stringify(location)
 	// biome-ignore lint/correctness/useExhaustiveDependencies: location is keyed by locationKey
 	const state = useMemo(() => {

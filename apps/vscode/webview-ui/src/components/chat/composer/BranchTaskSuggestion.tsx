@@ -2,7 +2,12 @@ import { SetThreadTaskGroupRequest, UpdateTaskGroupRequest } from "@shared/proto
 import type { TaskGroupSummary } from "@shared/task-groups"
 import { useState } from "react"
 import { suggestBranchTask } from "@/components/taskGroup/branchSuggestion"
-import { setComposerTaskGroup, useComposerPageTaskGroup, useComposerTaskGroup } from "@/components/taskGroup/composerTaskGroup"
+import {
+	setComposerTaskGroup,
+	useComposerPageTaskGroup,
+	useComposerScope,
+	useComposerTaskGroup,
+} from "@/components/taskGroup/composerTaskGroup"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { TaskGroupServiceClient } from "@/services/grpc-client"
 
@@ -24,6 +29,7 @@ export function useBranchTaskSuggestion(): BranchTaskSuggestionOffer | undefined
 	const { currentBranch, currentTaskItem, taskGroups } = useExtensionState()
 	const pendingId = useComposerTaskGroup()
 	const pageId = useComposerPageTaskGroup()
+	const scope = useComposerScope()
 	// Optimistic: hide right away; the dismissal arrives in `taskGroups` after the round trip.
 	const [dismissed, setDismissed] = useState<ReadonlySet<string>>(new Set())
 	// Mirrors the where pill: an open thread shows its own task, a new thread the pending pick.
@@ -45,7 +51,7 @@ export function useBranchTaskSuggestion(): BranchTaskSuggestionOffer | undefined
 		verb: composerTaskGroupId ? "Move to" : "Add to",
 		accept: () => {
 			if (!threadId) {
-				setComposerTaskGroup(group.id)
+				setComposerTaskGroup(group.id, scope)
 				return
 			}
 			void TaskGroupServiceClient.setThreadTaskGroup(

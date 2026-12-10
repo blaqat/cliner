@@ -256,11 +256,55 @@ export function minimumSize(node: PaneNode): { width: number; height: number } {
 		: { width: Math.max(...sizes.map((s) => s.width)), height: sizes.reduce((sum, size) => sum + size.height, 0) + dividers }
 }
 
-/** Whether the whole layout fits `width` × `height`; if not, only the focused pane shows. */
+/**
+ * Whether the whole layout fits `width` × `height` as it's split: every pane gets its minimum at
+ * its actual share. If not, only the focused pane shows (with the switcher).
+ */
 export function layoutFits(root: PaneNode, width: number, height: number): boolean {
 	if (root.type === "pane") return true
 	const min = minimumSize(root)
-	return width >= min.width && height >= min.height
+	if (width < min.width || height < min.height) return false
+	const half = DIVIDER_SIZE / 2
+	for (const rect of paneRects(root).values()) {
+		const insetX = (rect.x > 0.0001 ? half : 0) + (rect.x + rect.w < 0.9999 ? half : 0)
+		const insetY = (rect.y > 0.0001 ? half : 0) + (rect.y + rect.h < 0.9999 ? half : 0)
+		if (rect.w * width - insetX < PANE_MIN_WIDTH - 0.5 || rect.h * height - insetY < PANE_MIN_HEIGHT - 0.5) return false
+	}
+	return true
+}
+
+/**
+ * The layout with every split's shares raised to its children's minimums at `width` × `height`,
+ * taking the room from siblings that can spare it. A split too small for all its minimums keeps
+ * its shares. Returns `node` itself when nothing changes.
+ */
+export function fitSizes(node: PaneNode, width: number, height: number): PaneNode {
+	if (node.type === "pane" || width <= 0 || height <= 0) return node
+	const row = node.dir === "row"
+	const span = (row ? width : height) - DIVIDER_SIZE * (node.children.length - 1)
+	let sizes = node.sizes
+	if (span > 0) {
+		const mins = node.children.map((child) => {
+			const min = minimumSize(child)
+			return (row ? min.width : min.height) / span
+		})
+		const deficit = sizes.reduce((sum, size, index) => sum + Math.max(0, mins[index] - size), 0)
+		if (deficit > 0.0001 && mins.reduce((sum, min) => sum + min, 0) <= 1) {
+			const surplus = sizes.map((size, index) => Math.max(0, size - mins[index]))
+			const totalSurplus = surplus.reduce((sum, value) => sum + value, 0)
+			sizes = sizes.map((size, index) =>
+				size < mins[index] ? mins[index] : size - (deficit * surplus[index]) / totalSurplus,
+			)
+		}
+	}
+	let changed = sizes !== node.sizes
+	const children = node.children.map((child, index) => {
+		const share = Math.max(0, sizes[index] * span)
+		const next = fitSizes(child, row ? share : width, row ? height : share)
+		if (next !== child) changed = true
+		return next
+	})
+	return changed ? { ...node, sizes, children } : node
 }
 
 /** The split at `path` (child indexes from the root), if there is one. */

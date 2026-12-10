@@ -29,7 +29,7 @@ import { CHAT_CONSTANTS } from "@/components/chat/chat-view/constants"
 import SlashCommandMenu from "@/components/chat/SlashCommandMenu"
 import { StyledSourceLayer, useStyledSourceLayer } from "@/components/common/StyledTextarea"
 import Thumbnails from "@/components/common/Thumbnails"
-import { useIsActivePane } from "@/components/panes/paneScopeContext"
+import { useIsActivePane, usePaneScope } from "@/components/panes/paneScopeContext"
 import { getModeSpecificFields } from "@/components/settings/utils/providerUtils"
 import { getSideThreadSlots } from "@/components/sideThreads/sideThreadStore"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -404,11 +404,15 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			: modeCommand
 				? modelSendBlock(modelSettings, composerApiSelection, modeCommand.mode)
 				: modelBlock
-		const sendDisabled = automationThread
-			? !!automationThreadClosed || (!inputValue.trim() && !selectedImages.length && !selectedFiles.length)
-			: automationInput
-				? !automationReady || automationStarting
-				: sendingDisabled || !!sendBlock
+		// A pane whose thread never opened sends nothing: its banner says why and offers Retry.
+		const paneBlocked = usePaneScope()?.blocked
+		const sendDisabled =
+			!!paneBlocked ||
+			(automationThread
+				? !!automationThreadClosed || (!inputValue.trim() && !selectedImages.length && !selectedFiles.length)
+				: automationInput
+					? !automationReady || automationStarting
+					: sendingDisabled || !!sendBlock)
 		const modelChipRef = useRef<HTMLButtonElement>(null)
 		// A script runs only when the message starts with it, so `/` mid-message doesn't offer scripts.
 		const slashAtMessageStart = useMemo(() => {
@@ -2141,7 +2145,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 						<SendSplitButton
 							compactMode={rowLayout.tightChip}
 							disabled={sendDisabled}
-							disabledReason={automationThread ? automationThreadClosed : sendBlock?.reason}
+							disabledReason={paneBlocked ?? (automationThread ? automationThreadClosed : sendBlock?.reason)}
 							flash={modeSwitchFlash}
 							hideModeSwitch={rowLayout.hideModeSwitch || !!automationThread}
 							mode={tintMode}

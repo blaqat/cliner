@@ -1,10 +1,10 @@
 import { CreateNoteRequest } from "@shared/proto/cline/task_group"
 import { ABOUT_YOU_ID, ABOUT_YOU_TOKEN_CAP, type NotebookNoteMeta } from "@shared/task-groups"
-import { type FormEvent, useEffect, useMemo, useState } from "react"
+import { type FormEvent, useEffect, useMemo, useRef, useState } from "react"
 import { usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
 import { formatAge } from "@/components/inbox/inboxUtils"
 import { useIsActivePane, usePaneScope } from "@/components/panes/paneScopeContext"
-import { takePaneNote } from "@/components/panes/paneStore"
+import { paneNote, setPaneNote, usePanesState } from "@/components/panes/paneStore"
 import { Button } from "@/components/ui/button"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { TaskGroupServiceClient } from "@/services/grpc-client"
@@ -80,12 +80,22 @@ export const NotebookView = ({ taskGroupId, now = Date.now(), initialNote }: Not
 	const aboutYou = taskGroupId === ABOUT_YOU_ID
 	const [selected, setSelected] = useState<NotebookNoteMeta>()
 	const paneId = usePaneScope()?.paneId
+	// A pane's notebook shows the pane's note: the one Open in new pane asked for, or the one picked
+	// here before a reload.
+	const panes = usePanesState()
+	const pane = paneId ? paneNote(paneId, taskGroupId, panes) : undefined
 	const [opening, setOpening] = useState(
-		() =>
-			initialNote ??
-			(paneId ? takePaneNote(paneId, taskGroupId) : undefined) ??
-			(background ? undefined : consumeOpenNoteRequest(taskGroupId)),
+		() => initialNote ?? pane?.slug ?? (background ? undefined : consumeOpenNoteRequest(taskGroupId)),
 	)
+	// Open in new pane on another note of this notebook, into this (reused) pane: that note opens.
+	const noteRequest = pane?.request
+	const requestedSlug = pane?.slug
+	const seenRequest = useRef(noteRequest)
+	useEffect(() => {
+		if (noteRequest === seenRequest.current) return
+		seenRequest.current = noteRequest
+		if (requestedSlug) setOpening(requestedSlug)
+	}, [noteRequest, requestedSlug])
 	const [justCreated, setJustCreated] = useState<string>()
 	const [filter, setFilter] = useState("")
 	const [creating, setCreating] = useState(() => !background && consumeNewNoteRequest())
@@ -113,6 +123,12 @@ export const NotebookView = ({ taskGroupId, now = Date.now(), initialNote }: Not
 		setSelected(note)
 		setOpening(undefined)
 	}, [details?.notes, opening, justCreated])
+
+	// The pane remembers the note on screen (or the list), so a reload opens it again.
+	useEffect(() => {
+		if (!paneId || opening) return
+		setPaneNote(paneId, selected ? { taskGroupId, slug: selected.slug } : undefined)
+	}, [paneId, opening, selected, taskGroupId])
 
 	const notes = useMemo(() => {
 		const query = filter.trim().toLowerCase()

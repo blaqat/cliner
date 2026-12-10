@@ -10,13 +10,17 @@ import {
 } from "@/components/navigation/NavigationHistoryContext"
 import type { NavLocation } from "@/components/navigation/navHistory"
 import { ExtensionStateContext, type ExtensionStateContextType, useExtensionState } from "@/context/ExtensionStateContext"
-import { PaneArea } from "./PaneArea"
+import { HELD_FAILED, HELD_SUPERSEDED, PaneArea } from "./PaneArea"
 import { forgetLiveThreads, paneState, rememberLiveThread, threadSnapshot } from "./PaneScope"
-import { useIsActivePane } from "./paneScopeContext"
+import { useIsActivePane, usePaneScope } from "./paneScopeContext"
 import {
+	expirePendingFocus,
+	FOCUS_PENDING_MS,
+	focusPane,
 	getPanesState,
 	openInNewPane,
 	registerPaneNavigator,
+	resetPanesState,
 	setPaneRoom,
 	setPaneStack,
 	splitPaneAt,
@@ -48,6 +52,7 @@ const Probe = () => {
 	const state = useExtensionState()
 	const navigation = useNavigationHistory()
 	const active = useIsActivePane()
+	const blocked = usePaneScope()?.blocked
 	const [draft, setDraft] = useState("")
 	const threadId = state.currentTaskItem?.id ?? "none"
 	return (
@@ -56,6 +61,11 @@ const Probe = () => {
 			<span data-testid="probe-rows">{state.clineMessages.map((message) => message.text).join("|")}</span>
 			<span data-testid="probe-back">{navigation?.backTarget?.kind ?? ""}</span>
 			<span data-testid="probe-active">{String(active)}</span>
+			<span data-testid="probe-blocked">{blocked ?? ""}</span>
+			<span data-testid="probe-mode">{state.mode}</span>
+			<span data-testid="probe-decisions">
+				{(state.pendingSubagentDecisions ?? []).map((entry) => entry.taskId).join(",")}
+			</span>
 			<input
 				data-testid="probe-draft"
 				onChange={(event) => setDraft(event.target.value)}
@@ -76,7 +86,10 @@ let navStack: NavLocation[]
 
 function makeState(overrides: Partial<ExtensionStateContextType> = {}): ExtensionStateContextType {
 	return {
-		taskHistory: [item("a", "Thread A"), item("b", "Thread B")],
+		didHydrateState: true,
+		mode: "act",
+		pendingSubagentDecisions: [],
+		taskHistory: [item("a", "Thread A"), item("b", "Thread B"), item("c", "Thread C")],
 		taskGroups: [],
 		sessionStatuses: {},
 		clineMessages: [row(1, "live a")],
@@ -342,5 +355,155 @@ describe("pane-scoped state", () => {
 		expect(threadSnapshot(elsewhere, "a")?.clineMessages[0].text).toBe("live a")
 		const withView = makeState({ currentTaskItem: item("b"), paneThreadViews: [view("a", "from host")] })
 		expect(threadSnapshot(withView, "a")?.clineMessages[0].text).toBe("from host")
+	})
+})
+
+describe("panes: held actions belong to one switch (finding 2)", () => {
+	const settle = () =>
+		act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 5))
+		})
+
+	it("race: Send in B, then C takes focus before B opens: B's click is dropped (and said), and never replays later", async () => {
+		openInNewPane({ kind: "thread", id: "b" }, { focus: false })
+		openInNewPane({ kind: "thread", id: "c" }, { focus: false })
+		real = makeState({ paneThreadViews: [view("b", "view b"), view("c", "view c")] })
+		const { rerender } = renderPanes()
+		fireEvent.pointerDown(within(paneEl("p2")).getByTestId("probe-act"))
+		fireEvent.click(within(paneEl("p2")).getByTestId("probe-act"))
+		expect(getPanesState().focusedId).toBe("p2")
+		// C takes focus before B's thread opens.
+		act(() => focusPane("p3"))
+		expect(within(paneEl("p2")).getByTestId("pane-notice")).toHaveTextContent(HELD_SUPERSEDED)
+		hostShows("c", rerender)
+		await settle()
+		expect(acted).toEqual([])
+		// Minutes later, back to B by its header: still nothing replays.
+		act(() => focusPane("p2"))
+		hostShows("b", rerender)
+		await settle()
+		expect(acted).toEqual([])
+	})
+
+	it("a held action whose switch fails is dropped, and the pane says so", async () => {
+		resetPanesState({ clock: () => clockNow })
+		setPaneRoom(1400, 900)
+		registerPaneNavigator({
+			swapStack: (stack) => {
+				const previous = navStack
+				navStack = stack
+				return previous
+			},
+		})
+		syncFocusedPane(navStack, navStack[0])
+		openInNewPane({ kind: "thread", id: "b" }, { focus: false })
+		real = makeState({ paneThreadViews: [view("b", "view b")] })
+		renderPanes()
+		fireEvent.pointerDown(within(paneEl("p2")).getByTestId("probe-act"))
+		fireEvent.click(within(paneEl("p2")).getByTestId("probe-act"))
+		clockNow += FOCUS_PENDING_MS + 1
+		act(() => expirePendingFocus())
+		expect(within(paneEl("p2")).getByTestId("pane-notice")).toHaveTextContent(HELD_FAILED)
+		await settle()
+		expect(acted).toEqual([])
+	})
+})
+
+let clockNow = 1000
+
+describe("panes: a failed switch (finding 4)", () => {
+	function failSwitchToB() {
+		resetPanesState({ clock: () => clockNow })
+		setPaneRoom(1400, 900)
+		registerPaneNavigator({
+			swapStack: (stack) => {
+				const previous = navStack
+				navStack = stack
+				return previous
+			},
+		})
+		syncFocusedPane(navStack, navStack[0])
+		openInNewPane({ kind: "thread", id: "b" }, { focus: false })
+		real = makeState({ paneThreadViews: [view("b", "view b")] })
+		const rendered = renderPanes()
+		act(() => focusPane("p2"))
+		clockNow += FOCUS_PENDING_MS + 1
+		act(() => expirePendingFocus())
+		return rendered
+	}
+
+	it("leaves the pane on its own thread with its composer blocked, a reason and a Retry, never the host's thread", () => {
+		failSwitchToB()
+		const pane = paneEl("p2")
+		// The host still shows A; the pane shows B's own snapshot and says it couldn't open.
+		expect(within(pane).getByTestId("probe-thread")).toHaveTextContent("b")
+		expect(within(pane).getByTestId("probe-rows")).toHaveTextContent("view b")
+		expect(within(pane).getByTestId("pane-switch-failed")).toHaveTextContent("Couldn't open Thread B")
+		expect(within(pane).getByTestId("probe-blocked")).not.toBeEmptyDOMElement()
+		expect(within(pane).getByTestId("pane-title")).toHaveTextContent("Thread B")
+	})
+
+	it("race: Enter and clicks in the failed pane send nothing anywhere", async () => {
+		failSwitchToB()
+		const pane = paneEl("p2")
+		const draft = within(pane).getByTestId("probe-draft")
+		fireEvent.change(draft, { target: { value: "for b" } })
+		fireEvent.keyDown(draft, { key: "Enter" })
+		fireEvent.click(within(pane).getByTestId("probe-act"))
+		await act(async () => {
+			await new Promise((resolve) => setTimeout(resolve, 5))
+		})
+		expect(sent).toEqual([])
+		expect(acted).toEqual([])
+		expect(within(pane).getByTestId("pane-notice")).toBeInTheDocument()
+	})
+
+	it("Retry asks for the thread again; once it opens the pane is live", async () => {
+		const { rerender } = failSwitchToB()
+		const swaps: NavLocation[][] = []
+		registerPaneNavigator({
+			swapStack: (stack) => {
+				swaps.push(stack)
+				const previous = navStack
+				navStack = stack
+				return previous
+			},
+		})
+		fireEvent.click(within(paneEl("p2")).getByTestId("pane-switch-retry"))
+		expect(swaps).toEqual([[{ kind: "thread", id: "b" }]])
+		hostShows("b", rerender)
+		expect(within(paneEl("p2")).queryByTestId("pane-switch-failed")).toBeNull()
+		expect(within(paneEl("p2")).getByTestId("probe-blocked")).toBeEmptyDOMElement()
+		expect(within(paneEl("p2")).getByTestId("probe-rows")).toHaveTextContent("live b")
+	})
+})
+
+describe("panes: an unfocused thread's own composer and decisions (findings 7, 8)", () => {
+	it("an unfocused pane shows its thread's mode and its subagents' pending decisions, not the focused thread's", () => {
+		openInNewPane({ kind: "thread", id: "b" }, { focus: false })
+		const question = { ts: 9, type: "ask", ask: "followup", text: "Which?" } as ClineMessage
+		real = makeState({
+			mode: "act",
+			paneThreadViews: [
+				{
+					...view("b", "view b"),
+					composer: { mode: "plan" },
+					pendingSubagentDecisions: [{ taskId: "child-b", name: "Look", kind: "question", message: question }],
+				},
+			],
+		})
+		renderPanes()
+		expect(within(paneEl("p2")).getByTestId("probe-mode")).toHaveTextContent("plan")
+		expect(within(paneEl("p2")).getByTestId("probe-decisions")).toHaveTextContent("child-b")
+		expect(within(paneEl("p1")).getByTestId("probe-mode")).toHaveTextContent("act")
+	})
+})
+
+describe("panes: a thread gone from history (finding 10)", () => {
+	it("an unfocused pane whose thread is gone says so even when history is empty, instead of loading forever", () => {
+		openInNewPane({ kind: "thread", id: "b" }, { focus: false })
+		real = makeState({ taskHistory: [] })
+		renderPanes()
+		expect(within(paneEl("p2")).getByTestId("pane-loading")).toHaveTextContent("isn't in your history")
 	})
 })

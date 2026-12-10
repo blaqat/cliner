@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import type { NavLocation } from "@/components/navigation/navHistory"
-import { paneIds } from "./paneLayout"
+import { fitSizes, layoutFits, paneIds } from "./paneLayout"
 import {
 	closePane,
 	dropGoneThreads,
@@ -12,15 +12,22 @@ import {
 	moveBlockedReason,
 	movePaneBy,
 	openInNewPane,
+	PANE_SWITCH_FAILED,
+	PANE_THREAD_MISMATCH,
+	paneActionBlocked,
 	paneLocation,
+	paneNote,
 	paneToReplace,
 	registerPaneNavigator,
 	resetPanesState,
+	resizePanes,
 	restoreFocusedPane,
+	retargetFocusedPane,
+	retryPaneFocus,
 	setPaneRoom,
+	setPaneStack,
 	splitPaneAt,
 	syncFocusedPane,
-	takePaneNote,
 	unfocusedThreadIds,
 } from "./paneStore"
 import { focusedPaneLocation, paneLocations } from "./paneTestUtils"
@@ -34,6 +41,9 @@ const swapStack = vi.fn((stack: NavLocation[]) => {
 	const previous = navStack
 	navStack = stack
 	return previous
+})
+const adoptStack = vi.fn((stack: NavLocation[]) => {
+	navStack = stack
 })
 
 /** The navigation layer showing what the focused pane asked for (the host switched threads). */
@@ -59,7 +69,8 @@ beforeEach(() => {
 	resetPanesState({ clock: () => now++ })
 	navStack = [HOME]
 	swapStack.mockClear()
-	registerPaneNavigator({ swapStack })
+	adoptStack.mockClear()
+	registerPaneNavigator({ swapStack, adoptStack })
 	setPaneRoom(1400, 900)
 })
 
@@ -93,15 +104,82 @@ describe("pane focus", () => {
 		expect(focusedPaneLocation()).toEqual({ kind: "thread", id: "c" })
 	})
 
-	it("a switch that never lands stops waiting and marks the pane, so held actions are dropped", () => {
+	it("a switch that never lands fails: the pane stays not live, never takes the host's thread, and Retry asks again (finding 4)", () => {
+		syncFocusedPane([thread("a")], thread("a"))
 		openInNewPane({ kind: "thread", id: "b" })
 		const id = getPanesState().focusedId
 		now += 5000
 		expirePendingFocus()
-		expect(getPanesState().pending).toBeUndefined()
-		expect(getPanesState().failedPaneId).toBe(id)
+		expect(getPanesState().focusSwitch).toMatchObject({ paneId: id, failed: true })
+		expect(isPaneLive(getPanesState(), id)).toBe(false)
+		expect(paneActionBlocked(id, "a")).toBe(PANE_SWITCH_FAILED)
+		// The host still shows A: the pane's header and actions stay B's.
+		syncFocusedPane([thread("a")], thread("a"))
+		expect(focusedPaneLocation()).toEqual(thread("b"))
+		swapStack.mockClear()
+		retryPaneFocus(id)
+		expect(swapStack).toHaveBeenLastCalledWith([thread("b")])
+		expect(getPanesState().focusSwitch?.failed).toBeFalsy()
+		arrive()
+		expect(isPaneLive(getPanesState(), id)).toBe(true)
+		expect(paneActionBlocked(id, "b")).toBeUndefined()
+	})
+
+	it("race: a sync after the deadline but before the timer fails the switch instead of taking what's on screen (finding 4)", () => {
+		syncFocusedPane([thread("a")], thread("a"))
+		openInNewPane({ kind: "thread", id: "b" })
+		now += 5000
+		// The view syncs (still A) before the expiry timer runs.
+		syncFocusedPane([thread("a")], thread("a"))
+		expect(getPanesState().focusSwitch?.failed).toBe(true)
+		expect(focusedPaneLocation()).toEqual(thread("b"))
+	})
+
+	it("race: A → B → A before B lands; B landing late never becomes A's pane (finding 3)", () => {
+		syncFocusedPane([thread("a")], thread("a"))
+		navStack = [thread("a")]
+		const b = openInNewPane({ kind: "thread", id: "b" })!
+		// Straight back to A: its switch asks the host again, even though the view still shows A.
 		focusPane("p1")
-		expect(getPanesState().failedPaneId).toBeUndefined()
+		expect(swapStack).toHaveBeenLastCalledWith([thread("a")])
+		// B's request finishes late (the view shows B): A's pane doesn't take it.
+		syncFocusedPane([thread("a"), thread("b")], thread("b"))
+		expect(isPaneLive(getPanesState(), "p1")).toBe(false)
+		expect(focusedPaneLocation()).toEqual(thread("a"))
+		expect(paneActionBlocked("p1", "b")).toBeDefined()
+		// A arrives: live, and B's pane still shows B.
+		syncFocusedPane([thread("a")], thread("a"))
+		expect(isPaneLive(getPanesState(), "p1")).toBe(true)
+		expect(paneLocation(getPanesState().panes[b])).toEqual(thread("b"))
+	})
+
+	it("a live pane refuses an action naming another thread than its own", () => {
+		syncFocusedPane([thread("a")], thread("a"))
+		expect(paneActionBlocked("p1", "a")).toBeUndefined()
+		expect(paneActionBlocked("p1", "z")).toBe(PANE_THREAD_MISMATCH)
+		expect(paneActionBlocked(undefined, "z")).toBeUndefined()
+	})
+
+	it("Home from inside a failed pane asks the host for Home, as a new switch", () => {
+		openInNewPane({ kind: "thread", id: "b" })
+		const id = getPanesState().focusedId
+		now += 5000
+		expirePendingFocus()
+		swapStack.mockClear()
+		setPaneStack(id, [HOME])
+		expect(swapStack).toHaveBeenLastCalledWith([HOME])
+		expect(getPanesState().focusSwitch).toMatchObject({ location: HOME })
+		expect(getPanesState().focusSwitch?.failed).toBeFalsy()
+	})
+
+	it("going somewhere in the focused pane while its switch lands waits for that place instead", () => {
+		openInNewPane({ kind: "thread", id: "b" })
+		const first = getPanesState().focusSwitch!.generation
+		retargetFocusedPane(thread("c"))
+		expect(getPanesState().focusSwitch).toMatchObject({ location: thread("c") })
+		expect(getPanesState().focusSwitch!.generation).not.toBe(first)
+		syncFocusedPane([thread("c")], thread("c"))
+		expect(focusedPaneLocation()).toEqual(thread("c"))
 	})
 
 	it("focus next and previous go round the panes in layout order", () => {
@@ -130,7 +208,21 @@ describe("pane focus", () => {
 		navStack = [HOME]
 		restoreFocusedPane()
 		expect(swapStack).toHaveBeenLastCalledWith([HOME, thread("a")])
-		expect(getPanesState().pending?.location).toEqual(thread("a"))
+		expect(getPanesState().focusSwitch?.location).toEqual(thread("a"))
+	})
+
+	it("after a reload on Home, the focused pane's Back history comes back (finding 11)", () => {
+		syncFocusedPane([thread("a"), thread("b"), HOME], HOME)
+		restoreFocusedPane()
+		expect(adoptStack).toHaveBeenLastCalledWith([thread("a"), thread("b"), HOME])
+		expect(swapStack).not.toHaveBeenCalled()
+	})
+
+	it("after a reload with a thread already on screen, it goes on top of the saved Back history (finding 11)", () => {
+		syncFocusedPane([thread("a"), HOME], HOME)
+		restoreFocusedPane(thread("c"))
+		expect(adoptStack).toHaveBeenLastCalledWith([thread("a"), HOME, thread("c")])
+		expect(getPanesState().panes.p1.stack).toEqual([thread("a"), HOME, thread("c")])
 	})
 })
 
@@ -171,12 +263,11 @@ describe("splitting, closing and the limit", () => {
 		expect(swapStack).not.toHaveBeenCalled()
 	})
 
-	it("a note opens its task's notebook in the new pane, which opens at the note once", () => {
+	it("a note opens its task's notebook in the new pane, at the note", () => {
 		const id = openInNewPane({ kind: "note", taskGroupId: "g1", slug: "plan" })!
 		expect(paneLocation(getPanesState().panes[id])).toEqual({ kind: "task", id: "g1", page: "notebook" })
-		expect(takePaneNote(id, "g2")).toBeUndefined()
-		expect(takePaneNote(id, "g1")).toBe("plan")
-		expect(takePaneNote(id, "g1")).toBeUndefined()
+		expect(paneNote(id, "g2")).toBeUndefined()
+		expect(paneNote(id, "g1")?.slug).toBe("plan")
 	})
 
 	it("moves by keyboard, and says why when it can't", () => {
@@ -193,6 +284,32 @@ describe("splitting, closing and the limit", () => {
 		dropGoneThreads(new Set(["other"]))
 		expect(paneLocations()).toEqual([{ kind: "home" }, { kind: "home" }])
 	})
+
+	it("the last thread deleted (empty history) still clears panes, and keeps what's left of their Back (finding 10)", () => {
+		const id = openInNewPane({ kind: "thread", id: "b" }, { focus: false })!
+		dropGoneThreads(new Set())
+		expect(paneLocation(getPanesState().panes[id])).toEqual({ kind: "home" })
+		const other = openInNewPane({ kind: "thread", id: "c" }, { focus: false })!
+		setPaneStack(other, [{ kind: "task", id: "g", page: "home" }, thread("c")])
+		dropGoneThreads(new Set())
+		expect(paneLocation(getPanesState().panes[other])).toEqual({ kind: "task", id: "g", page: "home" })
+	})
+
+	it("a focused pane still opening a thread that's gone goes to what's left instead of waiting (finding 10)", () => {
+		syncFocusedPane([HOME, thread("gone")], thread("gone"))
+		restoreFocusedPane()
+		expect(getPanesState().focusSwitch?.location).toEqual(thread("gone"))
+		swapStack.mockClear()
+		dropGoneThreads(new Set(["other"]))
+		expect(swapStack).toHaveBeenLastCalledWith([HOME])
+		expect(getPanesState().focusSwitch?.location).toEqual(HOME)
+		// Before a reload's restore, the saved focused place is cleaned too.
+		resetPanesState({ clock: () => now++ })
+		registerPaneNavigator({ swapStack, adoptStack })
+		syncFocusedPane([HOME, thread("gone")], thread("gone"))
+		dropGoneThreads(new Set(), { includeFocused: true })
+		expect(getPanesState().panes.p1.stack).toEqual([HOME])
+	})
 })
 
 describe("narrow views", () => {
@@ -206,6 +323,27 @@ describe("narrow views", () => {
 		setPaneRoom(1400, 900)
 		expect(getPanesState().room).toBe(true)
 		expect(unfocusedThreadIds()).toEqual(["x"])
+	})
+
+	it("a divider can't squeeze a pane under its minimum, and a squeezed saved ratio gets its room back (finding 14)", () => {
+		splitPaneAt("right")
+		setPaneRoom(700, 900)
+		expect(getPanesState().room).toBe(true)
+		// Drag the divider to 10%: it stops where the left pane keeps 300 px.
+		resizePanes([], 0, -0.4)
+		const root = getPanesState().root
+		expect(root.type === "split" && root.sizes[0] * 700).toBeGreaterThanOrEqual(298)
+		expect(getPanesState().room).toBe(true)
+		// A layout saved at 10% (another window size) is repaired when the view can fit both.
+		const squeezed = {
+			type: "split" as const,
+			dir: "row" as const,
+			children: root.type === "split" ? root.children : [],
+			sizes: [0.1, 0.9],
+		}
+		expect(layoutFits(squeezed, 700, 900)).toBe(false)
+		const fitted = fitSizes(squeezed, 700, 900)
+		expect(layoutFits(fitted, 700, 900)).toBe(true)
 	})
 
 	it("one pane always has room", () => {

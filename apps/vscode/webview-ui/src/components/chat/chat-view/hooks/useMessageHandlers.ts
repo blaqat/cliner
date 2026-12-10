@@ -1,11 +1,13 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import { type ComposerProvenance, EmptyRequest, StringRequest } from "@shared/proto/cline/common"
 import { PlanActMode, TogglePlanActModeRequest } from "@shared/proto/cline/state"
-import { AskResponseRequest, InterjectPromptRequest, NewTaskRequest } from "@shared/proto/cline/task"
+import { AskResponseRequest, CancelTaskRequest, InterjectPromptRequest, NewTaskRequest } from "@shared/proto/cline/task"
 import { IntentEvent } from "@shared/proto/cline/ui"
 import { useCallback, useEffect, useRef, useState } from "react"
 import { reportAutomationSendError } from "@/components/automations/automationSendError"
-import { getComposerSendTaskGroup, setComposerTaskGroup } from "@/components/taskGroup/composerTaskGroup"
+import { usePaneScope } from "@/components/panes/paneScopeContext"
+import { notifyPane, paneActionBlocked } from "@/components/panes/paneStore"
+import { composerScope, getComposerSendTaskGroup, setComposerTaskGroup } from "@/components/taskGroup/composerTaskGroup"
 import { noteThreadStopped } from "@/components/toasts/threadToastRules"
 import {
 	clearDraftRunInWorktree,
@@ -51,6 +53,16 @@ export function useMessageHandlers(
 	// Read at cancel time so a stop never counts as a finished thread for toasts.
 	const currentTaskItemIdRef = useRef(currentTaskItem?.id)
 	currentTaskItemIdRef.current = currentTaskItem?.id
+	// In a pane, every action checks right before it runs that the pane is live and the thread it
+	// names is the pane's own; if not, nothing is sent and the pane says why. The host refuses a
+	// request naming a thread that isn't focused by then, so a later switch can't redirect it either.
+	const paneId = usePaneScope()?.paneId
+	const scope = composerScope(paneId)
+	const actionBlocked = useCallback(() => {
+		const reason = paneActionBlocked(paneId, currentTaskItemIdRef.current)
+		if (reason && paneId) notifyPane(paneId, reason)
+		return !!reason
+	}, [paneId])
 	const {
 		setInputValue,
 		quotes,
@@ -146,16 +158,17 @@ export function useMessageHandlers(
 	// unavailable while Retry / Start New Task are offered. The header button
 	// and the typed /compact command both go through this gate.
 	const compactTask = useCallback(async () => {
-		if (errorRecoveryAvailable) {
+		if (errorRecoveryAvailable || actionBlocked()) {
 			return false
 		}
 		await SlashServiceClient.condense(StringRequest.create({ value: "compact" }))
 		return true
-	}, [errorRecoveryAvailable])
+	}, [errorRecoveryAvailable, actionBlocked])
 
 	// Handle sending a message
 	const handleSendMessage = useCallback(
 		async (text: string, images: string[], files: string[]) => {
+			if (actionBlocked()) return
 			const recoveryDraft = recoverySeq === undefined ? undefined : chatState.getDraftSnapshot()
 			const submittedText = recoveryDraft?.text ?? text
 			const submittedImages = recoveryDraft?.images ?? images
@@ -469,7 +482,7 @@ export function useMessageHandlers(
 				}
 
 				if (messages.length === 0 && !restoredSessionId) {
-					const taskGroupId = getComposerSendTaskGroup()
+					const taskGroupId = getComposerSendTaskGroup(scope)
 					const request = NewTaskRequest.create({
 						text: messageToSend,
 						provenance,
@@ -506,7 +519,7 @@ export function useMessageHandlers(
 						throw error
 					}
 					// The where pill's picks applied to this thread; the next new thread starts unfiled, in the workspace.
-					setComposerTaskGroup(undefined)
+					setComposerTaskGroup(undefined, scope)
 					clearDraftRunInWorktree()
 					clearWorktreeStartFailure()
 					messageSent = true
@@ -647,6 +660,8 @@ export function useMessageHandlers(
 			recoverySeq,
 			errorRecoveryAvailable,
 			compactTask,
+			actionBlocked,
+			scope,
 			claimErrorRecovery,
 			releaseErrorRecoveryClaim,
 			setInputValue,
@@ -709,6 +724,7 @@ export function useMessageHandlers(
 	// Execute button action based on type
 	const executeButtonAction = useCallback(
 		async (invocation: ButtonActionInvocation) => {
+			if (actionBlocked()) return false
 			switch (invocation.type) {
 				case "retry": {
 					if (!claimErrorRecovery()) {
@@ -806,8 +822,10 @@ export function useMessageHandlers(
 								console.error("Failed to cancel background command:", err),
 							)
 						}
-						noteThreadStopped(currentTaskItemIdRef.current)
-						await TaskServiceClient.cancelTask(EmptyRequest.create({}))
+						const stopping = currentTaskItemIdRef.current
+						noteThreadStopped(stopping)
+						// Names its thread: the host stops that one only, never one focused since.
+						await TaskServiceClient.cancelTask(CancelTaskRequest.create({ taskId: stopping }))
 					} finally {
 						cancelInFlightRef.current = false
 						// Clear any pending state that might interfere with resume
@@ -852,6 +870,7 @@ export function useMessageHandlers(
 			setMessageTags,
 			setSendingDisabled,
 			setEnableButtons,
+			actionBlocked,
 		],
 	)
 	const retryFailedRequest = useCallback(() => executeButtonAction({ type: "retry" }), [executeButtonAction])
@@ -913,6 +932,7 @@ export function useMessageHandlers(
 		async (text: string, images: string[], files: string[]) => {
 			// /side and /btw are composer commands on every send key, never text for a model.
 			if (parseSideCommand(text.trim())) return handleSendMessage(text, images, files)
+			if (actionBlocked()) return
 			await sendDraftVia(text, images, files, (message, provenance) =>
 				TaskServiceClient.newTask(
 					NewTaskRequest.create({
@@ -921,18 +941,18 @@ export function useMessageHandlers(
 						images,
 						files,
 						runInBackground: true,
-						taskGroupId: getComposerSendTaskGroup(),
+						taskGroupId: getComposerSendTaskGroup(scope),
 						runInWorktree: getDraftRunInWorktree() || undefined,
-						worktreeScope: getDraftWorktreeScope(getComposerSendTaskGroup()),
+						worktreeScope: getDraftWorktreeScope(getComposerSendTaskGroup(scope)),
 					}),
 				).then(() => {
-					setComposerTaskGroup(undefined)
+					setComposerTaskGroup(undefined, scope)
 					clearDraftRunInWorktree()
 					clearWorktreeStartFailure()
 				}),
 			).catch((error) => console.error("Failed to start background task:", error))
 		},
-		[sendDraftVia, handleSendMessage],
+		[sendDraftVia, handleSendMessage, actionBlocked, scope],
 	)
 
 	// An option picked in an automation thread: the option and the composer's draft (text, images, files)
@@ -940,6 +960,7 @@ export function useMessageHandlers(
 	// is cleared while it's sent and comes back if the run turns it away.
 	const handlePickOption = useCallback(
 		async (option: string, decisionId?: string) => {
+			if (actionBlocked()) return
 			const draft = chatState.getDraftSnapshot()
 			const typed = draft.quotes.length ? formatMessageWithQuotes(draft.text.trim(), draft.quotes) : draft.text.trim()
 			setInputValue("")
@@ -981,6 +1002,7 @@ export function useMessageHandlers(
 			setMessageTags,
 			setSelectedImages,
 			setSelectedFiles,
+			actionBlocked,
 		],
 	)
 
@@ -991,6 +1013,7 @@ export function useMessageHandlers(
 			// An automation thread has no turn to interrupt: the draft goes to its run like Send. /btw and /side
 			// never interrupt either: asking beside a busy thread is what they're for.
 			if (currentTaskItem?.automation || parseSideCommand(text.trim())) return handleSendMessage(text, images, files)
+			if (actionBlocked()) return
 			const taskId = currentTaskItem?.id
 			await sendDraftVia(text, images, files, (message, provenance) =>
 				TaskServiceClient.interjectPrompt(
@@ -998,7 +1021,7 @@ export function useMessageHandlers(
 				),
 			).catch((error) => console.error("Failed to interject:", error))
 		},
-		[sendDraftVia, currentTaskItem?.id, currentTaskItem?.automation, handleSendMessage],
+		[sendDraftVia, currentTaskItem?.id, currentTaskItem?.automation, handleSendMessage, actionBlocked],
 	)
 
 	// Side thread (Alt+Enter): fork the focused task at `messageTs` (default: the latest message)
@@ -1008,6 +1031,7 @@ export function useMessageHandlers(
 		async (text: string, images: string[], files: string[], messageTs = latestMessageTs(messages)) => {
 			// A typed /btw or /side picks the kind itself.
 			if (parseSideCommand(text.trim())) return handleSendMessage(text, images, files)
+			if (actionBlocked()) return
 			const taskId = currentTaskItem?.id
 			if (!taskId || messageTs === undefined) {
 				await handleSendMessage(text, images, files)
@@ -1022,7 +1046,7 @@ export function useMessageHandlers(
 			}
 			await sendDraftVia(text, images, files, open).catch((error) => console.error("Failed to start side thread:", error))
 		},
-		[messages, currentTaskItem?.id, quotes.length, handleSendMessage, sendDraftVia],
+		[messages, currentTaskItem?.id, quotes.length, handleSendMessage, sendDraftVia, actionBlocked],
 	)
 
 	// Handle task close button click

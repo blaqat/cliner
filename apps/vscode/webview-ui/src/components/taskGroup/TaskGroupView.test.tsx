@@ -729,7 +729,7 @@ describe("TaskGroupView › split", () => {
 		expect(mocks.state.navigateToTaskGroup).not.toHaveBeenCalled()
 	})
 
-	it("in an unfocused pane, the task page keeps its header and leaves the composer's task alone", async () => {
+	it("in an unfocused pane, the task page keeps its header and fixes only its own pane's composer", async () => {
 		render(
 			<PaneScopeContext.Provider value={{ paneId: "p2", focused: false, live: false }}>
 				<TaskGroupView now={NOW} taskGroupId="g1" />
@@ -737,6 +737,8 @@ describe("TaskGroupView › split", () => {
 		)
 		await screen.findByTestId("task-group-counts")
 		expect(screen.getByTestId("task-group-header")).toBeInTheDocument()
+		// Its own composer files new threads here; another composer's task is left alone.
 		expect(getComposerPageTaskGroup()).toBeUndefined()
+		expect(getComposerPageTaskGroup("p2")).toBe("g1")
 	})
 })

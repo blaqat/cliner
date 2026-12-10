@@ -1,7 +1,8 @@
 import { useSyncExternalStore } from "react"
-import { HOME, type NavLocation, sameLocation } from "@/components/navigation/navHistory"
+import { HOME, locationKey, type NavLocation, pushLocation, sameLocation } from "@/components/navigation/navHistory"
 import {
 	type DockZone,
+	fitSizes,
 	hasPane,
 	layoutFits,
 	leaf,
@@ -40,21 +41,48 @@ export interface PaneRecord {
 	stack: NavLocation[]
 	/** When the pane was last focused (or opened): "Open in new pane" at the limit reuses the stalest. */
 	focusedAt: number
-	/** A note the pane's notebook opens at when it mounts (Open in new pane on a note). */
-	note?: { taskGroupId: string; slug: string }
+	/**
+	 * The note the pane's notebook shows: set by Open in new pane on a note (which bumps `request`,
+	 * so a notebook already open there moves to it) and by picking a note in the pane. Saved.
+	 */
+	note?: PaneNote
+}
+
+export interface PaneNote {
+	taskGroupId: string
+	slug: string
+	/** Bumped by each Open in new pane on a note: a mounted notebook opens it again. */
+	request?: number
+}
+
+/**
+ * A focus switch: the host has been asked to show a pane's place. Until it does, the pane renders
+ * its own snapshot, and an action started there waits, tied to this switch's generation.
+ */
+export interface FocusSwitch {
+	paneId: string
+	location: NavLocation
+	/** New for every switch (and retarget): an action held for one switch never runs for another. */
+	generation: number
+	/** When a switch still waiting gives up (it fails then). */
+	until: number
+	/**
+	 * The host never showed the place. The pane stays not live: its composer is disabled with the
+	 * reason and a Retry, and nothing it does reaches the thread the host shows instead.
+	 */
+	failed?: boolean
+	/** Failed: what the host showed then. The host going anywhere else after is a new place, taken. */
+	hostKey?: string
 }
 
 export interface PanesState {
 	root: PaneNode
 	panes: Record<string, PaneRecord>
 	focusedId: string
-	/**
-	 * A focus switch on its way: the host hasn't shown the pane's place yet. Until it does, the
-	 * pane keeps rendering its own snapshot and actions in it wait.
-	 */
-	pending?: { paneId: string; location: NavLocation; until: number }
-	/** The pane whose last focus switch never landed: actions it held back are dropped, not replayed. */
-	failedPaneId?: string
+	/** The focused pane's switch, while it's landing or after it failed. Always for the focused pane. */
+	focusSwitch?: FocusSwitch
+	/** The last switch that landed: only actions held for it may run. Cleared by the next switch. */
+	landed?: { paneId: string; generation: number }
 	/** The layout fits the view; without room only the focused pane shows, with a switcher. */
 	room: boolean
 	/** The view has panes (one view); Classic has none, so no "Open in new pane". */
@@ -65,8 +93,14 @@ export interface PanesState {
 	size: { width: number; height: number }
 }
 
-/** A focus switch that hasn't landed after this long gives up waiting and takes what's on screen. */
+/** A focus switch that hasn't landed after this long fails: the pane says so and offers Retry. */
 export const FOCUS_PENDING_MS = 3000
+/** Why a pane whose switch failed can't act. */
+export const PANE_SWITCH_FAILED = "This pane couldn't open its thread, so it can't send or approve. Retry, or close the pane."
+/** Why a pane still opening its thread doesn't act yet. */
+export const PANE_SWITCH_PENDING = "This pane is still opening its thread."
+/** Why an action whose pane shows another thread than the host does is refused. */
+export const PANE_THREAD_MISMATCH = "This pane's thread isn't the one open right now, so nothing was sent."
 const STORAGE_KEY = "oneView.panes"
 const FIRST_PANE = "p1"
 
@@ -157,7 +191,7 @@ export function itemLocation(item: PaneItem): NavLocation {
 export function unfocusedThreadIds(current: PanesState = getPanesState()): string[] {
 	const ids = new Set<string>()
 	for (const id of paneIds(current.root)) {
-		if (id === current.focusedId && !current.pending) continue
+		if (id === current.focusedId && !current.focusSwitch) continue
 		// Without room only the focused pane shows; the others needn't be watched.
 		if (!current.room && id !== current.focusedId) continue
 		const location = paneLocation(current.panes[id])
@@ -173,8 +207,14 @@ export function unfocusedThreadIds(current: PanesState = getPanesState()): strin
  * Registered by the pane host, which has the navigation provider.
  */
 export interface PaneNavigator {
-	/** Shows `stack`'s last place in the focused view and makes it the Back history. Returns the history it replaced. */
+	/**
+	 * Makes `stack` the Back history and asks the host for its last place, even when the view
+	 * already seems to show it (an earlier switch still in flight must not land after this one).
+	 * Returns the history it replaced.
+	 */
 	swapStack: (stack: NavLocation[]) => NavLocation[]
+	/** Makes `stack` the Back history without going anywhere (the view already shows its last place). */
+	adoptStack?: (stack: NavLocation[]) => void
 }
 
 let navigator: PaneNavigator | undefined
@@ -184,6 +224,9 @@ export function registerPaneNavigator(next: PaneNavigator | undefined): void {
 }
 
 let clock: () => number = () => Date.now()
+let generation = 0
+/** The place the host showed at the last sync, so a failure knows what it failed against. */
+let lastHostKey: string | undefined
 
 /** Focuses a pane: the host switches its focused thread to the pane's. No-op for the focused pane. */
 export function focusPane(id: string): void {
@@ -203,14 +246,17 @@ export function focusPane(id: string): void {
 /** Makes `id` the focused pane of `root`; the host has been asked to show its place. */
 function switchFocus(id: string, panes: Record<string, PaneRecord>, root: PaneNode): void {
 	const target = panes[id]
-	const location = target.stack[target.stack.length - 1] ?? HOME
 	update({
 		root,
 		panes: { ...panes, [id]: { ...target, focusedAt: clock() } },
 		focusedId: id,
-		pending: { paneId: id, location, until: clock() + FOCUS_PENDING_MS },
-		failedPaneId: undefined,
+		focusSwitch: newSwitch(id, target.stack),
+		landed: undefined,
 	})
+}
+
+function newSwitch(paneId: string, stack: NavLocation[]): FocusSwitch {
+	return { paneId, location: stack[stack.length - 1] ?? HOME, generation: ++generation, until: clock() + FOCUS_PENDING_MS }
 }
 
 function touch(id: string): void {
@@ -225,22 +271,63 @@ export function focusNextPane(step: 1 | -1 = 1): void {
 	focusPane(ids[(index + step + ids.length) % ids.length])
 }
 
+/** Retry on a pane whose switch failed: asks the host for its place again, as a new switch. */
+export function retryPaneFocus(id: string = getPanesState().focusedId): void {
+	ensureLoaded()
+	const record = state.panes[id]
+	if (!record || id !== state.focusedId || !state.focusSwitch?.failed) return
+	navigator?.swapStack(record.stack)
+	update({ focusSwitch: newSwitch(id, record.stack), landed: undefined }, false)
+}
+
 /**
- * The focused pane's place on screen changed (the user opened something there). Mirrors its
- * history, unless a focus switch is still landing; that ends once the place matches.
+ * The focused pane goes somewhere itself (a row in the list, Back) while its switch is landing or
+ * after it failed: that place is what it waits for now. Actions held for the old switch are dropped.
+ */
+export function retargetFocusedPane(location: NavLocation): void {
+	ensureLoaded()
+	const current = state.focusSwitch
+	if (!current || !paneLocationOf(location)) return
+	const record = state.panes[current.paneId]
+	if (!record) return
+	const stack = pushLocation(record.stack, location)
+	update(
+		{
+			panes: { ...state.panes, [record.id]: { ...record, stack } },
+			focusSwitch: newSwitch(record.id, stack),
+			landed: undefined,
+		},
+		false,
+	)
+}
+
+/**
+ * The focused pane's place on screen changed. A switch still landing waits for its own place and
+ * nothing else: a pane never takes on another thread because the host happens to show it. Once the
+ * place arrives (or, after a failure, the host goes somewhere new), the pane follows the view.
  */
 export function syncFocusedPane(stack: NavLocation[], current: NavLocation): void {
 	ensureLoaded()
-	const pending = state.pending
+	lastHostKey = locationKey(current)
+	const pending = state.focusSwitch
+	let landed = state.landed
 	if (pending) {
 		const arrived = sameLocation(pending.location, current) || samePane(pending.location, current)
-		if (!arrived && clock() < pending.until) return
+		if (arrived) {
+			landed = { paneId: pending.paneId, generation: pending.generation }
+		} else if (!pending.failed) {
+			// Past the deadline the switch fails here too, not only when its timer runs.
+			if (clock() >= pending.until) markFailed()
+			return
+		} else if (pending.hostKey === undefined || pending.hostKey === lastHostKey || !paneLocationOf(current)) {
+			return
+		}
 	}
 	const record = state.panes[state.focusedId]
 	if (!record) return
 	const unchanged = !pending && record.stack.length === stack.length && record.stack.every((entry, i) => entry === stack[i])
 	if (unchanged) return
-	update({ panes: { ...state.panes, [record.id]: { ...record, stack } }, pending: undefined })
+	update({ panes: { ...state.panes, [record.id]: { ...record, stack } }, focusSwitch: undefined, landed })
 }
 
 function samePane(a: NavLocation, b: NavLocation): boolean {
@@ -249,28 +336,102 @@ function samePane(a: NavLocation, b: NavLocation): boolean {
 	return !!left && !!right && samePaneLocation(left, right)
 }
 
+function markFailed(): void {
+	if (!state.focusSwitch || state.focusSwitch.failed) return
+	update({ focusSwitch: { ...state.focusSwitch, failed: true, hostKey: lastHostKey } }, false)
+}
+
 /**
- * After a reload, with nothing on screen yet: shows the focused pane's saved place again. Its
- * history becomes the navigation's.
+ * After a reload: the focused pane's saved history becomes the navigation's again. With nothing on
+ * screen yet its place opens; when the host already shows a place (`onScreen`), that place goes on
+ * top of the saved history, so Back still reaches what was there.
  */
-export function restoreFocusedPane(): void {
+export function restoreFocusedPane(onScreen?: NavLocation): void {
 	ensureLoaded()
 	const record = state.panes[state.focusedId]
 	if (!record || !navigator) return
+	if (onScreen) {
+		const stack = pushLocation(record.stack, onScreen)
+		navigator.adoptStack?.(stack)
+		update({ panes: { ...state.panes, [record.id]: { ...record, stack } } })
+		return
+	}
 	const location = record.stack[record.stack.length - 1] ?? HOME
-	if (location.kind === "home") return
+	if (location.kind === "home" || location.kind === "search") {
+		// Home is already on screen: only the Back history comes back.
+		navigator.adoptStack?.(record.stack)
+		return
+	}
 	navigator.swapStack(record.stack)
-	update({ pending: { paneId: record.id, location, until: clock() + FOCUS_PENDING_MS } }, false)
+	update({ focusSwitch: newSwitch(record.id, record.stack), landed: undefined }, false)
 }
 
-/** A focus switch that never landed (the thread couldn't open) stops waiting: the pane takes what's on screen. */
+/** A switch that never lands (the thread couldn't open) fails: the pane says so and offers Retry. */
 export function expirePendingFocus(): void {
-	if (state.pending && clock() >= state.pending.until) update({ pending: undefined, failedPaneId: state.pending.paneId }, false)
+	if (state.focusSwitch && !state.focusSwitch.failed && clock() >= state.focusSwitch.until) markFailed()
 }
 
-/** Whether pane `id` shows the live (focused) state: it's focused and no switch is landing. */
+/** Whether pane `id` shows the live (focused) state: it's focused and no switch is landing or failed. */
 export function isPaneLive(current: PanesState, id: string): boolean {
-	return current.focusedId === id && current.pending?.paneId !== id
+	return current.focusedId === id && current.focusSwitch?.paneId !== id
+}
+
+/** Why the focused pane `id` can't act yet (its switch failed or is landing); undefined otherwise. */
+export function paneBlockReason(current: PanesState, id: string): string | undefined {
+	if (current.focusedId !== id || current.focusSwitch?.paneId !== id) return undefined
+	return current.focusSwitch.failed ? PANE_SWITCH_FAILED : PANE_SWITCH_PENDING
+}
+
+/**
+ * The check every action in a pane makes right before it runs: the pane must be live, and the
+ * thread the action names (the one the host shows) must be the pane's own. Returns why not, or
+ * undefined to go ahead. Outside panes (Classic, tests) there's nothing to check.
+ */
+export function paneActionBlocked(paneId: string | undefined, threadId: string | undefined): string | undefined {
+	if (!paneId) return undefined
+	const current = getPanesState()
+	const record = current.panes[paneId]
+	if (!record) return undefined
+	if (!isPaneLive(current, paneId)) return paneBlockReason(current, paneId) ?? PANE_SWITCH_PENDING
+	const location = paneLocation(record)
+	const expected = location.kind === "thread" ? location.id : undefined
+	return (threadId || undefined) === expected ? undefined : PANE_THREAD_MISMATCH
+}
+
+// ---- Notices: something a pane didn't do, said in that pane ----
+
+const notices = new Map<string, { text: string; seq: number }>()
+const noticeListeners = new Set<() => void>()
+let noticeSeq = 0
+
+function emitNotices(): void {
+	for (const listener of noticeListeners) listener()
+}
+
+/** Says in pane `id` why something didn't happen there (a dropped click, a refused send). */
+export function notifyPane(id: string, text: string): void {
+	notices.set(id, { text, seq: ++noticeSeq })
+	emitNotices()
+}
+
+export function clearPaneNotice(id: string): void {
+	if (notices.delete(id)) emitNotices()
+}
+
+export function getPaneNotice(id: string): { text: string; seq: number } | undefined {
+	return notices.get(id)
+}
+
+export function usePaneNotice(id: string): { text: string; seq: number } | undefined {
+	return useSyncExternalStore(
+		(listener) => {
+			noticeListeners.add(listener)
+			return () => {
+				noticeListeners.delete(listener)
+			}
+		},
+		() => notices.get(id),
+	)
 }
 
 // ---- Layout changes ----
@@ -336,7 +497,7 @@ export function openInNewPane(item: PaneItem, options: { side?: "right" | "botto
 	ensureLoaded()
 	const location = itemLocation(item)
 	const focus = options.focus !== false
-	const note = item.kind === "note" ? { taskGroupId: item.taskGroupId, slug: item.slug } : undefined
+	const note = item.kind === "note" ? { taskGroupId: item.taskGroupId, slug: item.slug, request: ++noteRequest } : undefined
 	const reuse = paneToReplace()
 	if (reuse) {
 		const record = state.panes[reuse]
@@ -345,17 +506,25 @@ export function openInNewPane(item: PaneItem, options: { side?: "right" | "botto
 		return reuse
 	}
 	const id = splitPaneAt(options.side ?? "right", { stack: [location], focus })
-	if (id && note) update({ panes: { ...state.panes, [id]: { ...state.panes[id], note } } }, false)
+	if (id && note) update({ panes: { ...state.panes, [id]: { ...state.panes[id], note } } })
 	return id
 }
 
-/** The note pane `id`'s notebook should open at, once: taking it clears it. */
-export function takePaneNote(id: string, taskGroupId: string): string | undefined {
+let noteRequest = 0
+
+/** The note pane `id`'s notebook for `taskGroupId` shows (or should open), if any. */
+export function paneNote(id: string, taskGroupId: string, current: PanesState = getPanesState()): PaneNote | undefined {
+	const note = current.panes[id]?.note
+	return note?.taskGroupId === taskGroupId ? note : undefined
+}
+
+/** The pane's notebook picked a note (or went back to the list): remembered, and saved for a reload. */
+export function setPaneNote(id: string, note: { taskGroupId: string; slug: string } | undefined): void {
+	ensureLoaded()
 	const record = state.panes[id]
-	if (!record?.note || record.note.taskGroupId !== taskGroupId) return undefined
-	const { slug } = record.note
-	state = { ...state, panes: { ...state.panes, [id]: { ...record, note: undefined } } }
-	return slug
+	if (!record) return
+	if (record.note?.taskGroupId === note?.taskGroupId && record.note?.slug === note?.slug) return
+	update({ panes: { ...state.panes, [id]: { ...record, note: note && { ...note, request: record.note?.request } } } })
 }
 
 /** Closes a pane; its room goes to its neighbors. The last pane can't close. */
@@ -402,7 +571,11 @@ export function movePaneBy(id: string, direction: MoveDirection): void {
 
 export function resizePanes(path: readonly number[], index: number, delta: number, persist = true): void {
 	ensureLoaded()
-	const root = resizeDivider(state.root, path, index, delta)
+	const { width, height } = state.size
+	// A divider stops where a pane next to it would go under its minimum.
+	const moved = resizeDivider(state.root, path, index, delta)
+	const fitted = width > 0 && height > 0 ? fitSizes(moved, width, height) : moved
+	const root = fitted === moved || layoutFits(fitted, width, height) ? fitted : moved
 	if (root !== state.root) update({ root }, persist)
 	else if (persist) save()
 }
@@ -410,7 +583,12 @@ export function resizePanes(path: readonly number[], index: number, delta: numbe
 /** The pane host reports its size; the layout shows only when every pane gets its minimum. */
 export function setPaneRoom(width: number, height: number): void {
 	ensureLoaded()
-	const room = layoutFits(state.root, width, height)
+	// A pane squeezed under its minimum (a saved ratio, a narrower window) gets its room back when the
+	// others can spare it; else only the focused pane shows, with the switcher.
+	const fitted = fitSizes(state.root, width, height)
+	const root = fitted !== state.root && layoutFits(fitted, width, height) ? fitted : state.root
+	const room = layoutFits(root, width, height)
+	if (root !== state.root) update({ root }, true)
 	if (room !== state.room || !state.available || width !== state.size.width || height !== state.size.height) {
 		update({ room, available: true, size: { width, height } }, false)
 	}
@@ -425,28 +603,57 @@ export function setSideInNewPane(sideInNewPane: boolean): void {
 	if (state.sideInNewPane !== sideInNewPane) update({ sideInNewPane }, false)
 }
 
-/** Replaces a pane's history (an unfocused pane's own navigation: Back, or a page it opened). */
+/**
+ * Replaces a pane's history (a pane's own navigation while it isn't live: Back, or a page it
+ * opened). The focused pane waiting on a switch (or after one failed) asks the host for the new
+ * place instead, as a new switch.
+ */
 export function setPaneStack(id: string, stack: NavLocation[]): void {
 	ensureLoaded()
 	const record = state.panes[id]
 	if (!record || !stack.length) return
-	update({ panes: { ...state.panes, [id]: { ...record, stack } } })
+	const panes = { ...state.panes, [id]: { ...record, stack } }
+	if (id === state.focusedId && state.focusSwitch?.paneId === id && navigator) {
+		navigator.swapStack(stack)
+		update({ panes, focusSwitch: newSwitch(id, stack), landed: undefined })
+		return
+	}
+	update({ panes })
 }
 
-/** Unfocused panes showing a thread that's gone (deleted, or a failed start) go Home. */
-export function dropGoneThreads(known: ReadonlySet<string>): void {
+/**
+ * Panes showing a thread that's gone (deleted, or a failed start) drop it from their history and
+ * show what's left (Home if nothing). The focused pane too while it isn't live (its switch is
+ * landing or failed), or with `includeFocused` (a reload, before its place is restored): a live
+ * focused pane is the host's, which leaves a deleted thread itself.
+ */
+export function dropGoneThreads(known: ReadonlySet<string>, options: { includeFocused?: boolean } = {}): void {
 	ensureLoaded()
+	const gone = (entry: NavLocation) => {
+		const location = paneLocationOf(entry)
+		return location?.kind === "thread" && !known.has(location.id)
+	}
 	let changed = false
+	let focusedStack: NavLocation[] | undefined
 	const panes = { ...state.panes }
 	for (const record of Object.values(state.panes)) {
-		if (record.id === state.focusedId) continue
-		const location = paneLocation(record)
-		if (location.kind === "thread" && !known.has(location.id)) {
-			panes[record.id] = { ...record, stack: [HOME] }
-			changed = true
-		}
+		const focused = record.id === state.focusedId
+		if (focused && isPaneLive(state, record.id) && !options.includeFocused) continue
+		if (!record.stack.some(gone)) continue
+		const kept = record.stack.filter((entry) => !gone(entry))
+		const stack = kept.length ? kept : [HOME]
+		panes[record.id] = { ...record, stack }
+		if (focused) focusedStack = stack
+		changed = true
 	}
-	if (changed) update({ panes })
+	if (!changed) return
+	if (focusedStack && state.focusSwitch && navigator) {
+		// The switch was for a gone thread: the pane goes to what's left instead.
+		navigator.swapStack(focusedStack)
+		update({ panes, focusSwitch: newSwitch(state.focusedId, focusedStack), landed: undefined })
+		return
+	}
+	update({ panes })
 }
 
 export function paneRect(id: string, current: PanesState = getPanesState()) {
@@ -458,7 +665,7 @@ export function paneRect(id: string, current: PanesState = getPanesState()) {
 interface SavedPanes {
 	root: PaneNode
 	focusedId: string
-	panes: Record<string, { stack: NavLocation[]; focusedAt?: number }>
+	panes: Record<string, { stack: NavLocation[]; focusedAt?: number; note?: { taskGroupId: string; slug: string } }>
 }
 
 /** Only places a pane shows are worth keeping across a reload, and only a short history. */
@@ -507,7 +714,8 @@ function save(): void {
 	if (!loaded) return
 	const panes: SavedPanes["panes"] = {}
 	for (const record of Object.values(state.panes)) {
-		panes[record.id] = { stack: savedStack(record.stack), focusedAt: record.focusedAt }
+		const note = record.note && { taskGroupId: record.note.taskGroupId, slug: record.note.slug }
+		panes[record.id] = { stack: savedStack(record.stack), focusedAt: record.focusedAt, ...(note ? { note } : {}) }
 	}
 	writeSaved({ root: state.root, focusedId: state.focusedId, panes })
 }
@@ -522,7 +730,16 @@ export function restoreSaved(value: unknown): Pick<PanesState, "root" | "panes" 
 	for (const id of paneIds(root)) {
 		const raw = saved.panes?.[id]
 		const stack = Array.isArray(raw?.stack) ? raw.stack.filter((entry) => !!paneLocationOf(entry as NavLocation)) : []
-		panes[id] = { id, stack: stack.length ? (stack as NavLocation[]) : [HOME], focusedAt: Number(raw?.focusedAt) || 0 }
+		const note =
+			typeof raw?.note?.taskGroupId === "string" && typeof raw.note.slug === "string"
+				? { taskGroupId: raw.note.taskGroupId, slug: raw.note.slug }
+				: undefined
+		panes[id] = {
+			id,
+			stack: stack.length ? (stack as NavLocation[]) : [HOME],
+			focusedAt: Number(raw?.focusedAt) || 0,
+			...(note ? { note } : {}),
+		}
 	}
 	const focusedId = typeof saved.focusedId === "string" && hasPane(root, saved.focusedId) ? saved.focusedId : paneIds(root)[0]
 	return { root, panes, focusedId }
@@ -550,6 +767,8 @@ export function resetPanesState(options: { clock?: () => number; restore?: boole
 	loaded = !options.restore
 	nextId = 2
 	navigator = undefined
+	lastHostKey = undefined
+	notices.clear()
 	clock = options.clock ?? (() => Date.now())
 	emit()
 }
