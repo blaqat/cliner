@@ -54,7 +54,9 @@ export function PreviewEditSwitch({ mode, onChange }: { mode: DocEditorMode; onC
 					role="radio"
 					tabIndex={mode === option.value ? 0 : -1}
 					type="button">
-					{option.label}
+					{/* Trimmed to its capitals, as the composer's Ask / Act labels are, so centering it centers the
+					letters (a plain line box sits them off-center). */}
+					<span className="block [text-box:trim-both_cap_alphabetic]">{option.label}</span>
 				</button>
 			))}
 		</div>
