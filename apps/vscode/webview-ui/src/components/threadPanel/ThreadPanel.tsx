@@ -295,7 +295,7 @@ const AgentRowView = ({
 		openSideThread(mainId, row.id)
 	}
 	const canOpen = row.kind !== "subagent" || !row.previewOnly || !!onOpenPreview
-	// A preview-only subagent has no thread of its own to show in the split.
+	// A preview-only subagent has no thread of its own to show in a pane.
 	const previewOnly = row.kind === "subagent" && !!row.previewOnly
 	const paneEntry = usePaneEntry(
 		useMemo(() => (previewOnly ? undefined : { kind: "thread" as const, id: row.id }), [previewOnly, row.id]),

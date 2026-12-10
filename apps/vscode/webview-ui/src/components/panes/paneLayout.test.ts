@@ -1,5 +1,8 @@
 import { describe, expect, it } from "vitest"
 import {
+	dropPreviewRect,
+	dropZoneAt,
+	layoutDividers,
 	layoutFits,
 	leaf,
 	MAX_PANES,
@@ -116,5 +119,23 @@ describe("pane layout tree", () => {
 		const five = { type: "split", dir: "row", children: ["a", "b", "c", "d", "e"].map(leaf), sizes: [] }
 		expect(parseLayout(five)).toBeUndefined()
 		expect(paneCount(parseLayout({ ...five, children: five.children.slice(0, MAX_PANES) })!)).toBe(MAX_PANES)
+	})
+	it("a drop near an edge docks there, in the middle it swaps", () => {
+		expect(dropZoneAt(0.1, 0.5)).toBe("left")
+		expect(dropZoneAt(0.9, 0.5)).toBe("right")
+		expect(dropZoneAt(0.5, 0.05)).toBe("top")
+		expect(dropZoneAt(0.5, 0.95)).toBe("bottom")
+		expect(dropZoneAt(0.5, 0.5)).toBe("center")
+		const rect = { x: 0.5, y: 0, w: 0.5, h: 1 }
+		expect(dropPreviewRect(rect, "right")).toEqual({ x: 0.75, y: 0, w: 0.25, h: 1 })
+		expect(dropPreviewRect(rect, "center")).toEqual(rect)
+	})
+
+	it("lists each divider with its split, for dragging", () => {
+		const dividers = layoutDividers(splitPane(two(), "b", "c", "bottom"))
+		expect(dividers).toEqual([
+			{ path: [], index: 0, dir: "row", splitRect: { x: 0, y: 0, w: 1, h: 1 }, at: 0.5 },
+			{ path: [1], index: 0, dir: "column", splitRect: { x: 0.5, y: 0, w: 0.5, h: 1 }, at: 0.5 },
+		])
 	})
 })

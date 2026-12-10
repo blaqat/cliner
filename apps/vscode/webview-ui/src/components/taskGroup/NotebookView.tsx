@@ -32,7 +32,7 @@ export function noteMetaLine(note: NotebookNoteMeta, now: number): string {
 interface NotebookViewProps {
 	taskGroupId: string
 	now?: number
-	/** The note to open first (the split opens a note this way, not through the page request). */
+	/** The note to open first (a pane can open a note this way, not through the page request). */
 	initialNote?: string
 }
 
@@ -233,7 +233,7 @@ export const NotebookView = ({ taskGroupId, now = Date.now(), initialNote }: Not
 	)
 }
 
-/** A note in the notebook list; right-click offers Open in split. */
+/** A note in the notebook list; right-click offers Open in new pane. */
 function NoteListRow({
 	note,
 	taskGroupId,

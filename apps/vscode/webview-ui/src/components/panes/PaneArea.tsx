@@ -283,7 +283,7 @@ const PaneFrame = ({
 		setTimeout(() => {
 			if (!action.target.isConnected) return
 			if (action.kind === "click") {
-				action.target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true, view: window }))
+				action.target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
 			} else {
 				action.target.dispatchEvent(new KeyboardEvent("keydown", { ...action.init, bubbles: true, cancelable: true }))
 			}
