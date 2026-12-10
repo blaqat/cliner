@@ -125,9 +125,12 @@ export function setSideInSplit(sideInSplit: boolean): void {
 	if (state.sideInSplit !== sideInSplit) update({ sideInSplit })
 }
 
-/** The split's thread, for the host's watch list (its rows reach the webview through state). */
+/**
+ * The split's thread, for the host's watch list (its rows reach the webview through state). Only while
+ * the split is showing: with no room it's hidden, and its rows would be sent for nothing.
+ */
 export function splitThreadId(current: SplitState = state): string | undefined {
-	return current.item?.kind === "thread" ? current.item.id : undefined
+	return current.room && current.item?.kind === "thread" ? current.item.id : undefined
 }
 
 function read(key: string): string | null {

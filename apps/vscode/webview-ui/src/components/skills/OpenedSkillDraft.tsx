@@ -1,7 +1,7 @@
 import type { NotebookActionRequest } from "@shared/proto/cline/task_group"
 import { looksRunnable, SKILL_ITEM_LABELS } from "@shared/skillsets"
 import type { NotebookChange } from "@shared/task-groups"
-import { useEffect, useState } from "react"
+import { type KeyboardEvent, useEffect, useState } from "react"
 import { InlineNotice } from "@/components/common/InlineNotice"
 import { LinkButton } from "@/components/common/LinkButton"
 import { DocEditor } from "@/components/docEditor/DocEditor"
@@ -16,6 +16,17 @@ const FIELD_CLASS =
 	"w-full min-w-0 rounded-xs border border-solid border-input-border bg-input-background px-2 py-1 text-xs text-input-foreground placeholder:text-input-placeholder focus:outline focus:outline-1 focus:outline-(--vscode-focusBorder)"
 
 /** Two or three choices as one pill, like the composer's Ask / Act switch. */
+
+/**
+ * Enter and Escape commit a field the way leaving it does. Escape stops there, so the opened
+ * change doesn't collapse and drop the text; the next Escape collapses it.
+ */
+function commitOnKey(event: KeyboardEvent<HTMLInputElement>) {
+	if (event.key !== "Enter" && event.key !== "Escape") return
+	if (event.key === "Escape") event.preventDefault()
+	event.currentTarget.blur()
+}
+
 export function Segmented<T extends string>({
 	label,
 	value,
@@ -254,7 +265,7 @@ export function OpenedSkillDraft({
 					id={`skill-name-${change.slug}`}
 					onBlur={commitName}
 					onChange={(event) => setName(event.target.value)}
-					onKeyDown={(event) => event.key === "Enter" && (event.target as HTMLInputElement).blur()}
+					onKeyDown={commitOnKey}
 					value={name}
 				/>
 				{kind === "skill" && (
@@ -269,7 +280,7 @@ export function OpenedSkillDraft({
 							id={`skill-description-${change.slug}`}
 							onBlur={commitDescription}
 							onChange={(event) => setDescription(event.target.value)}
-							onKeyDown={(event) => event.key === "Enter" && (event.target as HTMLInputElement).blur()}
+							onKeyDown={commitOnKey}
 							placeholder="When should Cline use it?"
 							value={description}
 						/>

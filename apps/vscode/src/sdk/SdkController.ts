@@ -2959,14 +2959,26 @@ export class Controller {
 		void this.postStateToWebview()
 	}
 
+	/** A watched thread that isn't running, read from disk once per history revision (state posts are frequent). */
+	private readonly savedThreadViews = new Map<string, { revision: number; view: SideThreadView }>()
+
 	private async buildSideThreadViews(): Promise<SideThreadView[]> {
 		const views: SideThreadView[] = []
+		for (const id of this.savedThreadViews.keys()) if (!this.watchedSideThreads.has(id)) this.savedThreadViews.delete(id)
 		for (const id of this.watchedSideThreads) {
-			const item = await this.taskHistory.findHistoryItem(id)
-			if (!item) continue
 			const context = this.taskSessions.get(id)
+			const revision = this.taskHistory.revision
+			const saved = context ? undefined : this.savedThreadViews.get(id)
+			if (saved && saved.revision === revision) {
+				views.push(saved.view)
+				continue
+			}
+			// A live subagent or a just-started thread may not be saved yet.
+			const item =
+				this.subagentThreads?.get(id) ?? this.liveTaskHistoryItem(id) ?? (await this.taskHistory.findHistoryItem(id))
+			if (!item) continue
 			const messages = context?.task.messageStateHandler.getClineMessages() ?? (await this.taskHistory.getClineMessages(id))
-			views.push({
+			const view: SideThreadView = {
 				id,
 				// A side thread shows its own rows; any other thread (the split) its latest ones.
 				messages: isAsideThread(item)
@@ -2976,7 +2988,10 @@ export class Controller {
 				...(!isAsideThread(item) && messages.length > WATCHED_THREAD_MAX_ROWS
 					? { earlier: messages.length - WATCHED_THREAD_MAX_ROWS }
 					: {}),
-			})
+			}
+			if (context) this.savedThreadViews.delete(id)
+			else this.savedThreadViews.set(id, { revision, view })
+			views.push(view)
 		}
 		return views
 	}

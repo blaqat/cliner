@@ -74,7 +74,8 @@ export const SplitHost = ({ children }: { children: ReactNode }) => {
 			openThread: (id) => void openTask(id),
 			openTaskGroup: (id) => navigateToTaskGroup(id),
 			openNote: (taskGroupId, slug) => {
-				requestOpenNote(slug)
+				// Named for its task, so another task's open notebook can't take it.
+				requestOpenNote(slug, taskGroupId)
 				navigateToTaskGroup(taskGroupId, "notebook")
 			},
 		})

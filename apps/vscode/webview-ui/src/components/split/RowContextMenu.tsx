@@ -100,18 +100,24 @@ export function useRowContextMenu(entries: readonly (RowMenuEntry | undefined | 
 	menu: ReactNode
 } {
 	const [point, setPoint] = useState<{ x: number; y: number }>()
-	const onContextMenu = useCallback((event: MouseEvent<HTMLElement>) => {
-		event.preventDefault()
-		event.stopPropagation()
-		// A keyboard-opened menu has no pointer position: anchor it to the row.
-		if (event.clientX === 0 && event.clientY === 0) {
-			const rect = event.currentTarget.getBoundingClientRect()
-			setPoint({ x: rect.left + 8, y: rect.bottom })
-			return
-		}
-		setPoint({ x: event.clientX, y: event.clientY })
-	}, [])
 	const shown = entries.filter((entry): entry is RowMenuEntry => !!entry)
+	const hasEntries = shown.length > 0
+	const onContextMenu = useCallback(
+		(event: MouseEvent<HTMLElement>) => {
+			// With nothing to offer, the browser's own menu stays.
+			if (!hasEntries) return
+			event.preventDefault()
+			event.stopPropagation()
+			// A keyboard-opened menu has no pointer position: anchor it to the row.
+			if (event.clientX === 0 && event.clientY === 0) {
+				const rect = event.currentTarget.getBoundingClientRect()
+				setPoint({ x: rect.left + 8, y: rect.bottom })
+				return
+			}
+			setPoint({ x: event.clientX, y: event.clientY })
+		},
+		[hasEntries],
+	)
 	const close = useCallback(() => setPoint(undefined), [])
 	const menu = point && shown.length > 0 && <RowContextMenu entries={shown} onClose={close} point={point} />
 	return { onContextMenu, menu }
