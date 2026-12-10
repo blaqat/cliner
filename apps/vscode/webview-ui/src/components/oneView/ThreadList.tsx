@@ -11,7 +11,7 @@ import {
 import { TaskGroupBlock, TaskGroupMembers, TaskGroupRow } from "@/components/inbox/TaskGroupRow"
 import type { SearchRow } from "@/components/search/searchUtils"
 import { effectiveThreadTags } from "@/components/taskGroup/effectiveThreadTags"
-import { openNote } from "@/components/taskGroup/useTaskGroup"
+import { useOpenNotePage } from "@/components/taskGroup/useTaskGroup"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import { getCurrentPlatform } from "@/utils/platformUtils"
@@ -74,6 +74,8 @@ export interface ThreadListProps {
 	currentTaskGroupId?: string
 	onOpenThread: (threadId: string) => void
 	onOpenTaskGroup: (taskGroupId: string) => void
+	/** A note search found: its task's notebook page, at that note. Defaults to opening it there directly. */
+	onOpenNote?: (taskGroupId: string, slug: string) => void
 	/** Leading header control: the dock grip. */
 	grip?: ReactNode
 	/** Bumped to focus the search field (⌘K / Ctrl+K, the strip's search button). */
@@ -94,6 +96,7 @@ export const ThreadList = ({
 	currentTaskGroupId,
 	onOpenThread,
 	onOpenTaskGroup,
+	onOpenNote,
 	grip,
 	focusSearchSignal,
 	onEscape,
@@ -210,8 +213,9 @@ export const ThreadList = ({
 	const hitFor = (id: string) =>
 		filter.kinds.size === 0 || filter.kinds.has("messages") ? search.matches.threads.get(id) : undefined
 
+	const openNotePage = useOpenNotePage()
 	const openNoteRow = (row: SearchRow) => {
-		if (row.taskGroupId) openNote(row.taskGroupId, row.id)
+		if (row.taskGroupId) (onOpenNote ?? openNotePage)(row.taskGroupId, row.id)
 	}
 
 	const onListKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {

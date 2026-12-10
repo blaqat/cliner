@@ -8,7 +8,7 @@ import { TaskGroupServiceClient } from "@/services/grpc-client"
 import { AboutYouMeter, aboutYouLimitReason } from "./AboutYouMeter"
 import { NotebookNoteView } from "./NotebookNoteView"
 import { TaskGroupPageHeader } from "./TaskGroupPageHeader"
-import { consumeNewNoteRequest, consumeOpenNoteRequest, formatNoteSize, useTaskGroup } from "./useTaskGroup"
+import { consumeNewNoteRequest, consumeOpenNoteRequest, formatNoteSize, onOpenNoteRequest, useTaskGroup } from "./useTaskGroup"
 
 const FIELD_CLASS =
 	"w-full rounded-xs border border-input-border bg-input-background px-2 py-1 text-xs text-input-foreground placeholder:text-input-placeholder focus:outline focus:outline-1 focus:outline-(--vscode-focusBorder)"
@@ -72,14 +72,24 @@ export const NotebookView = ({ taskGroupId, now = Date.now() }: NotebookViewProp
 	const { details, missing, refresh } = useTaskGroup(taskGroupId)
 	const aboutYou = taskGroupId === ABOUT_YOU_ID
 	const [selected, setSelected] = useState<NotebookNoteMeta>()
-	const [opening, setOpening] = useState(consumeOpenNoteRequest)
+	const [opening, setOpening] = useState(() => consumeOpenNoteRequest(taskGroupId))
 	const [justCreated, setJustCreated] = useState<string>()
 	const [filter, setFilter] = useState("")
 	const [creating, setCreating] = useState(consumeNewNoteRequest)
 	const totalTokens = notesTokens(details?.notes ?? [])
 	const full = aboutYou && totalTokens >= ABOUT_YOU_TOKEN_CAP
 
-	// A note asked for by slug (a task page card, or one just created) opens once the list has it.
+	// Asked for while this page is already open (search picked one of its notes).
+	useEffect(
+		() =>
+			onOpenNoteRequest(() => {
+				const slug = consumeOpenNoteRequest(taskGroupId)
+				if (slug) setOpening(slug)
+			}),
+		[taskGroupId],
+	)
+
+	// A note asked for by slug (a task page card, search, or one just created) opens once the list has it.
 	useEffect(() => {
 		const slug = opening ?? justCreated
 		const note = slug ? details?.notes.find((entry) => entry.slug === slug) : undefined

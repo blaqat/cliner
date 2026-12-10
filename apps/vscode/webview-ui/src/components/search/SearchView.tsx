@@ -1,12 +1,14 @@
-import { OpenNoteRequest, SearchHistoryRequest, SetThreadTaskGroupRequest } from "@shared/proto/cline/task_group"
+import { SearchHistoryRequest, SetThreadTaskGroupRequest } from "@shared/proto/cline/task_group"
 import type { TaskGroupSummary } from "@shared/task-groups"
 import { type ReactNode, useEffect, useMemo, useRef, useState } from "react"
 import { Breadcrumb, type Crumb } from "@/components/chat/task-header/Breadcrumb"
 import { formatAge, formatStamp } from "@/components/inbox/inboxUtils"
 import { openTask } from "@/components/inbox/sessionActions"
+import { RowActions } from "@/components/inbox/TaskGroupRow"
 import { ThreadCwdTag } from "@/components/inbox/ThreadCwdTag"
 import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
 import { TaskTagChip } from "@/components/taskGroup/TaskTagChip"
+import { noteFileAction, useOpenNotePage } from "@/components/taskGroup/useTaskGroup"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import { TaskGroupServiceClient } from "@/services/grpc-client"
@@ -96,6 +98,7 @@ export const SearchView = ({ initialQuery, onClose }: SearchViewProps) => {
 	// Threads filed from this view, so the row flips to "Added ✓" before state round-trips.
 	const [added, setAdded] = useState<Record<string, string>>({})
 	const requestRef = useRef(0)
+	const openNotePage = useOpenNotePage()
 	const inputRef = useRef<HTMLInputElement>(null)
 
 	useEffect(() => {
@@ -158,10 +161,10 @@ export const SearchView = ({ initialQuery, onClose }: SearchViewProps) => {
 				navigateToTaskGroup(row.id)
 				return
 			case "note":
+				// The note page; its Open as file (and the row's) opens the markdown file.
 				if (row.taskGroupId) {
-					TaskGroupServiceClient.openNote(OpenNoteRequest.create({ taskGroupId: row.taskGroupId, slug: row.id })).catch(
-						(error) => console.error("Failed to open note:", error),
-					)
+					onClose()
+					openNotePage(row.taskGroupId, row.id)
 				}
 				return
 			case "thread":
@@ -361,6 +364,9 @@ export const SearchView = ({ initialQuery, onClose }: SearchViewProps) => {
 								</div>
 							</div>
 							<div className="flex items-center gap-2">
+								{row.kind === "note" && row.taskGroupId && (
+									<RowActions actions={[noteFileAction(row.taskGroupId, row.id)]} />
+								)}
 								{(row.kind === "thread" || row.kind === "message") && (
 									<ThreadCwdTag cwd={threadsById.get(row.threadId ?? row.id)?.cwdOnTaskInitialization} />
 								)}

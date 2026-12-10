@@ -389,7 +389,7 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 									key={note.slug}
 									note={note}
 									onOpen={() => {
-										requestOpenNote(note.slug)
+										requestOpenNote(note.slug, group.id)
 										navigateToTaskGroup(group.id, "notebook")
 									}}
 								/>

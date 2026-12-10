@@ -11,6 +11,7 @@ import { threadStatusLabel } from "@/components/inbox/threadStatus"
 import { treeRowStyle } from "@/components/inbox/treeGeometry"
 import type { SearchRow } from "@/components/search/searchUtils"
 import type { EffectiveTag } from "@/components/taskGroup/effectiveThreadTags"
+import { noteFileAction } from "@/components/taskGroup/useTaskGroup"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useAutomationRuns } from "@/hooks/useAutomationRuns"
 import { cn } from "@/lib/utils"
@@ -226,7 +227,7 @@ const PlainThreadRow = ({ row, now, current, onOpen, hit, query = "", tags = [] 
 	)
 }
 
-/** A notebook note that matched the search; opens the note. */
+/** A notebook note that matched the search; opens the note page. Hovering adds Open as file. */
 export const NoteRow = ({ row, query, onOpen }: { row: SearchRow; query: string; onOpen: (row: SearchRow) => void }) => {
 	const open = () => onOpen(row)
 	return (
@@ -237,7 +238,7 @@ export const NoteRow = ({ row, query, onOpen }: { row: SearchRow; query: string;
 			onClick={open}
 			onKeyDown={activate(open)}
 			role="button"
-			style={treeRowStyle("minmax(0,1fr)")}
+			style={treeRowStyle()}
 			tabIndex={0}>
 			<span
 				aria-hidden
@@ -253,6 +254,7 @@ export const NoteRow = ({ row, query, onOpen }: { row: SearchRow; query: string;
 					</div>
 				)}
 			</div>
+			{row.taskGroupId ? <RowActions actions={[noteFileAction(row.taskGroupId, row.id)]} /> : <span />}
 		</div>
 	)
 }

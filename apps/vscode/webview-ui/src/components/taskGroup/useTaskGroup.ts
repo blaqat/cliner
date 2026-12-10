@@ -132,6 +132,16 @@ export function openNote(taskGroupId: string, slug: string): void {
 	)
 }
 
+/** A search row's secondary action for a note: its markdown file in an editor tab (the row opens the note page). */
+export function noteFileAction(taskGroupId: string, slug: string) {
+	return {
+		icon: "go-to-file",
+		label: "Open as file",
+		tooltip: "Open the markdown file in an editor tab",
+		onClick: () => openNote(taskGroupId, slug),
+	}
+}
+
 /** Note size for list rows: "820 B", "1.2 KB". */
 export function formatNoteSize(bytes: number): string {
 	if (bytes < 1024) return `${bytes} B`
@@ -159,16 +169,39 @@ export function consumeNewNoteRequest(): boolean {
 }
 
 // A note card on the task page opens that note on the notebook page (the doc editor), the same way.
-let noteToOpen: string | undefined
+// A notebook page already on screen (search picked one of its notes) hears the request and switches.
+let noteToOpen: { slug: string; taskGroupId?: string } | undefined
+const noteRequestListeners = new Set<() => void>()
 
-export function requestOpenNote(slug: string): void {
-	noteToOpen = slug
+/** `taskGroupId` keeps another task's notebook, still on screen while the page switches, from taking it. */
+export function requestOpenNote(slug: string, taskGroupId?: string): void {
+	noteToOpen = { slug, taskGroupId }
+	for (const listener of noteRequestListeners) listener()
 }
 
-export function consumeOpenNoteRequest(): string | undefined {
-	const slug = noteToOpen
+export function consumeOpenNoteRequest(taskGroupId?: string): string | undefined {
+	if (!noteToOpen) return undefined
+	if (taskGroupId && noteToOpen.taskGroupId && noteToOpen.taskGroupId !== taskGroupId) return undefined
+	const { slug } = noteToOpen
 	noteToOpen = undefined
 	return slug
+}
+
+export function onOpenNoteRequest(listener: () => void): () => void {
+	noteRequestListeners.add(listener)
+	return () => noteRequestListeners.delete(listener)
+}
+
+/** Opens a note on its task's notebook page (About you's for its notes): what picking a note in search does. */
+export function useOpenNotePage(): (taskGroupId: string, slug: string) => void {
+	const { navigateToTaskGroup } = useExtensionState()
+	return useCallback(
+		(taskGroupId: string, slug: string) => {
+			requestOpenNote(slug, taskGroupId)
+			navigateToTaskGroup(taskGroupId, "notebook")
+		},
+		[navigateToTaskGroup],
+	)
 }
 
 /**

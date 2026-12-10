@@ -274,7 +274,7 @@ function useCardNotes(run: AutomationRun) {
 	return {
 		onOpenNote: run.taskGroupId
 			? (slug: string) => {
-					requestOpenNote(slug)
+					requestOpenNote(slug, run.taskGroupId)
 					navigateToTaskGroup(run.taskGroupId, "notebook")
 				}
 			: undefined,

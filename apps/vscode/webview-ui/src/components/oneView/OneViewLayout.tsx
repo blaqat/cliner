@@ -14,6 +14,7 @@ import {
 import { HEADER_ICON_BUTTON_CLASS, HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import { MENU_ICON_CLASS, MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "@/components/common/menuStyles"
 import { buildInbox } from "@/components/inbox/inboxUtils"
+import { useOpenNotePage } from "@/components/taskGroup/useTaskGroup"
 import { Popover, PopoverContent } from "@/components/ui/popover"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
@@ -326,6 +327,11 @@ export const OneViewLayout = ({
 		setDropdownOpen(false)
 		onOpenTaskGroup(id)
 	}
+	const openNotePage = useOpenNotePage()
+	const openNote = (taskGroupId: string, slug: string) => {
+		setDropdownOpen(false)
+		openNotePage(taskGroupId, slug)
+	}
 
 	const main = (
 		<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" data-testid="one-view-main" key="main">
@@ -350,6 +356,7 @@ export const OneViewLayout = ({
 				focusSearchSignal={focusSearchSignal}
 				grip={grip}
 				now={now}
+				onOpenNote={openNote}
 				onOpenTaskGroup={openTaskGroup}
 				onOpenThread={openThread}
 			/>
@@ -399,6 +406,7 @@ export const OneViewLayout = ({
 						focusSearchSignal={focusSearchSignal}
 						now={now}
 						onEscape={() => setDropdownOpen(false)}
+						onOpenNote={openNote}
 						onOpenTaskGroup={openTaskGroup}
 						onOpenThread={openThread}
 					/>

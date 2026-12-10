@@ -3,6 +3,7 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { automationItem, runningRun, stepItems } from "@/components/automations/automationRunFixtures"
 import { expectCenteredSpine } from "@/components/inbox/treeGeometry.testUtils"
+import { consumeOpenNoteRequest } from "@/components/taskGroup/useTaskGroup"
 import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
 import { ThreadList } from "./ThreadList"
 
@@ -192,6 +193,47 @@ describe("ThreadList", () => {
 		expect(search).toHaveValue("")
 		expect(screen.queryByTestId("one-view-filter-chips")).toBeNull()
 		expect(screen.getByText("Home ordering")).toBeInTheDocument()
+	})
+
+	it("a note opens its notebook page at that note; Open as file opens the markdown file", async () => {
+		mocks.openNote.mockReset().mockResolvedValue({})
+		mocks.searchHistory.mockImplementation(async (request: { kind: string }) => ({
+			results:
+				request.kind === "notes"
+					? [{ kind: "note", id: "crlf", title: "CRLF handling", taskGroupId: "g1", snippet: "", ts: 1 }]
+					: [],
+		}))
+		const onOpenNote = vi.fn()
+		renderList({ onOpenNote })
+		fireEvent.change(screen.getByTestId("one-view-search"), { target: { value: "crlf" } })
+		const note = await screen.findByTestId("one-view-note-row")
+
+		fireEvent.click(note)
+		expect(onOpenNote).toHaveBeenCalledWith("g1", "crlf")
+		expect(mocks.openNote).not.toHaveBeenCalled()
+
+		fireEvent.keyDown(note, { key: "Enter" })
+		expect(onOpenNote).toHaveBeenCalledTimes(2)
+
+		fireEvent.click(within(note).getByRole("button", { name: "Open as file" }))
+		expect(mocks.openNote).toHaveBeenCalledWith(expect.objectContaining({ taskGroupId: "g1", slug: "crlf" }))
+		expect(onOpenNote).toHaveBeenCalledTimes(2)
+	})
+
+	it("without onOpenNote, a note goes straight to the task's notebook page", async () => {
+		const navigateToTaskGroup = vi.fn()
+		mocks.state = { ...mocks.state, navigateToTaskGroup }
+		mocks.searchHistory.mockImplementation(async (request: { kind: string }) => ({
+			results:
+				request.kind === "notes"
+					? [{ kind: "note", id: "crlf", title: "CRLF handling", taskGroupId: "g1", snippet: "", ts: 1 }]
+					: [],
+		}))
+		renderList()
+		fireEvent.change(screen.getByTestId("one-view-search"), { target: { value: "crlf" } })
+		fireEvent.click(await screen.findByTestId("one-view-note-row"))
+		expect(navigateToTaskGroup).toHaveBeenCalledWith("g1", "notebook")
+		expect(consumeOpenNoteRequest("g1")).toBe("crlf")
 	})
 
 	it("says when nothing matches and offers to clear", async () => {

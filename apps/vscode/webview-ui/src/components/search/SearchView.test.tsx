@@ -1,7 +1,8 @@
 import type { HistoryItem } from "@shared/HistoryItem"
 import type { SearchHistoryResult } from "@shared/proto/cline/task_group"
-import { act, fireEvent, render, screen } from "@testing-library/react"
+import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { consumeOpenNoteRequest } from "@/components/taskGroup/useTaskGroup"
 import { SEARCH_DEBOUNCE_MS, SearchView } from "./SearchView"
 
 const mocks = vi.hoisted(() => ({
@@ -260,8 +261,11 @@ describe("SearchView", () => {
 		fireEvent.click(byKind("task")[0])
 		expect(mocks.navigateToTaskGroup).toHaveBeenCalledWith("g1")
 
+		// A note opens its task's notebook page at that note, not the markdown file.
 		fireEvent.click(byKind("note")[0])
-		expect(mocks.openNote).toHaveBeenCalledWith(expect.objectContaining({ taskGroupId: "g1", slug: "ticket-brief" }))
+		expect(mocks.navigateToTaskGroup).toHaveBeenLastCalledWith("g1", "notebook")
+		expect(consumeOpenNoteRequest("g1")).toBe("ticket-brief")
+		expect(mocks.openNote).not.toHaveBeenCalled()
 
 		fireEvent.click(byKind("message")[0])
 		expect(mocks.openTask).toHaveBeenCalledWith("ci")
@@ -270,6 +274,17 @@ describe("SearchView", () => {
 		fireEvent.click(member as HTMLElement)
 		expect(mocks.openTask).toHaveBeenCalledWith("member")
 		expect(onClose).toHaveBeenCalled()
+	})
+
+	it("a note row's Open as file opens the markdown file and stays on search", async () => {
+		const onClose = vi.fn()
+		render(<SearchView initialQuery="PROJ-482" onClose={onClose} />)
+		await flushDebounce()
+		const note = screen.getAllByTestId("search-row").find((row) => row.getAttribute("data-kind") === "note")
+		fireEvent.click(within(note as HTMLElement).getByRole("button", { name: "Open as file" }))
+		expect(mocks.openNote).toHaveBeenCalledWith(expect.objectContaining({ taskGroupId: "g1", slug: "ticket-brief" }))
+		expect(mocks.navigateToTaskGroup).not.toHaveBeenCalled()
+		expect(onClose).not.toHaveBeenCalled()
 	})
 
 	it("returns home on Esc", () => {

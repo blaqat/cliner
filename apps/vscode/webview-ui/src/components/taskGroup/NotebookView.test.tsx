@@ -1,8 +1,8 @@
 import { GetTaskGroupResponse } from "@shared/proto/cline/task_group"
-import { fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { NotebookView, noteSlugFromPath } from "./NotebookView"
-import { requestNewNoteForm } from "./useTaskGroup"
+import { consumeOpenNoteRequest, requestNewNoteForm, requestOpenNote } from "./useTaskGroup"
 
 const mocks = vi.hoisted(() => ({
 	getTaskGroup: vi.fn(),
@@ -119,6 +119,21 @@ describe("NotebookView", () => {
 		expect(screen.getByRole("button", { name: "History" })).toBeInTheDocument()
 		fireEvent.click(screen.getByRole("button", { name: "Open as file" }))
 		expect(mocks.openNote).toHaveBeenCalledWith(expect.objectContaining({ taskGroupId: "g1", slug: "ticket-brief" }))
+	})
+
+	it("opens the note search asked for, and switches to another while open; another task's request waits", async () => {
+		requestOpenNote("decisions", "g1")
+		render(<NotebookView now={NOW} taskGroupId="g1" />)
+		expect(await screen.findByRole("heading", { name: "Decisions" })).toBeInTheDocument()
+
+		// Picked in search while this notebook is on screen.
+		act(() => requestOpenNote("review-checklist", "g1"))
+		expect(await screen.findByRole("heading", { name: "Review checklist" })).toBeInTheDocument()
+
+		// A note in another task: this page leaves it for that task's notebook.
+		act(() => requestOpenNote("other-note", "g2"))
+		expect(screen.getByRole("heading", { name: "Review checklist" })).toBeInTheDocument()
+		expect(consumeOpenNoteRequest("g2")).toBe("other-note")
 	})
 
 	it("edits a note in place: fields and body save together against the text it opened with", async () => {
