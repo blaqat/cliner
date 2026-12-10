@@ -293,6 +293,9 @@ import {
 /**
  * Log a stub warning and return undefined.
  */
+/** Transcript windows kept for threads that left focus, at most (4 panes, with room to spare). */
+const MAX_PANE_WINDOWS = 8
+
 function stubWarn(name: string): void {
 	Logger.warn(`[SdkController] STUB: ${name} not yet implemented`)
 }
@@ -514,7 +517,19 @@ export class Controller {
 			this.taskSessions.delete(previous.taskId)
 		}
 		if (previous?.taskId !== task?.taskId) {
+			// A thread moving between the focused view and a pane keeps the earlier pages it loaded.
+			const outgoing = this.transcriptWindow?.exportFocus()
+			if (previous && outgoing?.threadId === previous.taskId && this.paneWindows) {
+				const window = new TranscriptWindow()
+				window.importFocus(outgoing)
+				this.paneWindows.delete(previous.taskId)
+				this.paneWindows.set(previous.taskId, window)
+				// Kept for threads that go to a pane; watchPaneThreads drops the rest, this bounds them meanwhile.
+				while (this.paneWindows.size > MAX_PANE_WINDOWS) this.paneWindows.delete(this.paneWindows.keys().next().value!)
+			}
 			this.transcriptWindow?.clear()
+			const incoming = task ? this.paneWindows?.get(task.taskId)?.exportFocus() : undefined
+			if (incoming) this.transcriptWindow?.importFocus(incoming)
 			this.checkpointRestoreInput = undefined
 			this.diffEdits?.onFocusChanged()
 		}

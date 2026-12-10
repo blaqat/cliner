@@ -147,6 +147,17 @@ export class TranscriptWindow {
 		this.prefix = undefined
 	}
 
+	/** The pages loaded so far, to carry a thread's window between the focused view and a pane. */
+	exportFocus(): { threadId: string; beforeTs?: number } | undefined {
+		return this.focus && { ...this.focus }
+	}
+
+	/** Starts from pages another window loaded (see {@link exportFocus}). */
+	importFocus(focus: { threadId: string; beforeTs?: number } | undefined): void {
+		this.focus = focus && { ...focus }
+		this.prefix = undefined
+	}
+
 	private getStart(threadId: string, rows: ClineMessage[]): number {
 		const previous = this.focus
 		if (previous?.threadId === threadId) {

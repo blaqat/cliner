@@ -140,3 +140,20 @@ describe("transcript window", () => {
 		expect(transcriptWindow.earlierHasSubagentReport).toBe(true)
 	})
 })
+
+describe("TranscriptWindow hand-off", () => {
+	it("a window started from another's focus keeps the earlier pages that one loaded", () => {
+		const rows = Array.from(
+			{ length: 400 },
+			(_, index) => ({ ts: index + 1, type: "say", say: "text", text: `row ${index}` }) as never,
+		)
+		const focused = new TranscriptWindow()
+		const first = focused.project("thread", rows)
+		focused.load("thread", rows, { beforeTs: first.transcriptWindow.beforeTs })
+		const loaded = focused.project("thread", rows)
+		expect(loaded.transcriptWindow.start).toBeLessThan(first.transcriptWindow.start)
+		const pane = new TranscriptWindow()
+		pane.importFocus(focused.exportFocus())
+		expect(pane.project("thread", rows).transcriptWindow.start).toBe(loaded.transcriptWindow.start)
+	})
+})
