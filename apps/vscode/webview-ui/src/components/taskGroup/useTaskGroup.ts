@@ -211,10 +211,13 @@ export function useOpenNotePage(): (taskGroupId: string, slug: string) => void {
  * (the timeline, a send, the inbox) closes it again.
  */
 export function useTaskGroupPageNavigation({
+	enabled = true,
 	taskTs,
 	closeThread,
 	onPageOpen,
 }: {
+	/** Off in an unfocused pane: its page and thread are its own, not the window's. */
+	enabled?: boolean
 	/** ts of the thread on screen, undefined on home. */
 	taskTs: number | undefined
 	closeThread: () => void
@@ -223,11 +226,11 @@ export function useTaskGroupPageNavigation({
 }): (taskGroupId: string) => void {
 	const { taskGroupView, navigateToTaskGroup, hideTaskGroupView } = useExtensionState()
 	const taskGroupViewId = taskGroupView?.id
-	const latestRef = useRef({ taskTs, closeThread, onPageOpen })
-	latestRef.current = { taskTs, closeThread, onPageOpen }
+	const latestRef = useRef({ taskTs, closeThread, onPageOpen, enabled })
+	latestRef.current = { taskTs, closeThread, onPageOpen, enabled }
 
 	useEffect(() => {
-		if (!taskGroupViewId) return
+		if (!taskGroupViewId || !latestRef.current.enabled) return
 		const { taskTs: openTs, closeThread: close, onPageOpen: opened } = latestRef.current
 		opened?.()
 		if (openTs !== undefined) close()
@@ -237,8 +240,8 @@ export function useTaskGroupPageNavigation({
 	useEffect(() => {
 		const previous = previousTsRef.current
 		previousTsRef.current = taskTs
-		if (taskTs !== undefined && taskTs !== previous) hideTaskGroupView()
-	}, [taskTs, hideTaskGroupView])
+		if (enabled && taskTs !== undefined && taskTs !== previous) hideTaskGroupView()
+	}, [taskTs, hideTaskGroupView, enabled])
 
 	return useCallback((taskGroupId: string) => navigateToTaskGroup(taskGroupId), [navigateToTaskGroup])
 }

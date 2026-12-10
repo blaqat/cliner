@@ -6,6 +6,7 @@ import { isStoppable, type LineageRow, needsAttention } from "@/components/chat/
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import { isTaskCwdOutsideWorkspace } from "@/components/chat/task-header/TaskWorkingDirectoryBadge"
 import { type Dock, readDock } from "@/components/oneView/layoutPrefs"
+import { useIsActivePane } from "@/components/panes/paneScopeContext"
 import { SideThreadColumn } from "@/components/sideThreads/SideThreadColumn"
 import { setPanelRoom, useSideThreadSlots } from "@/components/sideThreads/sideThreadStore"
 import { Popover } from "@/components/ui/popover"
@@ -214,11 +215,13 @@ export const ThreadPanelFrame = ({ data, children }: { data?: ThreadPanelData; c
  */
 export const ThreadPanelToggle = () => {
 	const { available, room, overlayOpen } = useThreadPanelUi()
+	// "This thread" belongs to the focused pane; other panes' headers have no toggle.
+	const activePane = useIsActivePane()
 	const prefs = useThreadPanelPrefs()
 	const { currentTaskItem, workspaceRoots, platform } = useExtensionState()
 	const lineage = useSubagentLineage()
 	const register = useCallback((element: HTMLButtonElement | null) => setThreadPanelUi({ toggle: element }), [])
-	if (!available) return null
+	if (!available || !activePane) return null
 	const shown = room ? prefs.open : overlayOpen
 	// What the old subagents button showed: a count of live subagents, yellow when one needs you.
 	const live = (lineage?.children ?? []).filter(isStoppable)

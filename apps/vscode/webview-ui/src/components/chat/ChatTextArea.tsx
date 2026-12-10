@@ -29,6 +29,7 @@ import { CHAT_CONSTANTS } from "@/components/chat/chat-view/constants"
 import SlashCommandMenu from "@/components/chat/SlashCommandMenu"
 import { StyledSourceLayer, useStyledSourceLayer } from "@/components/common/StyledTextarea"
 import Thumbnails from "@/components/common/Thumbnails"
+import { useIsActivePane } from "@/components/panes/paneScopeContext"
 import { getModeSpecificFields } from "@/components/settings/utils/providerUtils"
 import { getSideThreadSlots } from "@/components/sideThreads/sideThreadStore"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -435,12 +436,14 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			},
 			[draftValue, setDraftText],
 		)
-		// "Use" on a script in the title bar's Rules & workflows overlay.
+		// "Use" on a script in the title bar's Rules & workflows overlay: the focused pane's composer takes it.
+		const activePane = useIsActivePane()
 		useEffect(() => {
+			if (!activePane) return
 			const onUseScript = (event: Event) => startScriptDraft((event as CustomEvent<string>).detail)
 			document.addEventListener(USE_SCRIPT_EVENT, onUseScript)
 			return () => document.removeEventListener(USE_SCRIPT_EVENT, onUseScript)
-		}, [startScriptDraft])
+		}, [startScriptDraft, activePane])
 		const [isMouseDownOnMenu, setIsMouseDownOnMenu] = useState(false)
 		const highlightLayerRef = useRef<HTMLDivElement>(null)
 		const [selectedMenuIndex, setSelectedMenuIndex] = useState(-1)

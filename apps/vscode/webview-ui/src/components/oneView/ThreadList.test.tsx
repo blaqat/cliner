@@ -3,13 +3,8 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { automationItem, runningRun, stepItems } from "@/components/automations/automationRunFixtures"
 import { expectCenteredSpine } from "@/components/inbox/treeGeometry.testUtils"
-import {
-	getSplitState,
-	NARROW_SPLIT_HINT,
-	registerSplitNavigator,
-	resetSplitState,
-	setSplitRoom,
-} from "@/components/split/splitStore"
+import { openInNewPane, resetPanesState } from "@/components/panes/paneStore"
+import { focusedPaneLocation, paneLocations, setUpPanes } from "@/components/panes/paneTestUtils"
 import { consumeOpenNoteRequest } from "@/components/taskGroup/useTaskGroup"
 import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
 import { ThreadList } from "./ThreadList"
@@ -498,8 +493,7 @@ describe("ThreadList", () => {
 	})
 })
 
-describe("ThreadList › Open in split", () => {
-	const navigator = { openThread: vi.fn(), openTaskGroup: vi.fn(), openNote: vi.fn() }
+describe("ThreadList › Open in new pane", () => {
 	beforeEach(() => {
 		const store = new Map<string, string>()
 		vi.stubGlobal("localStorage", {
@@ -514,9 +508,7 @@ describe("ThreadList › Open in split", () => {
 				disconnect() {}
 			},
 		)
-		resetSplitState()
-		registerSplitNavigator(navigator)
-		for (const fn of Object.values(navigator)) fn.mockClear()
+		resetPanesState()
 		mocks.searchHistory.mockReset().mockResolvedValue({ results: [] })
 		mocks.state = {
 			taskHistory: [
@@ -528,49 +520,54 @@ describe("ThreadList › Open in split", () => {
 		}
 	})
 
-	it("right-clicking a thread row offers Open in split, which opens it beside the main view without opening it here", () => {
-		setSplitRoom(true)
+	it("right-clicking a thread row offers Open in new pane, which opens it in a new focused pane, not here", () => {
+		setUpPanes()
 		const { onOpenThread } = renderList()
 		fireEvent.contextMenu(rowFor("done"))
 		const menu = screen.getByTestId("row-context-menu")
 		expect(within(menu).getByRole("menuitem", { name: /Stash/ })).toBeInTheDocument()
-		fireEvent.click(within(menu).getByTestId("open-in-split"))
-		expect(getSplitState().item).toEqual({ kind: "thread", id: "done" })
+		fireEvent.click(within(menu).getByTestId("open-in-new-pane"))
+		expect(paneLocations()).toEqual([{ kind: "home" }, { kind: "thread", id: "done" }])
+		expect(focusedPaneLocation()).toEqual({ kind: "thread", id: "done" })
 		expect(onOpenThread).not.toHaveBeenCalled()
 		expect(screen.queryByTestId("row-context-menu")).toBeNull()
 	})
 
-	it("right-clicking a task row opens the task page in the split", () => {
-		setSplitRoom(true)
+	it("right-clicking a task row opens the task page in a new pane", () => {
+		setUpPanes()
 		const { onOpenTaskGroup } = renderList()
 		fireEvent.contextMenu(screen.getByTestId("one-view-task-row"))
-		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split"))
-		expect(getSplitState().item).toEqual({ kind: "task", id: "g1" })
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-new-pane"))
+		expect(focusedPaneLocation()).toEqual({ kind: "task", id: "g1", page: "home" })
 		expect(onOpenTaskGroup).not.toHaveBeenCalled()
 	})
 
-	it("too narrow to split: the item says it opens full width, and does", () => {
-		setSplitRoom(false)
+	it("at 4 panes the entry says it replaces the pane used longest ago, and does", () => {
+		setUpPanes()
+		openInNewPane({ kind: "thread", id: "wait" })
+		openInNewPane({ kind: "task", id: "g1" })
+		openInNewPane({ kind: "thread", id: "wait" })
 		renderList()
 		fireEvent.contextMenu(rowFor("done"))
-		const entry = within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split")
-		expect(entry).toHaveAttribute("title", NARROW_SPLIT_HINT)
-		expect(entry).toHaveTextContent("full width")
+		const entry = within(screen.getByTestId("row-context-menu")).getByTestId("open-in-new-pane")
+		expect(entry).toHaveTextContent("replaces a pane")
+		// The first pane (Home) was focused longest ago.
+		expect(entry).toHaveAttribute("title", expect.stringContaining("“New thread”"))
 		fireEvent.click(entry)
-		expect(getSplitState().item).toBeUndefined()
-		expect(navigator.openThread).toHaveBeenCalledWith("done")
+		expect(paneLocations()).toHaveLength(4)
+		expect(paneLocations()[0]).toEqual({ kind: "thread", id: "done" })
 	})
 
-	it("the Classic layout has no split: the row's menu has no Open in split", () => {
+	it("the Classic layout has no panes: the row's menu has no Open in new pane", () => {
 		renderList()
 		fireEvent.contextMenu(rowFor("done"))
 		const menu = screen.getByTestId("row-context-menu")
-		expect(within(menu).queryByTestId("open-in-split")).toBeNull()
+		expect(within(menu).queryByTestId("open-in-new-pane")).toBeNull()
 		expect(within(menu).getByRole("menuitem", { name: /Stash/ })).toBeInTheDocument()
 	})
 
-	it("an automation row's right-click opens its ⋯ menu, which has Open in split", () => {
-		setSplitRoom(true)
+	it("an automation row's right-click opens its ⋯ menu, which has Open in new pane", () => {
+		setUpPanes()
 		const run = runningRun()
 		const auto = automationItem(run)
 		mocks.state.taskHistory = [auto]
@@ -578,8 +575,8 @@ describe("ThreadList › Open in split", () => {
 		renderList()
 		fireEvent.contextMenu(rowFor(auto.id))
 		const menu = screen.getByTestId("automation-run-menu")
-		fireEvent.click(within(menu).getByTestId("open-in-split"))
-		expect(getSplitState().item).toEqual({ kind: "thread", id: auto.id })
+		fireEvent.click(within(menu).getByTestId("open-in-new-pane"))
+		expect(focusedPaneLocation()).toEqual({ kind: "thread", id: auto.id })
 		setAutomationRunsForTest([])
 	})
 })

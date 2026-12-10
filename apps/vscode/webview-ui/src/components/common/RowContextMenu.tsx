@@ -1,10 +1,21 @@
 import * as PopoverPrimitive from "@radix-ui/react-popover"
-import { type MouseEvent, type ReactNode, type RefObject, useCallback, useMemo, useState } from "react"
+import type { HistoryItem } from "@shared/HistoryItem"
+import type { TaskGroupSummary } from "@shared/task-groups"
+import { createContext, type MouseEvent, type ReactNode, type RefObject, useCallback, useContext, useMemo, useState } from "react"
 import { handleMenuKeyDown } from "@/components/chat/composer/menuKeyboard"
 import { MenuItem } from "@/components/common/MenuItem"
 import { HEADER_MENU_CLASS, MENU_SEPARATOR_CLASS } from "@/components/common/menuStyles"
+import {
+	openInNewPane,
+	type PaneItem,
+	paneLocation,
+	paneToReplace,
+	preferredSideForFocused,
+	usePanesState,
+} from "@/components/panes/paneStore"
+import { describePaneTitle } from "@/components/panes/paneTitle"
 import { Popover, PopoverContent } from "@/components/ui/popover"
-import { NARROW_SPLIT_HINT, openInSplit, SPLIT_HINT, type SplitItem, useSplitState } from "./splitStore"
+import { ExtensionStateContext } from "@/context/ExtensionStateContext"
 
 /** One row of a right-click (or ⋯) menu on a list row. */
 export interface RowMenuEntry {
@@ -23,25 +34,44 @@ export interface RowMenuEntry {
 	testId?: string
 }
 
+const NO_STATE = createContext<{ taskHistory?: HistoryItem[]; taskGroups?: TaskGroupSummary[] } | undefined>(undefined)
+/** The app's state context, if the module has one (component tests stub the module without it). */
+const optionalStateContext = (() => {
+	try {
+		return ExtensionStateContext
+	} catch {
+		return undefined
+	}
+})()
+
 /**
- * "Open in split", the same on every row kind. Without room for two panes it says it opens the
- * item full width instead, and does. The Classic layout has no split, so no entry.
+ * "Open in new pane", the same on every row kind: splits the focused pane and opens the item
+ * there. At the limit it replaces the pane used longest ago, and says which. Classic has no panes,
+ * so no entry.
  */
-export function useSplitEntry(item: SplitItem | undefined): RowMenuEntry | undefined {
-	const { available, room } = useSplitState()
+export function usePaneEntry(item: PaneItem | undefined): RowMenuEntry | undefined {
+	const panes = usePanesState()
+	// Optional: rows render in tests (and pages) without the state provider; the title then falls back.
+	const state = useContext((optionalStateContext ?? NO_STATE) as typeof NO_STATE)
+	const replace = paneToReplace(panes)
+	const replaceTitle = replace
+		? describePaneTitle(paneLocation(panes.panes[replace]), state?.taskHistory, state?.taskGroups)
+		: undefined
 	return useMemo(
 		() =>
-			available && item
+			panes.available && item
 				? {
 						icon: "split-horizontal",
-						label: "Open in split",
-						hint: room ? undefined : "full width",
-						title: room ? SPLIT_HINT : NARROW_SPLIT_HINT,
-						onSelect: () => void openInSplit(item),
-						testId: "open-in-split",
+						label: "Open in new pane",
+						hint: replaceTitle ? "replaces a pane" : undefined,
+						title: replaceTitle
+							? `Up to 4 panes: opens in place of “${replaceTitle}”, the pane used longest ago`
+							: "Open beside the focused pane",
+						onSelect: () => void openInNewPane(item, { side: preferredSideForFocused() }),
+						testId: "open-in-new-pane",
 					}
 				: undefined,
-		[available, item, room],
+		[panes.available, item, replaceTitle],
 	)
 }
 

@@ -12,10 +12,10 @@ import { TASK_MENU_CLASS, TaskPickerMenu } from "@/components/chat/composer/Wher
 import { SubagentDecisionControls } from "@/components/chat/SubagentDecisionControls"
 import { cwdBasename, isTaskCwdOutsideWorkspace } from "@/components/chat/task-header/TaskWorkingDirectoryBadge"
 import { MENU_ICON_CLASS, MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "@/components/common/menuStyles"
+import { usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
 import { STATUS_LABEL } from "@/components/inbox/SessionStatusIcon"
 import { openTask, stopSubagent } from "@/components/inbox/sessionActions"
 import { formatListTime } from "@/components/oneView/listTime"
-import { useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
 import { useTaskGroup } from "@/components/taskGroup/useTaskGroup"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { worktreeStatusText } from "@/components/worktrees/ThreadWorktreeActions"
@@ -297,10 +297,10 @@ const AgentRowView = ({
 	const canOpen = row.kind !== "subagent" || !row.previewOnly || !!onOpenPreview
 	// A preview-only subagent has no thread of its own to show in the split.
 	const previewOnly = row.kind === "subagent" && !!row.previewOnly
-	const splitEntry = useSplitEntry(
+	const paneEntry = usePaneEntry(
 		useMemo(() => (previewOnly ? undefined : { kind: "thread" as const, id: row.id }), [previewOnly, row.id]),
 	)
-	const { onContextMenu, menu } = useRowContextMenu([splitEntry])
+	const { onContextMenu, menu } = useRowContextMenu([paneEntry])
 	return (
 		<>
 			<div
@@ -540,7 +540,7 @@ const AgentsSection = ({
 
 // ---- Notes ----
 
-/** A note this thread wrote or read; right-click offers Open in split. */
+/** A note this thread wrote or read; right-click offers Open in new pane. */
 const NoteLinkRow = ({
 	taskGroupId,
 	slug,
@@ -554,8 +554,8 @@ const NoteLinkRow = ({
 	kind: "wrote" | "read"
 	onOpen: () => void
 }) => {
-	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "note" as const, taskGroupId, slug }), [taskGroupId, slug]))
-	const { onContextMenu, menu } = useRowContextMenu([splitEntry])
+	const paneEntry = usePaneEntry(useMemo(() => ({ kind: "note" as const, taskGroupId, slug }), [taskGroupId, slug]))
+	const { onContextMenu, menu } = useRowContextMenu([paneEntry])
 	return (
 		<>
 			<button

@@ -19,18 +19,18 @@ import { useMarkAutomationThreadSeen } from "@/components/automations/useRunSeen
 import { openTask } from "@/components/inbox/sessionActions"
 import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
 import { NewChatHero, NewChatListToggle } from "@/components/oneView/NewChatHero"
-import { OneViewLayout } from "@/components/oneView/OneViewLayout"
+import { setFocusedPanelData } from "@/components/panes/focusedPanel"
+import { OneViewPanes } from "@/components/panes/OneViewPanes"
+import { usePaneScope } from "@/components/panes/paneScopeContext"
 import { SearchView } from "@/components/search/SearchView"
 import { OwnViewWrapUpCard, SideQuestionCard, SideThreadBanner } from "@/components/sideThreads/SideThreadCards"
 import { useSideQuestionDismissal } from "@/components/sideThreads/useSideQuestionDismissal"
 import { useWatchedSideThreads } from "@/components/sideThreads/useSideThread"
-import { SplitHost } from "@/components/split/SplitPane"
 import { useClearComposerTaskOnLeavingTask } from "@/components/taskGroup/composerTaskGroup"
 import { NotebookView } from "@/components/taskGroup/NotebookView"
 import { TaskGroupView } from "@/components/taskGroup/TaskGroupView"
 import { useTaskGroupPageNavigation } from "@/components/taskGroup/useTaskGroup"
-import { type ThreadPanelData, ThreadPanelFrame, ThreadPanelHost } from "@/components/threadPanel/ThreadPanelHost"
-import WalkthroughView from "@/components/walkthrough/WalkthroughView"
+import { type ThreadPanelData, ThreadPanelFrame } from "@/components/threadPanel/ThreadPanelHost"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useShowNavbar } from "@/context/PlatformContext"
 import { useAutomationRuns } from "@/hooks/useAutomationRuns"
@@ -84,8 +84,28 @@ interface ChatViewProps {
 const MAX_IMAGES_AND_FILES_PER_MESSAGE = CHAT_CONSTANTS.MAX_IMAGES_AND_FILES_PER_MESSAGE
 const QUICK_WINS_HISTORY_THRESHOLD = 3
 
-const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryView }: ChatViewProps) => {
+/**
+ * The chat. One view lays it out in panes ({@link OneViewPanes}), each rendering a {@link ChatPane}
+ * under its own state; Classic renders one ChatPane.
+ */
+const ChatView = (props: ChatViewProps) => {
+	const { oneViewEnabled } = useExtensionState()
+	return oneViewEnabled ? (
+		<OneViewPanes isHidden={props.isHidden} renderPane={() => <ChatPane {...props} />} />
+	) : (
+		<ChatPane {...props} />
+	)
+}
+
+const NO_MESSAGES: never[] = []
+
+/** One chat: a thread, a task page, or home, with its composer. In a pane it reads that pane's state. */
+export const ChatPane = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryView }: ChatViewProps) => {
 	const showNavbar = useShowNavbar()
+	// In a pane, only the focused one runs the effects that act on the window (focus, shortcuts,
+	// host subscriptions); the window-level ones (side threads, deleted thread) live in OneViewPanes.
+	const pane = usePaneScope()
+	const active = !pane || pane.focused
 	const {
 		version,
 		clineMessages: messages,
@@ -105,13 +125,10 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		currentTaskItem,
 		taskGroupView,
 		oneViewEnabled,
-		showWalkthrough,
-		walkthroughAuthoredId,
-		hideWalkthrough,
 		hideTaskGroupView,
 		navigateToChat,
 	} = useExtensionState()
-	useSideQuestionDismissal(currentTaskItem?.id, messages)
+	useSideQuestionDismissal(pane ? undefined : currentTaskItem?.id, pane ? NO_MESSAGES : messages)
 	const isProdHostedApp = userInfo?.apiBaseUrl === "https://app.cline.bot"
 	const shouldShowQuickWins = isProdHostedApp && (!taskHistory || taskHistory.length < QUICK_WINS_HISTORY_THRESHOLD)
 
@@ -207,6 +224,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	}, [checkpointRestoreInput, setInputValue, setSelectedImages, setSelectedFiles, textAreaRef])
 
 	useEffect(() => {
+		if (!active) return
 		const handleCopy = async (e: ClipboardEvent) => {
 			const targetElement = e.target as HTMLElement | null
 			// If the copy event originated from an input or textarea,
@@ -291,7 +309,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		return () => {
 			document.removeEventListener("copy", handleCopy)
 		}
-	}, [])
+	}, [active])
 	// Button state is now managed by useButtonState hook
 
 	// handleFocusChange is already provided by chatState
@@ -347,6 +365,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 
 	// Subscribe to show webview events from the backend
 	useEffect(() => {
+		if (!active) return
 		const cleanup = UiServiceClient.subscribeToShowWebview(
 			{},
 			{
@@ -366,10 +385,11 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		)
 
 		return cleanup
-	}, [isHidden])
+	}, [isHidden, active])
 
 	// Set up addToInput subscription
 	useEffect(() => {
+		if (!active) return
 		const cleanup = UiServiceClient.subscribeToAddToInput(
 			{},
 			{
@@ -400,14 +420,15 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		)
 
 		return cleanup
-	}, [])
+	}, [active])
 
 	useMount(() => {
 		// NOTE: the vscode window needs to be focused for this to work
-		textAreaRef.current?.focus()
+		if (active) textAreaRef.current?.focus()
 	})
 
 	useEffect(() => {
+		if (!active) return
 		const timer = setTimeout(() => {
 			if (!isHidden && !sendingDisabled && !enableButtons) {
 				textAreaRef.current?.focus()
@@ -416,7 +437,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		return () => {
 			clearTimeout(timer)
 		}
-	}, [isHidden, sendingDisabled, enableButtons])
+	}, [isHidden, sendingDisabled, enableButtons, active])
 
 	// The first message renders as the conversation's first user bubble. It joins the list only
 	// after combining, so it never reaches the metrics/combine helpers above.
@@ -477,11 +498,11 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 
 	// An automation thread: opening it marks its run seen (a failure there is no longer unseen), and the
 	// list row's Output chip, Answer… and the header's Inputs & outputs land on the right row or the composer.
-	useMarkAutomationThreadSeen(automationRun, !!currentTaskItem?.automation, !isHidden && !taskGroupView)
+	useMarkAutomationThreadSeen(automationRun, !!currentTaskItem?.automation, !isHidden && !taskGroupView && active)
 	const pendingJump = useSyncExternalStore(subscribeAutomationJumps, () => peekAutomationJump(currentTaskItem?.id))
 	useEffect(() => {
 		const threadId = currentTaskItem?.id
-		if (!pendingJump || !threadId || !currentTaskItem?.automation || taskGroupView) return
+		if (!active || !pendingJump || !threadId || !currentTaskItem?.automation || taskGroupView) return
 		if (pendingJump === "composer") {
 			takeAutomationJump(threadId)
 			setTimeout(() => textAreaRef.current?.focus(), 0)
@@ -497,6 +518,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		const target = index >= 0 ? displayMessages[index].ts : transcriptWindow?.lastEarlierAutomationOutputTs
 		if (target !== undefined) jumpToTranscript(target)
 	}, [
+		active,
 		pendingJump,
 		currentTaskItem,
 		taskGroupView,
@@ -591,6 +613,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 
 	// The task (group) page replaces chat/home in the sidebar.
 	const openTaskGroup = useTaskGroupPageNavigation({
+		enabled: active,
 		taskTs,
 		closeThread: () => {
 			void messageHandlers.startNewTask("chat_new_task", false)
@@ -598,7 +621,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		onPageOpen: closeSearch,
 	})
 
-	useClearComposerTaskOnLeavingTask(taskGroupView?.id ?? currentTaskItem?.taskGroupId)
+	useClearComposerTaskOnLeavingTask(taskGroupView?.id ?? currentTaskItem?.taskGroupId, !pane)
 
 	// One view: Esc in an empty new chat returns to the last thread.
 	const lastThreadIdRef = useRef<string | undefined>(undefined)
@@ -618,16 +641,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		},
 		[openTaskGroup, textAreaRef],
 	)
-	useLeaveDeletedThread({ openTaskGroup: openTaskGroupAfterDelete, goHome: goHomeAfterDelete })
-	const openThreadFromList = useCallback(
-		(threadId: string) => {
-			// A row leaves the walkthrough for the thread, even the one it belongs to.
-			if (showWalkthrough) hideWalkthrough()
-			if (threadId === currentTaskItem?.id && !taskGroupView) return
-			void openTask(threadId)
-		},
-		[currentTaskItem?.id, taskGroupView, showWalkthrough, hideWalkthrough],
-	)
+	useLeaveDeletedThread({ openTaskGroup: openTaskGroupAfterDelete, goHome: goHomeAfterDelete, enabled: !pane })
 	const returnOnEscape = (event: KeyboardEvent<HTMLDivElement>) => {
 		if (event.key !== "Escape" || event.defaultPrevented || task || taskGroupView) return
 		if (event.target !== textAreaRef.current && event.target !== event.currentTarget) return
@@ -669,7 +683,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		/>
 	)
 
-	useWatchedSideThreads(currentTaskItem?.id)
+	useWatchedSideThreads(currentTaskItem?.id, !pane)
 	const startSideThreadInComposer = useCallback(() => {
 		setInputValue("/side ")
 		setTimeout(() => textAreaRef.current?.focus(), 0)
@@ -751,83 +765,63 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		</>
 	)
 
+	// "This thread" and the side-thread column sit beside all panes, for the focused one.
+	useEffect(() => {
+		if (!pane?.focused) return
+		setFocusedPanelData(panelData)
+	}, [pane?.focused, panelData])
+	useEffect(() => {
+		if (!pane?.focused) return
+		return () => setFocusedPanelData(undefined)
+	}, [pane?.focused])
+
 	if (oneViewEnabled) {
 		// The list is home: no thread and no task page is the new-chat screen.
 		const isNewChat = !task && !taskGroupView
-		// A walkthrough is a page of its thread: it takes the main region and the list stays. The thread stays mounted under it.
-		const walkthroughOpen = !!showWalkthrough && !!currentTaskItem
 		return (
-			<OneViewLayout
-				currentTaskGroupId={taskGroupView?.id}
-				currentThreadId={currentTaskItem?.id}
-				hidden={isHidden && !walkthroughOpen}
-				onOpenTaskGroup={openTaskGroup}
-				onOpenThread={openThreadFromList}>
-				<SplitHost>
-					{walkthroughOpen && (
-						<WalkthroughView
-							authoredId={walkthroughAuthoredId}
-							key={`${currentTaskItem.id}:${walkthroughAuthoredId ?? ""}`}
-							onDone={hideWalkthrough}
-							taskId={currentTaskItem.id}
-						/>
-					)}
-					<ThreadPanelHost data={panelData} hidden={walkthroughOpen}>
-						{/* biome-ignore lint/a11y/noStaticElementInteractions: Esc in an empty new chat returns to the last thread */}
-						<div
-							className={cn(
-								"relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
-								walkthroughOpen && "hidden",
-							)}
-							onKeyDown={returnOnEscape}>
-							{showNavbar && <Navbar startNewTask={messageHandlers.startNewTask} />}
-							{/* Fixed slots (top, composer, spacer) so the composer never remounts between a new chat and a thread. */}
-							<div
-								className={cn("flex min-h-0 flex-1 flex-col", isNewChat ? "justify-end" : "overflow-hidden")}
-								data-testid={isNewChat ? "one-view-new-chat" : "one-view-content"}>
-								{isNewChat ? (
-									<>
-										<NewChatListToggle />
-										<NewChatHero />
-									</>
+			// biome-ignore lint/a11y/noStaticElementInteractions: Esc in an empty new chat returns to the last thread
+			<div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" onKeyDown={returnOnEscape}>
+				{showNavbar && active && <Navbar startNewTask={messageHandlers.startNewTask} />}
+				{/* Fixed slots (top, composer, spacer) so the composer never remounts between a new chat and a thread. */}
+				<div
+					className={cn("flex min-h-0 flex-1 flex-col", isNewChat ? "justify-end" : "overflow-hidden")}
+					data-testid={isNewChat ? "one-view-new-chat" : "one-view-content"}>
+					{isNewChat ? (
+						<>
+							<NewChatListToggle />
+							<NewChatHero />
+						</>
+					) : (
+						<>
+							{taskGroupView ? (
+								taskGroupView.page === "notebook" ? (
+									<NotebookView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
 								) : (
-									<>
-										{taskGroupView ? (
-											taskGroupView.page === "notebook" ? (
-												<NotebookView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
-											) : (
-												<TaskGroupView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
-											)
-										) : subagentView && currentTaskItem ? (
-											<SubagentThreadHeader item={currentTaskItem} view={subagentView} />
-										) : (
-											task && (
-												<TaskSection
-													messageHandlers={messageHandlers}
-													onOpenTaskGroup={openTaskGroup}
-													task={task}
-												/>
-											)
-										)}
-										{threadLines}
-										{messagesArea && <ThreadPanelFrame data={panelData}>{messagesArea}</ThreadPanelFrame>}
-									</>
-								)}
-							</div>
-							<footer
-								className={cn(
-									"flex shrink-0 flex-col bg-(--vscode-sidebar-background)",
-									isNewChat && "mx-auto w-full max-w-[680px]",
-									taskGroupView?.page === "notebook" && "hidden",
-								)}
-								data-testid="one-view-composer">
-								{composerControls}
-							</footer>
-							<div aria-hidden className={isNewChat ? "min-h-0 flex-1" : "hidden"} />
-						</div>
-					</ThreadPanelHost>
-				</SplitHost>
-			</OneViewLayout>
+									<TaskGroupView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
+								)
+							) : subagentView && currentTaskItem ? (
+								<SubagentThreadHeader item={currentTaskItem} view={subagentView} />
+							) : (
+								task && (
+									<TaskSection messageHandlers={messageHandlers} onOpenTaskGroup={openTaskGroup} task={task} />
+								)
+							)}
+							{threadLines}
+							{messagesArea}
+						</>
+					)}
+				</div>
+				<footer
+					className={cn(
+						"flex shrink-0 flex-col bg-(--vscode-sidebar-background)",
+						isNewChat && "mx-auto w-full max-w-[680px]",
+						taskGroupView?.page === "notebook" && "hidden",
+					)}
+					data-testid="one-view-composer">
+					{composerControls}
+				</footer>
+				<div aria-hidden className={isNewChat ? "min-h-0 flex-1" : "hidden"} />
+			</div>
 		)
 	}
 

@@ -181,7 +181,8 @@ describe("ChatView one view", () => {
 			expect(screen.getByTestId("one-view")).toBeVisible()
 			expect(screen.getByTestId("one-view-side")).toBeVisible()
 			expect(screen.getByTestId("one-view-main")).toContainElement(screen.getByTestId("walkthrough-page"))
-			expect(screen.getByTestId("one-view-content").parentElement).toHaveClass("hidden")
+			expect(screen.getByTestId("pane-area")).toHaveClass("hidden")
+			expect(screen.getByTestId("one-view-content")).toBeInTheDocument()
 		})
 
 		it("goes back to the thread when its own row is clicked", async () => {

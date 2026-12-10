@@ -328,3 +328,72 @@ export function parseLayout(value: unknown): PaneNode | undefined {
 	if (!root || paneCount(root) > MAX_PANES) return undefined
 	return simplify(root)
 }
+
+/** Where a drop at (`u`, `v`) inside a pane (each 0–1) lands: an edge band docks, the middle swaps. */
+export function dropZoneAt(u: number, v: number): DockZone {
+	const edges: [DockZone, number][] = [
+		["left", u],
+		["right", 1 - u],
+		["top", v],
+		["bottom", 1 - v],
+	]
+	const [zone, distance] = edges.reduce((best, edge) => (edge[1] < best[1] ? edge : best))
+	return distance < 0.25 ? zone : "center"
+}
+
+/** The part of a pane's rect a drop in `zone` would take: the preview drawn while dragging. */
+export function dropPreviewRect(rect: Rect, zone: DockZone): Rect {
+	switch (zone) {
+		case "left":
+			return { ...rect, w: rect.w / 2 }
+		case "right":
+			return { ...rect, x: rect.x + rect.w / 2, w: rect.w / 2 }
+		case "top":
+			return { ...rect, h: rect.h / 2 }
+		case "bottom":
+			return { ...rect, y: rect.y + rect.h / 2, h: rect.h / 2 }
+		default:
+			return rect
+	}
+}
+
+export interface DividerSpec {
+	/** The split's path from the root. */
+	path: number[]
+	/** The divider sits after this child. */
+	index: number
+	dir: SplitDir
+	/** The split's rect (the divider spans it). */
+	splitRect: Rect
+	/** Where the divider is along the split's axis, in the unit square. */
+	at: number
+}
+
+/** Every divider in the layout, for dragging. */
+export function layoutDividers(root: PaneNode): DividerSpec[] {
+	const dividers: DividerSpec[] = []
+	const walk = (node: PaneNode, rect: Rect, path: number[]) => {
+		if (node.type === "pane") return
+		let offset = 0
+		node.children.forEach((child, index) => {
+			const share = node.sizes[index]
+			const childRect =
+				node.dir === "row"
+					? { x: rect.x + offset * rect.w, y: rect.y, w: share * rect.w, h: rect.h }
+					: { x: rect.x, y: rect.y + offset * rect.h, w: rect.w, h: share * rect.h }
+			offset += share
+			if (index < node.children.length - 1) {
+				dividers.push({
+					path,
+					index,
+					dir: node.dir,
+					splitRect: rect,
+					at: node.dir === "row" ? rect.x + offset * rect.w : rect.y + offset * rect.h,
+				})
+			}
+			walk(child, childRect, [...path, index])
+		})
+	}
+	walk(root, { x: 0, y: 0, w: 1, h: 1 }, [])
+	return dividers
+}

@@ -47,12 +47,12 @@ export const LAYOUT_ROWS = [
 		aliases: ["duration"],
 		disabledReason: (ctx) => (ctx.state.threadToastsEnabled === false ? "Only with Toasts on." : undefined),
 	}),
-	stored("sideInSplit", false, {
-		id: "layout.side-in-split",
-		label: "Open /side in a split",
+	stored("sideInNewPane", false, {
+		id: "layout.side-in-new-pane",
+		label: "Open /side in a new pane",
 		description:
-			"A side thread opens in the split pane beside the main view. Off: it opens in the column beside Main. Needs about 640 px; narrower, it opens full width.",
-		aliases: ["split view", "side by side", "side thread"],
+			"A side thread opens in a new pane beside the one you're in, which keeps focus. Off: it opens in the column beside Main. At 4 panes it takes the pane used longest ago.",
+		aliases: ["split view", "side by side", "side thread", "pane", "split"],
 		disabledReason: (ctx) => (ctx.state.oneViewEnabled ? undefined : "Only with the Side Bar or Tab bar layout above."),
 	}),
 	stored("showFeatureTips", false, {

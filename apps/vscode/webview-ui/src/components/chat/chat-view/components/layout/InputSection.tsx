@@ -13,6 +13,7 @@ import {
 } from "@/components/chat/composer/contextUsage"
 import { MessageTagList, sameMessageTag } from "@/components/chat/MessageTag"
 import { QuoteTagList } from "@/components/chat/QuoteTag"
+import { useIsActivePane } from "@/components/panes/paneScopeContext"
 import { AboutYouContextLine } from "@/components/taskGroup/AboutYouMeter"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { TaskServiceClient, UiServiceClient } from "@/services/grpc-client"
@@ -147,7 +148,10 @@ export const InputSection: React.FC<InputSectionProps> = ({
 	useLayoutEffect(() => {
 		handleStashRef.current = handleStash
 	})
+	// With panes, only the focused pane's composer stashes.
+	const activePane = useIsActivePane()
 	useEffect(() => {
+		if (!activePane) return
 		const cleanup = UiServiceClient.subscribeToStashShortcut(
 			{},
 			{
@@ -161,7 +165,7 @@ export const InputSection: React.FC<InputSectionProps> = ({
 			},
 		)
 		return cleanup
-	}, [])
+	}, [activePane])
 
 	const handleSendAs = useCallback(
 		(kind: "interject" | "aside" | "background") => {

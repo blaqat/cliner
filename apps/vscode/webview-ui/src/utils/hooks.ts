@@ -1,4 +1,5 @@
-import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { useCallback, useContext, useEffect, useLayoutEffect, useRef, useState } from "react"
+import { PaneScopeContext } from "@/components/panes/paneScopeContext"
 import { detectMetaKeyChar, detectOS, getCurrentPlatform, unknown } from "./platformUtils"
 
 export const useMetaKeyDetection = (platform: string) => {
@@ -17,6 +18,9 @@ export const useMetaKeyDetection = (platform: string) => {
 
 export const useShortcut = (shortcut: string, callback: (...args: unknown[]) => void, options = { disableTextInputs: true }) => {
 	const callbackRef = useRef(callback)
+	// With panes, a shortcut belongs to the focused pane: several mounted chats mustn't all answer one key.
+	const pane = useContext(PaneScopeContext)
+	const active = !pane || pane.focused
 	const [keyCombo, setKeyCombo] = useState<string[]>([])
 
 	useLayoutEffect(() => {
@@ -84,10 +88,11 @@ export const useShortcut = (shortcut: string, callback: (...args: unknown[]) => 
 	)
 
 	useEffect(() => {
+		if (!active) return
 		window.addEventListener("keydown", handleKeyDown)
 
 		return () => {
 			window.removeEventListener("keydown", handleKeyDown)
 		}
-	}, [handleKeyDown])
+	}, [handleKeyDown, active])
 }

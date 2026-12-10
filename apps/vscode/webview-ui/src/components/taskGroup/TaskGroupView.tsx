@@ -12,6 +12,7 @@ import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton
 import { InlineNotice } from "@/components/common/InlineNotice"
 import { MenuItem } from "@/components/common/MenuItem"
 import { HEADER_MENU_CLASS, MENU_SEPARATOR_CLASS } from "@/components/common/menuStyles"
+import { usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
 import { formatAge } from "@/components/inbox/inboxUtils"
 import { SessionStatusIcon } from "@/components/inbox/SessionStatusIcon"
 import { openTask, toggleTaskSettled } from "@/components/inbox/sessionActions"
@@ -20,8 +21,7 @@ import { isLiveThreadStatus, type ThreadStatus, threadStatusFor, threadStatusLab
 import { SPINE_CLASS, SPINE_LEFT_PX, SPINE_WIDTH_PX } from "@/components/inbox/treeGeometry"
 import { useThreadStatuses } from "@/components/inbox/useThreadStatuses"
 import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
-import { useInSplit } from "@/components/split/InSplitContext"
-import { useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
+import { useIsActivePane } from "@/components/panes/paneScopeContext"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { TaskWorktreeSection, useTaskWorktree } from "@/components/worktrees/TaskWorktreeSection"
@@ -118,15 +118,15 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 	const allRuns = useAutomationRuns()
 	const historyById = useMemo(() => new Map((taskHistory ?? []).map((item) => [item.id, item])), [taskHistory])
 
-	const inSplit = useInSplit()
-	// The composer below starts threads in this task, however many are sent. Not from the split: the composer is the main view's.
+	// The composer below starts threads in this task, however many are sent. Only the focused pane's page.
+	const background = !useIsActivePane()
 	useEffect(() => {
-		if (inSplit) return
+		if (background) return
 		setComposerPageTaskGroup(taskGroupId)
 		return () => {
 			if (getComposerPageTaskGroup() === taskGroupId) setComposerPageTaskGroup(undefined)
 		}
-	}, [taskGroupId, inSplit])
+	}, [taskGroupId, background])
 
 	const notes = useMemo(() => [...(details?.notes ?? [])].sort((a, b) => b.updatedAt - a.updatedAt), [details?.notes])
 	// A side question that wasn't kept isn't part of the task's story; its thread panel lists it. An automation's
@@ -489,10 +489,10 @@ function AutomationTimelineEntry({ first, last, children }: { first: boolean; la
 }
 
 function NoteCard({ note, taskGroupId, onOpen }: { note: NotebookNoteMeta; taskGroupId: string; onOpen: () => void }) {
-	const splitEntry = useSplitEntry(
+	const paneEntry = usePaneEntry(
 		useMemo(() => ({ kind: "note" as const, taskGroupId, slug: note.slug }), [taskGroupId, note.slug]),
 	)
-	const { onContextMenu, menu } = useRowContextMenu([splitEntry])
+	const { onContextMenu, menu } = useRowContextMenu([paneEntry])
 	return (
 		<>
 			<button
@@ -565,9 +565,9 @@ function TimelineRow({
 	const iconStatus = status === "running" || status === "subagents"
 	// Half the node's size (12px icon, 10px dot) plus the gap: where the spine stops above and below.
 	const reach = (iconStatus ? 6 : 5) + SPINE_GAP
-	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "thread" as const, id: thread.threadId }), [thread.threadId]))
+	const paneEntry = usePaneEntry(useMemo(() => ({ kind: "thread" as const, id: thread.threadId }), [thread.threadId]))
 	const { onContextMenu, menu } = useRowContextMenu([
-		splitEntry,
+		paneEntry,
 		{
 			icon: settled ? "discard" : "check",
 			label: settled ? "Unsettle" : "Settle",

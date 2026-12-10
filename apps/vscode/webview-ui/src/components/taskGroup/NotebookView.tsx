@@ -1,9 +1,10 @@
 import { CreateNoteRequest } from "@shared/proto/cline/task_group"
 import { ABOUT_YOU_ID, ABOUT_YOU_TOKEN_CAP, type NotebookNoteMeta } from "@shared/task-groups"
 import { type FormEvent, useEffect, useMemo, useState } from "react"
+import { usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
 import { formatAge } from "@/components/inbox/inboxUtils"
-import { useInSplit } from "@/components/split/InSplitContext"
-import { useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
+import { useIsActivePane, usePaneScope } from "@/components/panes/paneScopeContext"
+import { takePaneNote } from "@/components/panes/paneStore"
 import { Button } from "@/components/ui/button"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { TaskGroupServiceClient } from "@/services/grpc-client"
@@ -73,29 +74,35 @@ export function AboutYouRow() {
  * one inline and opens it in Edit.
  */
 export const NotebookView = ({ taskGroupId, now = Date.now(), initialNote }: NotebookViewProps) => {
-	const inSplit = useInSplit()
+	// An unfocused pane leaves the focused view's pending requests alone.
+	const background = !useIsActivePane()
 	const { details, missing, refresh } = useTaskGroup(taskGroupId)
 	const aboutYou = taskGroupId === ABOUT_YOU_ID
 	const [selected, setSelected] = useState<NotebookNoteMeta>()
-	// The split never takes the main view's pending requests.
-	const [opening, setOpening] = useState(() => initialNote ?? (inSplit ? undefined : consumeOpenNoteRequest(taskGroupId)))
+	const paneId = usePaneScope()?.paneId
+	const [opening, setOpening] = useState(
+		() =>
+			initialNote ??
+			(paneId ? takePaneNote(paneId, taskGroupId) : undefined) ??
+			(background ? undefined : consumeOpenNoteRequest(taskGroupId)),
+	)
 	const [justCreated, setJustCreated] = useState<string>()
 	const [filter, setFilter] = useState("")
-	const [creating, setCreating] = useState(() => !inSplit && consumeNewNoteRequest())
+	const [creating, setCreating] = useState(() => !background && consumeNewNoteRequest())
 	const totalTokens = notesTokens(details?.notes ?? [])
 	const full = aboutYou && totalTokens >= ABOUT_YOU_TOKEN_CAP
 
-	// Asked for while this page is already open (search picked one of its notes). The split leaves
-	// those requests to the main view.
+	// Asked for while this page is already open (search picked one of its notes). An unfocused pane
+	// leaves those requests to the focused one.
 	useEffect(
 		() =>
-			inSplit
+			background
 				? undefined
 				: onOpenNoteRequest(() => {
 						const slug = consumeOpenNoteRequest(taskGroupId)
 						if (slug) setOpening(slug)
 					}),
-		[taskGroupId, inSplit],
+		[taskGroupId, background],
 	)
 
 	// A note asked for by slug (a task page card, search, or one just created) opens once the list has it.
@@ -238,10 +245,10 @@ function NoteListRow({
 	now: number
 	onOpen: () => void
 }) {
-	const splitEntry = useSplitEntry(
+	const paneEntry = usePaneEntry(
 		useMemo(() => ({ kind: "note" as const, taskGroupId, slug: note.slug }), [taskGroupId, note.slug]),
 	)
-	const { onContextMenu, menu } = useRowContextMenu([splitEntry])
+	const { onContextMenu, menu } = useRowContextMenu([paneEntry])
 	return (
 		<>
 			<button

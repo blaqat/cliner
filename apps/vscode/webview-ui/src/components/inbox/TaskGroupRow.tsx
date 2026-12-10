@@ -1,6 +1,6 @@
 import { type ReactNode, useMemo } from "react"
 import { InlineNotice } from "@/components/common/InlineNotice"
-import { rowActionEntries, useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
+import { rowActionEntries, usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
 import type { EffectiveTag } from "@/components/taskGroup/effectiveThreadTags"
 import { useTaskRowActions } from "@/components/taskGroup/settleAll"
 import { TaskTagChip } from "@/components/taskGroup/TaskTagChip"
@@ -179,8 +179,8 @@ export const TaskGroupRow = ({
 			disabled: actions.settle.disabled,
 		},
 	]
-	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "task" as const, id: group.id }), [group.id]))
-	const { onContextMenu, menu } = useRowContextMenu([splitEntry, ...rowActionEntries(rowActions, group.title)])
+	const paneEntry = usePaneEntry(useMemo(() => ({ kind: "task" as const, id: group.id }), [group.id]))
+	const { onContextMenu, menu } = useRowContextMenu([paneEntry, ...rowActionEntries(rowActions, group.title)])
 
 	return (
 		<>

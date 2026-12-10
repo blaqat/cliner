@@ -1,8 +1,8 @@
 import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { AutomationGlyph } from "@/components/automations/AutomationRunParts"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
+import { usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
 import type { InboxRow } from "@/components/inbox/inboxUtils"
-import { useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
 import { cn } from "@/lib/utils"
 import { RowStatusIcon } from "./ThreadListRows"
 import { fitStripEntries, type StripEntry } from "./threadListModel"
@@ -133,7 +133,7 @@ export const ThreadStripBar = ({
 	)
 }
 
-/** One thread chip; right-click offers Open in split. Same chip and bracket styling as the chat's aside ThreadStrip. */
+/** One thread chip; right-click offers Open in new pane. Same chip and bracket styling as the chat's aside ThreadStrip. */
 const StripChip = ({
 	row,
 	current,
@@ -146,8 +146,8 @@ const StripChip = ({
 	onOpenThread: (threadId: string) => void
 }) => {
 	const title = row.item.title?.trim() || row.item.task
-	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "thread" as const, id: row.item.id }), [row.item.id]))
-	const { onContextMenu, menu } = useRowContextMenu([splitEntry])
+	const paneEntry = usePaneEntry(useMemo(() => ({ kind: "thread" as const, id: row.item.id }), [row.item.id]))
+	const { onContextMenu, menu } = useRowContextMenu([paneEntry])
 	return (
 		<>
 			<button

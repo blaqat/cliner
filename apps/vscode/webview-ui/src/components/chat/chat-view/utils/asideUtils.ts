@@ -8,6 +8,7 @@ import {
 } from "@shared/proto/cline/side_thread"
 import { AskResponseRequest } from "@shared/proto/cline/task"
 import type { SideThreadKind } from "@shared/sideThreads"
+import { getPanesState, openInNewPane } from "@/components/panes/paneStore"
 import {
 	clearBeside,
 	clearQuestion,
@@ -16,7 +17,6 @@ import {
 	showBeside,
 	showQuestion,
 } from "@/components/sideThreads/sideThreadStore"
-import { getSplitState, openInSplit } from "@/components/split/splitStore"
 import { noteThreadStopped } from "@/components/toasts/threadToastRules"
 import { SideThreadServiceClient, TaskServiceClient } from "@/services/grpc-client"
 
@@ -87,22 +87,22 @@ export async function startAside({ text = "", images = [], files = [], ...reques
 	}
 }
 
-/** Settings › Layout › Open /side in a split is on and the split has room. */
-function sideGoesToSplit(): boolean {
-	const split = getSplitState()
-	return split.sideInSplit && split.room
+/** Settings › Layout › Open /side in a new pane is on, in a layout with panes that has room to show one more. */
+function sideGoesToPane(): boolean {
+	const panes = getPanesState()
+	return panes.available && panes.sideInNewPane && panes.room
 }
 
 /**
- * /side, Alt+Enter and "Side thread from here": in the split when Settings › Layout › Open /side
- * in a split is on, else beside Main in the panel column when there's room (Main stays on
- * screen), else as its own view (today's behavior).
+ * /side, Alt+Enter and "Side thread from here": in a new pane when Settings › Layout › Open /side
+ * in a new pane is on (Main keeps focus), else beside Main in the panel column when there's room
+ * (Main stays on screen), else as its own view (today's behavior).
  */
 export async function startSideThread(request: AsideRequest): Promise<string> {
-	const toSplit = sideGoesToSplit()
-	if (!toSplit && !getSideThreadSlots().room) return startAside(request)
+	const toPane = sideGoesToPane()
+	if (!toPane && !getSideThreadSlots().room) return startAside(request)
 	const { value: sideId } = await SideThreadServiceClient.startSideThread(startRequest(request, "side", true))
-	if (toSplit) openInSplit({ kind: "thread", id: sideId })
+	if (toPane) openInNewPane({ kind: "thread", id: sideId }, { focus: false })
 	else showBeside(request.taskId, sideId)
 	return sideId
 }
@@ -125,10 +125,10 @@ export async function startSideQuestion(request: AsideRequest): Promise<string> 
 	}
 }
 
-/** Opens an existing side thread in the split (with that setting on) or beside Main when there's room, else as its own view. */
+/** Opens an existing side thread in a new pane (with that setting on) or beside Main when there's room, else as its own view. */
 export function openSideThread(mainId: string, sideId: string): void {
-	if (sideGoesToSplit()) {
-		openInSplit({ kind: "thread", id: sideId })
+	if (sideGoesToPane()) {
+		openInNewPane({ kind: "thread", id: sideId })
 		return
 	}
 	if (getSideThreadSlots().room) {

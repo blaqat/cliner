@@ -89,7 +89,7 @@ export const LayoutPage = () => {
 					</AdvancedFold>
 				</ToggleRow>
 				<ToggleRow rowId="layout.tips" />
-				<ToggleRow rowId="layout.side-in-split" />
+				<ToggleRow rowId="layout.side-in-new-pane" />
 			</SettingGroup>
 			<SettingGroup title="Top bar">
 				<SettingRow rowId="layout.top-bar">

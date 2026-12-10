@@ -52,6 +52,11 @@ export interface NavigationHistory {
 	registerChat: (controls: ChatNavigationControls) => () => void
 	reportSearch: (open: boolean, query?: string) => void
 	reportSettingsSection: (section: string | undefined) => void
+	/**
+	 * Panes: makes `stack` the Back history and shows its last place, returning the history it
+	 * replaced. Focusing another pane swaps its history in. Only the app's provider has it.
+	 */
+	swapStack?: (stack: NavLocation[]) => NavLocation[]
 }
 
 /** Exported for stories and tests that stand in a history; the app uses NavigationHistoryProvider. */
@@ -191,6 +196,8 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 	}, [baseKey])
 
 	const [visited, setEntries] = useState<NavLocation[]>([current])
+	const visitedRef = useRef(visited)
+	visitedRef.current = visited
 	const entries = useMemo(() => withoutGoneThreads(visited, taskHistory ?? []), [visited, taskHistory])
 
 	useEffect(() => {
@@ -274,6 +281,15 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 		[goTo],
 	)
 
+	const swapStack = useCallback(
+		(stack: NavLocation[]) => {
+			const previous = visitedRef.current
+			restore(stack.length ? stack : [HOME])
+			return previous
+		},
+		[restore],
+	)
+
 	const back = useCallback(() => restore(popLocation(entries)), [entries, restore])
 	const jumpTo = useCallback((index: number) => restore(jumpToLocation(entries, index)), [entries, restore])
 	const navigate = useCallback(
@@ -313,8 +329,9 @@ export const NavigationHistoryProvider = ({ children }: { children: React.ReactN
 			registerChat,
 			reportSearch,
 			reportSettingsSection,
+			swapStack,
 		}),
-		[entries, current, back, jumpTo, navigate, describe, registerChat, reportSearch, reportSettingsSection],
+		[entries, current, back, jumpTo, navigate, describe, registerChat, reportSearch, reportSettingsSection, swapStack],
 	)
 
 	return <NavigationHistoryContext.Provider value={value}>{children}</NavigationHistoryContext.Provider>

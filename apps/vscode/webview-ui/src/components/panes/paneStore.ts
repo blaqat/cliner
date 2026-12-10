@@ -40,6 +40,8 @@ export interface PaneRecord {
 	stack: NavLocation[]
 	/** When the pane was last focused (or opened): "Open in new pane" at the limit reuses the stalest. */
 	focusedAt: number
+	/** A note the pane's notebook opens at when it mounts (Open in new pane on a note). */
+	note?: { taskGroupId: string; slug: string }
 }
 
 export interface PanesState {
@@ -51,12 +53,16 @@ export interface PanesState {
 	 * pane keeps rendering its own snapshot and actions in it wait.
 	 */
 	pending?: { paneId: string; location: NavLocation; until: number }
+	/** The pane whose last focus switch never landed: actions it held back are dropped, not replayed. */
+	failedPaneId?: string
 	/** The layout fits the view; without room only the focused pane shows, with a switcher. */
 	room: boolean
 	/** The view has panes (one view); Classic has none, so no "Open in new pane". */
 	available: boolean
 	/** Settings › Layout › Open /side in a new pane. */
 	sideInNewPane: boolean
+	/** The pane area's size in px, last measured. */
+	size: { width: number; height: number }
 }
 
 /** A focus switch that hasn't landed after this long gives up waiting and takes what's on screen. */
@@ -72,6 +78,7 @@ function initialState(): PanesState {
 		room: true,
 		available: false,
 		sideInNewPane: false,
+		size: { width: 0, height: 0 },
 	}
 }
 
@@ -202,6 +209,7 @@ function switchFocus(id: string, panes: Record<string, PaneRecord>, root: PaneNo
 		panes: { ...panes, [id]: { ...target, focusedAt: clock() } },
 		focusedId: id,
 		pending: { paneId: id, location, until: clock() + FOCUS_PENDING_MS },
+		failedPaneId: undefined,
 	})
 }
 
@@ -241,9 +249,23 @@ function samePane(a: NavLocation, b: NavLocation): boolean {
 	return !!left && !!right && samePaneLocation(left, right)
 }
 
+/**
+ * After a reload, with nothing on screen yet: shows the focused pane's saved place again. Its
+ * history becomes the navigation's.
+ */
+export function restoreFocusedPane(): void {
+	ensureLoaded()
+	const record = state.panes[state.focusedId]
+	if (!record || !navigator) return
+	const location = record.stack[record.stack.length - 1] ?? HOME
+	if (location.kind === "home") return
+	navigator.swapStack(record.stack)
+	update({ pending: { paneId: record.id, location, until: clock() + FOCUS_PENDING_MS } }, false)
+}
+
 /** A focus switch that never landed (the thread couldn't open) stops waiting: the pane takes what's on screen. */
 export function expirePendingFocus(): void {
-	if (state.pending && clock() >= state.pending.until) update({ pending: undefined }, false)
+	if (state.pending && clock() >= state.pending.until) update({ pending: undefined, failedPaneId: state.pending.paneId }, false)
 }
 
 /** Whether pane `id` shows the live (focused) state: it's focused and no switch is landing. */
@@ -264,10 +286,13 @@ export function canSplit(current: PanesState = getPanesState()): boolean {
 	return paneCount(current.root) < MAX_PANES
 }
 
-/** Splits pane `id` (the focused one by default); the new pane shows `stack` (Home by default) and takes focus. */
+/**
+ * Splits pane `id` (the focused one by default); the new pane shows `stack` (Home by default) and
+ * takes focus unless `focus` is false.
+ */
 export function splitPaneAt(
 	side: Exclude<DockZone, "center">,
-	options: { id?: string; stack?: NavLocation[] } = {},
+	options: { id?: string; stack?: NavLocation[]; focus?: boolean } = {},
 ): string | undefined {
 	ensureLoaded()
 	if (!canSplit()) return undefined
@@ -277,15 +302,22 @@ export function splitPaneAt(
 	const root = splitPane(state.root, target, id, side)
 	update({
 		root,
-		panes: { ...state.panes, [id]: { id, stack: options.stack ?? [HOME], focusedAt: 0 } },
+		panes: { ...state.panes, [id]: { id, stack: options.stack ?? [HOME], focusedAt: options.focus === false ? clock() : 0 } },
 	})
-	focusPane(id)
+	if (options.focus !== false) focusPane(id)
 	return id
 }
 
 /** Which side a new pane goes on: beside the focused pane when it's wider than tall, else below. */
 export function preferredSplitSide(width: number, height: number): "right" | "bottom" {
 	return height > 0 && width < height * 1.1 ? "bottom" : "right"
+}
+
+/** {@link preferredSplitSide} for the focused pane at its size on screen. */
+export function preferredSideForFocused(current: PanesState = getPanesState()): "right" | "bottom" {
+	const rect = paneRects(current.root).get(current.focusedId)
+	if (!rect) return "right"
+	return preferredSplitSide(rect.w * current.size.width, rect.h * current.size.height)
 }
 
 /** The pane "Open in new pane" would replace at the limit: the one focused longest ago. */
@@ -300,17 +332,30 @@ export function paneToReplace(current: PanesState = getPanesState()): string | u
  * Opens an item in a new pane beside the focused one (taking focus). At the limit it replaces
  * the pane focused longest ago instead. Returns the pane it went to.
  */
-export function openInNewPane(item: PaneItem, side: "right" | "bottom" = "right"): string | undefined {
+export function openInNewPane(item: PaneItem, options: { side?: "right" | "bottom"; focus?: boolean } = {}): string | undefined {
 	ensureLoaded()
 	const location = itemLocation(item)
+	const focus = options.focus !== false
+	const note = item.kind === "note" ? { taskGroupId: item.taskGroupId, slug: item.slug } : undefined
 	const reuse = paneToReplace()
 	if (reuse) {
 		const record = state.panes[reuse]
-		update({ panes: { ...state.panes, [reuse]: { ...record, stack: [location] } } })
-		focusPane(reuse)
+		update({ panes: { ...state.panes, [reuse]: { ...record, stack: [location], focusedAt: clock(), note } } })
+		if (focus) focusPane(reuse)
 		return reuse
 	}
-	return splitPaneAt(side, { stack: [location] })
+	const id = splitPaneAt(options.side ?? "right", { stack: [location], focus })
+	if (id && note) update({ panes: { ...state.panes, [id]: { ...state.panes[id], note } } }, false)
+	return id
+}
+
+/** The note pane `id`'s notebook should open at, once: taking it clears it. */
+export function takePaneNote(id: string, taskGroupId: string): string | undefined {
+	const record = state.panes[id]
+	if (!record?.note || record.note.taskGroupId !== taskGroupId) return undefined
+	const { slug } = record.note
+	state = { ...state, panes: { ...state.panes, [id]: { ...record, note: undefined } } }
+	return slug
 }
 
 /** Closes a pane; its room goes to its neighbors. The last pane can't close. */
@@ -366,7 +411,9 @@ export function resizePanes(path: readonly number[], index: number, delta: numbe
 export function setPaneRoom(width: number, height: number): void {
 	ensureLoaded()
 	const room = layoutFits(state.root, width, height)
-	if (room !== state.room || !state.available) update({ room, available: true }, false)
+	if (room !== state.room || !state.available || width !== state.size.width || height !== state.size.height) {
+		update({ room, available: true, size: { width, height } }, false)
+	}
 }
 
 /** The pane host went away (Classic layout). */

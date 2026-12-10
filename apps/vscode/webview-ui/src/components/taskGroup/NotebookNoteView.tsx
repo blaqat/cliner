@@ -13,7 +13,6 @@ import { InlineNotice } from "@/components/common/InlineNotice"
 import { LinkButton } from "@/components/common/LinkButton"
 import { DocEditor, type DocEditorMode } from "@/components/docEditor/DocEditor"
 import { useOneView } from "@/components/oneView/OneViewContext"
-import { useInSplit } from "@/components/split/InSplitContext"
 import { Button } from "@/components/ui/button"
 import { Input } from "@/components/ui/input"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -52,7 +51,6 @@ export function NotebookNoteView({
 	const aboutYou = taskGroupId === ABOUT_YOU_ID
 	const { hideTaskGroupView, navigateToTaskGroup } = useExtensionState()
 	const oneView = useOneView()
-	const inSplit = useInSplit()
 	const [history, setHistory] = useState(false)
 	const [data, setData] = useState<NoteData>()
 	const [selected, setSelected] = useState<string>()
@@ -95,7 +93,7 @@ export function NotebookNoteView({
 	const version = data?.versions.find((version) => version.id === selected)
 	return (
 		<div className="flex flex-1 flex-col overflow-hidden" data-testid="notebook-note-view">
-			<div className={cn("px-4 pt-2 pb-1", inSplit && "hidden")}>
+			<div className="px-4 pt-2 pb-1">
 				<div
 					className="flex h-7.5 items-center gap-1 rounded-xs border border-transparent pl-0.5 pr-1 bg-(--vscode-toolbar-hoverBackground)/40"
 					data-testid="notebook-note-header">

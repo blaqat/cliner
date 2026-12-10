@@ -1,8 +1,9 @@
 import { GetTaskGroupResponse } from "@shared/proto/cline/task_group"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { InSplitContext } from "@/components/split/InSplitContext"
-import { getSplitState, resetSplitState, setSplitRoom } from "@/components/split/splitStore"
+import { PaneScopeContext } from "@/components/panes/paneScopeContext"
+import { getPanesState, takePaneNote } from "@/components/panes/paneStore"
+import { focusedPaneLocation, setUpPanes } from "@/components/panes/paneTestUtils"
 import { NotebookView, noteSlugFromPath } from "./NotebookView"
 import { consumeOpenNoteRequest, requestNewNoteForm, requestOpenNote } from "./useTaskGroup"
 
@@ -236,7 +237,7 @@ describe("noteSlugFromPath", () => {
 	})
 })
 
-describe("NotebookView › split", () => {
+describe("NotebookView › panes", () => {
 	beforeEach(() => {
 		vi.stubGlobal(
 			"ResizeObserver",
@@ -249,28 +250,29 @@ describe("NotebookView › split", () => {
 		mocks.getTaskGroup.mockReset().mockResolvedValue(FIXTURE)
 		mocks.notebookAction.mockReset().mockResolvedValue({ json: JSON.stringify({ versions: [], conversions: [] }) })
 		mocks.state = { taskGroups: [], navigateToTaskGroup: vi.fn(), hideTaskGroupView: vi.fn() }
-		resetSplitState()
-		setSplitRoom(true)
+		setUpPanes()
 	})
 
-	it("right-clicking a note row opens the note in the split", async () => {
+	it("right-clicking a note row opens the note in a new pane, at the note", async () => {
 		await renderView()
 		fireEvent.contextMenu(screen.getAllByTestId("notebook-note-row")[0])
-		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split"))
-		expect(getSplitState().item).toEqual({ kind: "note", taskGroupId: "g1", slug: "review-checklist" })
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-new-pane"))
+		expect(focusedPaneLocation()).toEqual({ kind: "task", id: "g1", page: "notebook" })
+		// The new pane's notebook opens at the note; this one doesn't take it.
+		expect(takePaneNote(getPanesState().focusedId, "g1")).toBe("review-checklist")
 		expect(screen.queryByTestId("notebook-note-view")).toBeNull()
 	})
 
-	it("in the split, it opens at the asked note, without a header, and leaves the main view's request alone", async () => {
+	it("in an unfocused pane, it shows its full page and leaves the focused pane's note request alone", async () => {
 		requestOpenNote("ticket-brief")
 		render(
-			<InSplitContext.Provider value={true}>
+			<PaneScopeContext.Provider value={{ paneId: "p2", focused: false, live: false }}>
 				<NotebookView initialNote="decisions" now={NOW} taskGroupId="g1" />
-			</InSplitContext.Provider>,
+			</PaneScopeContext.Provider>,
 		)
 		await screen.findByTestId("notebook-note-view")
 		expect(screen.getByRole("heading", { name: "Decisions" })).toBeInTheDocument()
-		expect(screen.getByTestId("notebook-note-header").parentElement).toHaveClass("hidden")
+		expect(screen.getByTestId("notebook-note-header").parentElement).not.toHaveClass("hidden")
 		expect(consumeOpenNoteRequest()).toBe("ticket-brief")
 	})
 })

@@ -3,10 +3,10 @@ import type { HistoryItem } from "@shared/HistoryItem"
 import { WRAP_UP_PROMPT } from "@shared/sideThreads"
 import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { focusedPaneLocation, setUpPanes } from "@/components/panes/paneTestUtils"
 import { SideQuestionCard } from "@/components/sideThreads/SideThreadCards"
 import { getSideThreadSlots, resetSideThreadSlots, showBeside, showQuestion } from "@/components/sideThreads/sideThreadStore"
 import { useSideQuestionDismissal } from "@/components/sideThreads/useSideQuestionDismissal"
-import { getSplitState, resetSplitState, setSplitRoom } from "@/components/split/splitStore"
 import { type ThreadPanelData, ThreadPanelFrame, ThreadPanelHost, ThreadPanelToggle } from "./ThreadPanelHost"
 import { reloadThreadPanelPrefs, resetThreadPanelUi } from "./threadPanelPrefs"
 
@@ -353,7 +353,7 @@ describe("thread panel", () => {
 	})
 })
 
-describe("thread panel › Open in split", () => {
+describe("thread panel › Open in new pane", () => {
 	beforeEach(() => {
 		const store = new Map<string, string>()
 		vi.stubGlobal("localStorage", {
@@ -374,8 +374,7 @@ describe("thread panel › Open in split", () => {
 		reloadThreadPanelPrefs()
 		resetThreadPanelUi()
 		resetSideThreadSlots()
-		resetSplitState()
-		setSplitRoom(true)
+		setUpPanes()
 		for (const fn of Object.values(mocks.rpc)) fn.mockClear()
 		mocks.state = {
 			currentTaskItem: main,
@@ -391,16 +390,16 @@ describe("thread panel › Open in split", () => {
 		}
 	})
 
-	it("right-clicking a row under Agents opens that thread in the split", () => {
+	it("right-clicking a row under Agents opens that thread in a new pane", () => {
 		renderPanel()
 		fireEvent.contextMenu(screen.getByRole("button", { name: "Open side thread Is 500ms too short?" }))
-		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split"))
-		expect(getSplitState().item).toEqual({ kind: "thread", id: "side" })
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-new-pane"))
+		expect(focusedPaneLocation()).toEqual({ kind: "thread", id: "side" })
 		expect(getSideThreadSlots().beside).toEqual({})
 		expect(mocks.rpc.showTaskWithId).not.toHaveBeenCalled()
 	})
 
-	it("right-clicking a note this thread wrote opens the note in the split", async () => {
+	it("right-clicking a note this thread wrote opens the note in a new pane", async () => {
 		const filed = { ...main, taskGroupId: "g1" }
 		mocks.state.currentTaskItem = filed
 		mocks.state.taskHistory = [filed, side, closed]
@@ -413,8 +412,8 @@ describe("thread panel › Open in split", () => {
 		const link = await screen.findByTestId("thread-panel-note-link")
 		expect(link).toHaveTextContent("Plan")
 		fireEvent.contextMenu(link)
-		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split"))
-		expect(getSplitState().item).toEqual({ kind: "note", taskGroupId: "g1", slug: "plan" })
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-new-pane"))
+		expect(focusedPaneLocation()).toEqual({ kind: "task", id: "g1", page: "notebook" })
 	})
 })
 

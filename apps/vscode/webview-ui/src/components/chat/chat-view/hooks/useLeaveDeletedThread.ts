@@ -13,9 +13,12 @@ import { useExtensionState } from "@/context/ExtensionStateContext"
 export function useLeaveDeletedThread({
 	openTaskGroup,
 	goHome,
+	enabled = true,
 }: {
 	openTaskGroup: (taskGroupId: string) => void
 	goHome: () => void
+	/** Off in panes: the pane host handles it once for the focused pane. */
+	enabled?: boolean
 }): void {
 	const { deletedOpenThread, taskGroups, didHydrateState } = useExtensionState()
 	const seq = deletedOpenThread?.seq
@@ -26,7 +29,7 @@ export function useLeaveDeletedThread({
 	taskGroupsRef.current = taskGroups
 
 	useEffect(() => {
-		if (!didHydrateState) return
+		if (!didHydrateState || !enabled) return
 		if (handledSeqRef.current === undefined) {
 			handledSeqRef.current = seq ?? null
 			return
@@ -37,5 +40,5 @@ export function useLeaveDeletedThread({
 		const { openTaskGroup: open, goHome: home } = latestRef.current
 		if (taskGroupId && taskGroupsRef.current?.some((group) => group.id === taskGroupId)) open(taskGroupId)
 		else home()
-	}, [didHydrateState, seq, deletedOpenThread?.taskGroupId])
+	}, [didHydrateState, seq, deletedOpenThread?.taskGroupId, enabled])
 }

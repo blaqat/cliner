@@ -4,8 +4,8 @@ import { useMemo, useState } from "react"
 import { handleMenuKeyDown } from "@/components/chat/composer/menuKeyboard"
 import { MenuItem } from "@/components/common/MenuItem"
 import { HEADER_MENU_CLASS, MENU_SEPARATOR_CLASS } from "@/components/common/menuStyles"
+import { usePaneEntry } from "@/components/common/RowContextMenu"
 import { toggleTaskSettled, toggleTaskStashed } from "@/components/inbox/sessionActions"
-import { useSplitEntry } from "@/components/split/RowContextMenu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useAutomations } from "@/hooks/useAutomations"
 import { cn } from "@/lib/utils"
@@ -68,7 +68,7 @@ export function AutomationRunMenu({
 		setOpenState(next)
 		onOpenChange?.(next)
 	}
-	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "thread" as const, id: item.id }), [item.id]))
+	const paneEntry = usePaneEntry(useMemo(() => ({ kind: "thread" as const, id: item.id }), [item.id]))
 	const { automations } = useAutomations()
 	const path = automations.find((candidate) => candidate.name === (run?.automation ?? item.automation?.name))?.path
 	const actions = useRunActions(
@@ -114,14 +114,14 @@ export function AutomationRunMenu({
 				onKeyDown={handleMenuKeyDown}
 				side="bottom">
 				<div aria-label="Automation actions" className="flex flex-col" role="menu">
-					{splitEntry && (
+					{paneEntry && (
 						<MenuItem
-							data-testid={splitEntry.testId}
-							hint={splitEntry.hint}
-							icon={splitEntry.icon}
-							label={splitEntry.label}
-							onClick={act(splitEntry.onSelect)}
-							title={splitEntry.title}
+							data-testid={paneEntry.testId}
+							hint={paneEntry.hint}
+							icon={paneEntry.icon}
+							label={paneEntry.label}
+							onClick={act(paneEntry.onSelect)}
+							title={paneEntry.title}
 						/>
 					)}
 					{run?.status === "paused" ? (

@@ -2,6 +2,7 @@ import { CheckIcon } from "lucide-react"
 import { type KeyboardEvent, type ReactNode, useMemo } from "react"
 import { AutomationThreadRow } from "@/components/automations/AutomationThreadRow"
 import { runForAutomationThread } from "@/components/automations/automationRunView"
+import { rowActionEntries, usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
 import type { InboxRow } from "@/components/inbox/inboxUtils"
 import { SessionStatusIcon } from "@/components/inbox/SessionStatusIcon"
 import { toggleTaskSettled, toggleTaskStashed } from "@/components/inbox/sessionActions"
@@ -10,7 +11,6 @@ import { ThreadCwdTag } from "@/components/inbox/ThreadCwdTag"
 import { threadStatusLabel } from "@/components/inbox/threadStatus"
 import { treeRowStyle } from "@/components/inbox/treeGeometry"
 import type { SearchRow } from "@/components/search/searchUtils"
-import { rowActionEntries, useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
 import type { EffectiveTag } from "@/components/taskGroup/effectiveThreadTags"
 import { noteFileAction } from "@/components/taskGroup/useTaskGroup"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -162,8 +162,8 @@ const PlainThreadRow = ({ row, now, current, onOpen, hit, query = "", tags = [] 
 		onStash: () => void toggleTaskStashed(item.id),
 		onSettle: () => void toggleTaskSettled(item.id),
 	})
-	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "thread" as const, id: item.id }), [item.id]))
-	const { onContextMenu, menu } = useRowContextMenu([splitEntry, ...rowActionEntries(actions, title)])
+	const paneEntry = usePaneEntry(useMemo(() => ({ kind: "thread" as const, id: item.id }), [item.id]))
+	const { onContextMenu, menu } = useRowContextMenu([paneEntry, ...rowActionEntries(actions, title)])
 	return (
 		<div
 			{...{ [ROW_ATTR]: "" }}

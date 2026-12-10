@@ -1,0 +1,213 @@
+import { StringArrayRequest } from "@shared/proto/cline/common"
+import { type ReactNode, useCallback, useEffect, useRef } from "react"
+import { useLeaveDeletedThread } from "@/components/chat/chat-view/hooks/useLeaveDeletedThread"
+import { openTask } from "@/components/inbox/sessionActions"
+import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
+import { OneViewLayout } from "@/components/oneView/OneViewLayout"
+import { useSideQuestionDismissal } from "@/components/sideThreads/useSideQuestionDismissal"
+import { useWatchedSideThreads } from "@/components/sideThreads/useSideThread"
+import { useClearComposerTaskOnLeavingTask } from "@/components/taskGroup/composerTaskGroup"
+import { ThreadPanelFrame, ThreadPanelHost } from "@/components/threadPanel/ThreadPanelHost"
+import WalkthroughView from "@/components/walkthrough/WalkthroughView"
+import { useExtensionState } from "@/context/ExtensionStateContext"
+import { SideThreadServiceClient, UiServiceClient } from "@/services/grpc-client"
+import { useFocusedPanelData } from "./focusedPanel"
+import { PaneArea } from "./PaneArea"
+import { rememberLiveThread } from "./PaneScope"
+import { paneIds } from "./paneLayout"
+import {
+	canSplit,
+	closePane,
+	dropGoneThreads,
+	expirePendingFocus,
+	focusNextPane,
+	focusPane,
+	getPanesState,
+	paneLocation,
+	registerPaneNavigator,
+	restoreFocusedPane,
+	setSideInNewPane,
+	splitPaneAt,
+	syncFocusedPane,
+	unfocusedThreadIds,
+	usePanesState,
+} from "./paneStore"
+
+/** Runs a pane command from the command palette or its keybinding. */
+export function runPaneCommand(command: string): void {
+	switch (command) {
+		case "splitRight":
+			if (canSplit()) splitPaneAt("right")
+			return
+		case "splitDown":
+			if (canSplit()) splitPaneAt("bottom")
+			return
+		case "closePane":
+			closePane()
+			return
+		case "focusNextPane":
+			focusNextPane(1)
+			return
+		case "focusPreviousPane":
+			focusNextPane(-1)
+			return
+	}
+}
+
+/**
+ * One view: the thread list beside the panes. The top bar, the list, "This thread" and the side
+ * thread column are once per window and follow the focused pane; each pane renders `renderPane()`
+ * (the chat) under its own state. The focused pane is the controller's focused thread: focusing
+ * another pane switches the host to its thread, which keeps every pane's thread running.
+ */
+export const OneViewPanes = ({ isHidden, renderPane }: { isHidden: boolean; renderPane: () => ReactNode }) => {
+	const real = useExtensionState()
+	const panelData = useFocusedPanelData()
+	// A pane that loses focus shows its thread's last live state until the host's view arrives.
+	rememberLiveThread(real)
+
+	usePaneFocusSync()
+	useUnfocusedPaneWatch()
+	usePaneCommands()
+	useEffect(() => setSideInNewPane(!!real.sideInNewPane), [real.sideInNewPane])
+
+	// Threads deleted or gone from history leave the unfocused panes that showed them.
+	useEffect(() => {
+		if (real.taskHistory.length) dropGoneThreads(new Set(real.taskHistory.map((item) => item.id)))
+	}, [real.taskHistory])
+
+	// Once per window, for the focused thread (they were ChatView's before panes).
+	useSideQuestionDismissal(real.currentTaskItem?.id, real.clineMessages)
+	useWatchedSideThreads(real.currentTaskItem?.id)
+	useClearComposerTaskOnLeavingTask(real.taskGroupView?.id ?? real.currentTaskItem?.taskGroupId)
+	const { navigateToTaskGroup, navigateToChat } = real
+	useLeaveDeletedThread({ openTaskGroup: (id) => navigateToTaskGroup(id), goHome: navigateToChat })
+
+	const { showWalkthrough, hideWalkthrough, walkthroughAuthoredId, currentTaskItem, taskGroupView } = real
+	const openThread = useCallback(
+		(threadId: string) => {
+			// A row leaves the walkthrough for the thread, even the one it belongs to.
+			if (showWalkthrough) hideWalkthrough()
+			// Shown in another pane: go to that pane.
+			const current = getPanesState()
+			const other = paneIds(current.root).find((id) => {
+				const location = paneLocation(current.panes[id])
+				return id !== current.focusedId && location.kind === "thread" && location.id === threadId
+			})
+			if (other) {
+				focusPane(other)
+				return
+			}
+			if (threadId === currentTaskItem?.id && !taskGroupView) return
+			void openTask(threadId)
+		},
+		[currentTaskItem?.id, taskGroupView, showWalkthrough, hideWalkthrough],
+	)
+	const openTaskGroup = useCallback((id: string) => navigateToTaskGroup(id), [navigateToTaskGroup])
+
+	// A walkthrough is a page of the focused thread: it takes the pane area and the list stays.
+	const walkthroughOpen = !!showWalkthrough && !!currentTaskItem
+	return (
+		<OneViewLayout
+			currentTaskGroupId={taskGroupView?.id}
+			currentThreadId={currentTaskItem?.id}
+			hidden={isHidden && !walkthroughOpen}
+			onOpenTaskGroup={openTaskGroup}
+			onOpenThread={openThread}>
+			{walkthroughOpen && (
+				<WalkthroughView
+					authoredId={walkthroughAuthoredId}
+					key={`${currentTaskItem.id}:${walkthroughAuthoredId ?? ""}`}
+					onDone={hideWalkthrough}
+					taskId={currentTaskItem.id}
+				/>
+			)}
+			<ThreadPanelHost data={panelData} hidden={walkthroughOpen}>
+				<ThreadPanelFrame data={panelData}>
+					<PaneArea hidden={walkthroughOpen} renderPane={renderPane} />
+				</ThreadPanelFrame>
+			</ThreadPanelHost>
+		</OneViewLayout>
+	)
+}
+
+/**
+ * The focused pane and the app's navigation stay one: focusing a pane swaps its Back history into
+ * the navigation layer (which shows its place), and whatever the focused view then shows is the
+ * focused pane's place. After a reload, the focused pane's saved place opens again.
+ */
+function usePaneFocusSync(): void {
+	const navigation = useNavigationHistory()
+	const { didHydrateState, currentTaskItem, taskGroupView } = useExtensionState()
+	const panes = usePanesState()
+	const swapStack = navigation?.swapStack
+
+	useEffect(() => {
+		if (!swapStack) return
+		registerPaneNavigator({ swapStack })
+		return () => registerPaneNavigator(undefined)
+	}, [swapStack])
+
+	const restored = useRef(false)
+	const entries = navigation?.entries
+	const current = navigation?.current
+	useEffect(() => {
+		if (!didHydrateState || !entries || !current) return
+		if (!restored.current) {
+			restored.current = true
+			// The host shows nothing yet (a fresh window): reopen the focused pane's place.
+			if (!currentTaskItem && !taskGroupView) {
+				restoreFocusedPane()
+				return
+			}
+		}
+		syncFocusedPane(entries, current)
+	}, [didHydrateState, entries, current, currentTaskItem, taskGroupView])
+
+	// A switch that never lands (the thread couldn't open) stops waiting.
+	const until = panes.pending?.until
+	useEffect(() => {
+		if (until === undefined) return
+		const timer = setTimeout(expirePendingFocus, Math.max(0, until - Date.now()) + 10)
+		return () => clearTimeout(timer)
+	}, [until])
+}
+
+/** Keeps the host posting views of the threads in unfocused panes (not the one the focused view shows). */
+function useUnfocusedPaneWatch(): void {
+	const panes = usePanesState()
+	const { currentTaskItem } = useExtensionState()
+	const live = currentTaskItem?.id
+	const key = unfocusedThreadIds(panes)
+		.filter((id) => id !== live)
+		.sort()
+		.join("\n")
+	const watched = useRef<string>()
+	useEffect(() => {
+		if (watched.current === key) return
+		// Nothing was ever watched: no need to tell the host.
+		if (watched.current === undefined && !key) {
+			watched.current = key
+			return
+		}
+		watched.current = key
+		SideThreadServiceClient.watchPaneThreads(StringArrayRequest.create({ value: key ? key.split("\n") : [] })).catch(
+			(error) => console.error("Failed to watch pane threads:", error),
+		)
+	}, [key])
+}
+
+function usePaneCommands(): void {
+	useEffect(
+		() =>
+			UiServiceClient.subscribeToPaneCommand(
+				{},
+				{
+					onResponse: (event) => runPaneCommand(event.value ?? ""),
+					onError: (error) => console.error("Error in pane command subscription:", error),
+					onComplete: () => {},
+				},
+			),
+		[],
+	)
+}

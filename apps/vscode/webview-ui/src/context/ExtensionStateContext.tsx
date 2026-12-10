@@ -1,6 +1,6 @@
 import { DEFAULT_AUTO_APPROVAL_SETTINGS } from "@shared/AutoApprovalSettings"
 import { DEFAULT_BROWSER_SETTINGS } from "@shared/BrowserSettings"
-import { DEFAULT_PLATFORM, type ExtensionState } from "@shared/ExtensionMessage"
+import { DEFAULT_PLATFORM, type ExtensionState, type PaneThreadView } from "@shared/ExtensionMessage"
 import { DEFAULT_MCP_DISPLAY_MODE } from "@shared/McpDisplayMode"
 import type { UserInfo } from "@shared/proto/cline/account"
 import { EmptyRequest } from "@shared/proto/cline/common"
@@ -46,6 +46,23 @@ import { toggleTopBarPanel } from "../components/topbar/topBarPanels"
 import { McpServiceClient, ModelsServiceClient, StateServiceClient, UiServiceClient } from "../services/grpc-client"
 
 const EMPTY_TOGGLES: Record<string, boolean> = Object.freeze({})
+
+/**
+ * The views of threads in unfocused panes after a state post: the post carries only views that
+ * changed, plus the ids of every view the host still watches. A post without ids keeps them all.
+ */
+export function mergePaneThreadViews(
+	previous: PaneThreadView[] | undefined,
+	incoming: PaneThreadView[] | undefined,
+	ids: string[] | undefined,
+): PaneThreadView[] | undefined {
+	if (!ids) return previous
+	const byId = new Map((previous ?? []).map((view) => [view.id, view]))
+	for (const view of incoming ?? []) byId.set(view.id, view)
+	const next = ids.map((id) => byId.get(id)).filter((view): view is PaneThreadView => !!view)
+	const unchanged = next.length === (previous?.length ?? 0) && next.every((view, index) => view === previous?.[index])
+	return unchanged ? previous : next
+}
 
 export type ProviderId = string
 
@@ -442,7 +459,7 @@ export const ExtensionStateContextProvider: React.FC<{
 		threadToastsEnabled: true,
 		threadToastSeconds: 5,
 		continueAnswerOnActSwitch: true,
-		sideInSplit: false,
+		sideInNewPane: false,
 		oneViewEnabled: false,
 		topBarHiddenButtons: DEFAULT_HIDDEN_TOP_BAR_BUTTONS,
 		globalSkillsToggles: {},
@@ -651,6 +668,12 @@ export const ExtensionStateContextProvider: React.FC<{
 								sessionStatuses: stateData.sessionStatuses ?? prevState.sessionStatuses,
 								subagentCounts: stateData.subagentCounts ?? prevState.subagentCounts,
 								taskGroups: stateData.taskGroups ?? prevState.taskGroups,
+								// Pane views arrive only when they change; the id list says which still exist.
+								paneThreadViews: mergePaneThreadViews(
+									prevState.paneThreadViews,
+									stateData.paneThreadViews,
+									stateData.paneThreadIds,
+								),
 								// An unversioned snapshot is a legacy full update. Do not
 								// retain its predecessor's version across that boundary.
 								taskHistoryVersion: stateData.taskHistoryVersion,

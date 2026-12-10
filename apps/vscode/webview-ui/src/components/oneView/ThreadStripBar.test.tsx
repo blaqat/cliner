@@ -2,7 +2,7 @@ import type { HistoryItem } from "@shared/HistoryItem"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { buildInbox } from "@/components/inbox/inboxUtils"
-import { getSplitState, resetSplitState, setSplitRoom } from "@/components/split/splitStore"
+import { focusedPaneLocation, setUpPanes } from "@/components/panes/paneTestUtils"
 import { ThreadStripBar } from "./ThreadStripBar"
 import { stripEntries } from "./threadListModel"
 
@@ -67,14 +67,13 @@ describe("ThreadStripBar", () => {
 	})
 })
 
-describe("ThreadStripBar › Open in split", () => {
-	beforeEach(() => resetSplitState())
-	it("right-clicking a thread tab offers Open in split", () => {
-		setSplitRoom(true)
+describe("ThreadStripBar › Open in new pane", () => {
+	beforeEach(() => setUpPanes())
+	it("right-clicking a thread tab offers Open in new pane", () => {
 		const handlers = setup()
 		fireEvent.contextMenu(screen.getByTitle("loose"))
-		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split"))
-		expect(getSplitState().item).toEqual({ kind: "thread", id: "loose" })
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-new-pane"))
+		expect(focusedPaneLocation()).toEqual({ kind: "thread", id: "loose" })
 		expect(handlers.onOpenThread).not.toHaveBeenCalled()
 	})
 })

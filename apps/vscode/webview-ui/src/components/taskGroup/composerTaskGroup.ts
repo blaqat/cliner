@@ -31,12 +31,12 @@ export function useComposerTaskGroup(): string | undefined {
  * Leaving a task (its page, or one of its threads) for home drops the composer's task pick, so
  * home starts without a task. `inTask` is the task on screen, if any.
  */
-export function useClearComposerTaskOnLeavingTask(inTask: string | undefined): void {
+export function useClearComposerTaskOnLeavingTask(inTask: string | undefined, enabled = true): void {
 	const previous = useRef(inTask)
 	useEffect(() => {
-		if (previous.current && !inTask) setComposerTaskGroup(undefined)
+		if (enabled && previous.current && !inTask) setComposerTaskGroup(undefined)
 		previous.current = inTask
-	}, [inTask])
+	}, [inTask, enabled])
 }
 
 // The task page whose composer is showing. While set, every new thread from the
