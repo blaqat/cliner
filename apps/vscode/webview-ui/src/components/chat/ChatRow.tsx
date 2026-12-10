@@ -55,6 +55,7 @@ import McpToolRow from "@/components/mcp/configuration/tabs/installed/server-row
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import { FileServiceClient, UiServiceClient } from "@/services/grpc-client"
+import { replyCopyText } from "@/utils/copyText"
 import { findMatchingResourceOrTemplate } from "@/utils/mcp"
 import CodeAccordian, { cleanPathPrefix } from "../common/CodeAccordian"
 import AsideButton from "./AsideButton"
@@ -964,7 +965,7 @@ export const ChatRowContent = memo(
 								onMouseUp={handleMouseUp}
 								position="bottom-right"
 								ref={contentRef}
-								textToCopy={answer}>
+								textToCopy={replyCopyText(answer)}>
 								{thinking !== undefined && (
 									<ThinkTagsRow isExpanded={isExpanded} onToggle={handleToggle} split={split} />
 								)}
@@ -1287,7 +1288,7 @@ export const ChatRowContent = memo(
 									onMouseUp={handleMouseUp}
 									position="bottom-right"
 									ref={contentRef}
-									textToCopy={question}>
+									textToCopy={replyCopyText(question)}>
 									<MarkdownRow markdown={question} />
 									{quoteButtonState.visible && (
 										<QuoteButton

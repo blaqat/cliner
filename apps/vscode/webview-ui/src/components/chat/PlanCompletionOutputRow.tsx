@@ -4,6 +4,7 @@ import { CopyButton } from "@/components/common/CopyButton"
 import MarkdownBlock from "@/components/common/MarkdownBlock"
 import { Button } from "@/components/ui/button"
 import { StateServiceClient } from "@/services/grpc-client"
+import { replyCopyText } from "@/utils/copyText"
 import AsideButton from "./AsideButton"
 import { QuoteButtonState } from "./ChatRow"
 import MessageLinkButton from "./MessageLinkButton"
@@ -57,7 +58,7 @@ const PlanCompletionOutputRow = memo(
 					<div className="flex items-center">
 						{asideFromTs !== undefined && <AsideButton className="text-warning/70" messageTs={asideFromTs} />}
 						{asideFromTs !== undefined && <MessageLinkButton className="text-warning/70" messageTs={asideFromTs} />}
-						<CopyButton ariaLabel="Copy answer" className="text-warning/70" textToCopy={text} />
+						<CopyButton ariaLabel="Copy answer" className="text-warning/70" textToCopy={replyCopyText(text)} />
 					</div>
 				</div>
 				<div

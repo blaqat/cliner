@@ -3,6 +3,7 @@ import { GitCompareIcon } from "lucide-react"
 import { MouseEvent, memo, RefObject, useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { CheckpointsServiceClient } from "@/services/grpc-client"
+import { replyCopyText } from "@/utils/copyText"
 import { CopyButton } from "../common/CopyButton"
 import SuccessButton from "../common/SuccessButton"
 import AsideButton from "./AsideButton"
@@ -97,7 +98,7 @@ export const CompletionOutputRow = memo(
 					<div className="flex items-center">
 						{asideFromTs !== undefined && <AsideButton className="text-success/70" messageTs={asideFromTs} />}
 						{asideFromTs !== undefined && <MessageLinkButton className="text-success/70" messageTs={asideFromTs} />}
-						<CopyButton ariaLabel="Copy response" className="text-success/70" textToCopy={text} />
+						<CopyButton ariaLabel="Copy response" className="text-success/70" textToCopy={replyCopyText(text)} />
 					</div>
 				</div>
 				<div
