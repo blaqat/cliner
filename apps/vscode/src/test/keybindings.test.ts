@@ -31,7 +31,22 @@ describe("package.json keybindings", () => {
 		const focused = keybindings.filter((k) => k.when?.includes("focusedView"))
 		expect(focused.length).toBeGreaterThan(0)
 		for (const binding of focused) {
-			expect(binding.when).toBe("focusedView == claude-dev.SidebarProvider")
+			expect(binding.when?.split(" && ")[0]).toBe("focusedView == claude-dev.SidebarProvider")
+		}
+	})
+
+	it("binds each pane shortcut only while its pane command can run, so VS Code's own command runs otherwise", async () => {
+		const keybindings = await loadKeybindings()
+		const panes: Record<string, string> = {
+			"cline.splitPaneRight": "splitRight",
+			"cline.splitPaneDown": "splitDown",
+			"cline.closePane": "closePane",
+			"cline.focusNextPane": "focusNextPane",
+			"cline.focusPreviousPane": "focusPreviousPane",
+		}
+		for (const [command, paneCommand] of Object.entries(panes)) {
+			const binding = keybindings.find((k) => k.command === command)
+			expect(binding?.when).toBe(`focusedView == claude-dev.SidebarProvider && cline.paneCommand.${paneCommand}`)
 		}
 	})
 

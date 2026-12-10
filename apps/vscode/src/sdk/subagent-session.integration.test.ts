@@ -9,6 +9,7 @@ import type { ExtensionState } from "@shared/ExtensionMessage"
 import { getApiMetrics } from "@shared/getApiMetrics"
 import { describe, expect, it, vi } from "vitest"
 import { StateManager } from "@/core/storage/StateManager"
+import { THREAD_NOT_FOCUSED } from "@/shared/thread-focus"
 import { ClineCore, type CoreSessionEvent } from "../../../../sdk/packages/core/dist/index.js"
 import { buildStartSessionInput } from "./cline-session-factory"
 import { MessageTranslatorState } from "./message-translator"
@@ -303,7 +304,7 @@ describe("subagents through the real parent session", () => {
 							pending.message.decisionId,
 						)
 						controller.task = childTask
-						await Promise.all([
+						const [parentResult, childResult] = await Promise.allSettled([
 							parentResponse,
 							childTask.handleWebviewAskResponse(
 								"messageResponse",
@@ -313,6 +314,10 @@ describe("subagents through the real parent session", () => {
 								pending.message.decisionId,
 							),
 						])
+						// Focus left the parent while its response was on the way: the host refuses it (its draft
+						// goes back) rather than delivering it to the child now focused.
+						expect(parentResult).toMatchObject({ status: "rejected", reason: { message: THREAD_NOT_FOCUSED } })
+						expect(childResult.status).toBe("fulfilled")
 						expect(resolve.mock.results.filter((result) => result.value === true)).toHaveLength(1)
 						resolve.mockRestore()
 						await controller.showTaskWithId(startResult.sessionId)
