@@ -1,5 +1,6 @@
-import type { ReactNode } from "react"
+import { type ReactNode, useMemo } from "react"
 import { InlineNotice } from "@/components/common/InlineNotice"
+import { rowActionEntries, useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
 import type { EffectiveTag } from "@/components/taskGroup/effectiveThreadTags"
 import { useTaskRowActions } from "@/components/taskGroup/settleAll"
 import { TaskTagChip } from "@/components/taskGroup/TaskTagChip"
@@ -154,6 +155,32 @@ export const TaskGroupRow = ({
 	const stashing = actions.stash.plan.mode === "stash"
 	const settling = actions.settle.plan.mode === "settle"
 	const noThreads = "This task has no threads yet"
+	const rowActions: RowAction[] = [
+		{
+			icon: stashing ? "archive" : "inbox",
+			label: `${stashing ? "Stash" : "Unstash"} ${group.title}`,
+			tooltip: actions.stash.disabled
+				? noThreads
+				: stashing
+					? "Stash every thread in this task"
+					: "Unstash every thread in this task",
+			onClick: () => void actions.stash.run(),
+			disabled: actions.stash.disabled,
+		},
+		{
+			icon: settling ? "check" : "discard",
+			label: `${settling ? "Settle" : "Unsettle"} ${group.title}`,
+			tooltip: actions.settle.disabled
+				? noThreads
+				: settling
+					? "Settle every thread in this task (running ones stay open)"
+					: "Unsettle every thread in this task",
+			onClick: () => void actions.settle.run(),
+			disabled: actions.settle.disabled,
+		},
+	]
+	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "task" as const, id: group.id }), [group.id]))
+	const { onContextMenu, menu } = useRowContextMenu([splitEntry, ...rowActionEntries(rowActions, group.title)])
 
 	return (
 		<>
@@ -166,6 +193,7 @@ export const TaskGroupRow = ({
 				data-task-id={group.id}
 				data-testid={testId}
 				onClick={onOpen}
+				onContextMenu={onContextMenu}
 				onKeyDown={(event) => {
 					if (event.target !== event.currentTarget) return
 					if (event.key === "Enter" || event.key === " ") {
@@ -218,33 +246,7 @@ export const TaskGroupRow = ({
 						title={time?.title ?? activityTitle(row, now)}>
 						{time?.text ?? (settled ? formatStamp(activityTs, now) : formatAge(activityTs, now))}
 					</span>
-					<RowActions
-						actions={[
-							{
-								icon: stashing ? "archive" : "inbox",
-								label: `${stashing ? "Stash" : "Unstash"} ${group.title}`,
-								tooltip: actions.stash.disabled
-									? noThreads
-									: stashing
-										? "Stash every thread in this task"
-										: "Unstash every thread in this task",
-								onClick: () => void actions.stash.run(),
-								disabled: actions.stash.disabled,
-							},
-							{
-								icon: settling ? "check" : "discard",
-								label: `${settling ? "Settle" : "Unsettle"} ${group.title}`,
-								tooltip: actions.settle.disabled
-									? noThreads
-									: settling
-										? "Settle every thread in this task (running ones stay open)"
-										: "Unsettle every thread in this task",
-								onClick: () => void actions.settle.run(),
-								disabled: actions.settle.disabled,
-							},
-						]}
-						className="h-[18px]"
-					/>
+					<RowActions actions={rowActions} className="h-[18px]" />
 					{waitingCount > 0 ? (
 						<span className="text-[10px] text-warning" data-testid="inbox-task-group-waiting">
 							{waitingCount} need{waitingCount === 1 ? "s" : ""} you
@@ -263,6 +265,7 @@ export const TaskGroupRow = ({
 					)}
 				</div>
 			</div>
+			{menu}
 			{actions.message && (
 				<InlineNotice
 					actions={

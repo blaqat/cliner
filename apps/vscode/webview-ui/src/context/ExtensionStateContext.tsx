@@ -442,6 +442,7 @@ export const ExtensionStateContextProvider: React.FC<{
 		threadToastsEnabled: true,
 		threadToastSeconds: 5,
 		continueAnswerOnActSwitch: true,
+		sideInSplit: false,
 		oneViewEnabled: false,
 		topBarHiddenButtons: DEFAULT_HIDDEN_TOP_BAR_BUTTONS,
 		globalSkillsToggles: {},

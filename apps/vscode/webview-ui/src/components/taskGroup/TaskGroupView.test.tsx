@@ -2,6 +2,8 @@ import { GetTaskGroupResponse } from "@shared/proto/cline/task_group"
 import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { automationItem, runningRun, stepItems } from "@/components/automations/automationRunFixtures"
+import { InSplitContext } from "@/components/split/InSplitContext"
+import { getSplitState, resetSplitState, setSplitRoom } from "@/components/split/splitStore"
 import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
 import { getComposerPageTaskGroup, getComposerTaskGroup, setComposerTaskGroup } from "./composerTaskGroup"
 import { orderTimeline, TaskGroupView } from "./TaskGroupView"
@@ -682,5 +684,60 @@ describe("orderTimeline", () => {
 	it("keeps threads caught in a parent cycle", () => {
 		const order = orderTimeline([row("x", 2, "y"), row("y", 1, "x")])
 		expect(order.map(({ thread }) => thread.threadId).sort()).toEqual(["x", "y"])
+	})
+})
+
+describe("TaskGroupView › split", () => {
+	beforeEach(() => {
+		vi.stubGlobal(
+			"ResizeObserver",
+			class ResizeObserver {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		)
+		mocks.getTaskGroup.mockReset().mockResolvedValue(FIXTURE)
+		mocks.toggleTaskSettled.mockReset().mockResolvedValue({})
+		mocks.showTaskWithId.mockReset().mockResolvedValue({})
+		mocks.state = {
+			taskGroups: [],
+			sessionStatuses: {},
+			hideTaskGroupView: vi.fn(),
+			navigateToTaskGroup: vi.fn(),
+		}
+		resetSplitState()
+		setSplitRoom(true)
+		act(() => setComposerTaskGroup(undefined))
+	})
+
+	it("right-clicking a thread in the timeline opens it in the split, not here", async () => {
+		await renderView()
+		const row = screen.getAllByTestId("task-group-timeline-row").find((element) => element.textContent?.includes("Dev plan"))
+		fireEvent.contextMenu(row as HTMLElement)
+		const menu = screen.getByTestId("row-context-menu")
+		expect(within(menu).getByRole("menuitem", { name: "Settle" })).toBeInTheDocument()
+		fireEvent.click(within(menu).getByTestId("open-in-split"))
+		expect(getSplitState().item).toEqual({ kind: "thread", id: "plan" })
+		expect(mocks.showTaskWithId).not.toHaveBeenCalled()
+	})
+
+	it("right-clicking a note card opens the note in the split", async () => {
+		await renderView()
+		fireEvent.contextMenu(screen.getAllByTestId("task-group-note-card")[0])
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split"))
+		expect(getSplitState().item).toEqual({ kind: "note", taskGroupId: "g1", slug: "review-checklist" })
+		expect(mocks.state.navigateToTaskGroup).not.toHaveBeenCalled()
+	})
+
+	it("in the split, the task page has no header of its own and leaves the composer's task alone", async () => {
+		render(
+			<InSplitContext.Provider value={true}>
+				<TaskGroupView now={NOW} taskGroupId="g1" />
+			</InSplitContext.Provider>,
+		)
+		await screen.findByTestId("task-group-counts")
+		expect(screen.queryByTestId("task-group-header")).toBeNull()
+		expect(getComposerPageTaskGroup()).toBeUndefined()
 	})
 })

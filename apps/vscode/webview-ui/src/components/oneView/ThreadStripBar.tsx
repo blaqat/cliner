@@ -1,7 +1,8 @@
-import { type ReactNode, useLayoutEffect, useRef, useState } from "react"
+import { type ReactNode, useLayoutEffect, useMemo, useRef, useState } from "react"
 import { AutomationGlyph } from "@/components/automations/AutomationRunParts"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import type { InboxRow } from "@/components/inbox/inboxUtils"
+import { useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
 import { cn } from "@/lib/utils"
 import { RowStatusIcon } from "./ThreadListRows"
 import { fitStripEntries, type StripEntry } from "./threadListModel"
@@ -58,31 +59,15 @@ export const ThreadStripBar = ({
 	const fit = totalSlots <= fitAll ? totalSlots : Math.floor((room - OVERFLOW_ROOM) / STRIP_CHIP_SLOT)
 	const { shown, hidden: overflow } = fitStripEntries(entries, fit, currentRowId)
 
-	// Same chip and bracket styling as the chat's aside ThreadStrip.
-	const threadTab = (row: InboxRow, inGroup = false) => {
-		const title = row.item.title?.trim() || row.item.task
-		const current = row.item.id === currentRowId
-		return (
-			<button
-				aria-current={current ? "true" : undefined}
-				className={cn(
-					"flex min-w-0 max-w-30 shrink cursor-pointer items-center gap-1 rounded-xs border px-1.5 text-[11px] focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder)",
-					inGroup ? "h-4.5" : "h-5.5",
-					current
-						? "border-(--vscode-focusBorder) bg-selection/40 text-foreground"
-						: "border-editor-group-border bg-input-background/50 text-description hover:bg-list-hover hover:text-foreground",
-				)}
-				data-testid="one-view-strip-chip"
-				key={row.item.id}
-				onClick={() => onOpenThread(row.item.id)}
-				title={title}
-				type="button">
-				<RowStatusIcon row={row} />
-				{row.item.automation && <AutomationGlyph className="text-[11px]!" />}
-				<span className="ph-no-capture min-w-0 truncate">{title}</span>
-			</button>
-		)
-	}
+	const threadTab = (row: InboxRow, inGroup = false) => (
+		<StripChip
+			current={row.item.id === currentRowId}
+			inGroup={inGroup}
+			key={row.item.id}
+			onOpenThread={onOpenThread}
+			row={row}
+		/>
+	)
 
 	return (
 		<div
@@ -145,5 +130,45 @@ export const ThreadStripBar = ({
 				onClick={onSearch}
 			/>
 		</div>
+	)
+}
+
+/** One thread chip; right-click offers Open in split. Same chip and bracket styling as the chat's aside ThreadStrip. */
+const StripChip = ({
+	row,
+	current,
+	inGroup,
+	onOpenThread,
+}: {
+	row: InboxRow
+	current: boolean
+	inGroup: boolean
+	onOpenThread: (threadId: string) => void
+}) => {
+	const title = row.item.title?.trim() || row.item.task
+	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "thread" as const, id: row.item.id }), [row.item.id]))
+	const { onContextMenu, menu } = useRowContextMenu([splitEntry])
+	return (
+		<>
+			<button
+				aria-current={current ? "true" : undefined}
+				className={cn(
+					"flex min-w-0 max-w-30 shrink cursor-pointer items-center gap-1 rounded-xs border px-1.5 text-[11px] focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder)",
+					inGroup ? "h-4.5" : "h-5.5",
+					current
+						? "border-(--vscode-focusBorder) bg-selection/40 text-foreground"
+						: "border-editor-group-border bg-input-background/50 text-description hover:bg-list-hover hover:text-foreground",
+				)}
+				data-testid="one-view-strip-chip"
+				onClick={() => onOpenThread(row.item.id)}
+				onContextMenu={onContextMenu}
+				title={title}
+				type="button">
+				<RowStatusIcon row={row} />
+				{row.item.automation && <AutomationGlyph className="text-[11px]!" />}
+				<span className="ph-no-capture min-w-0 truncate">{title}</span>
+			</button>
+			{menu}
+		</>
 	)
 }

@@ -1,6 +1,8 @@
 import { GetTaskGroupResponse } from "@shared/proto/cline/task_group"
-import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { InSplitContext } from "@/components/split/InSplitContext"
+import { getSplitState, resetSplitState, setSplitRoom } from "@/components/split/splitStore"
 import { NotebookView, noteSlugFromPath } from "./NotebookView"
 import { consumeOpenNoteRequest, requestNewNoteForm, requestOpenNote } from "./useTaskGroup"
 
@@ -231,5 +233,44 @@ describe("noteSlugFromPath", () => {
 	it("takes the file name without .md on any platform", () => {
 		expect(noteSlugFromPath("/a/notebook/dev-plan.md")).toBe("dev-plan")
 		expect(noteSlugFromPath("C:\\a\\notebook\\dev-plan-2.md")).toBe("dev-plan-2")
+	})
+})
+
+describe("NotebookView › split", () => {
+	beforeEach(() => {
+		vi.stubGlobal(
+			"ResizeObserver",
+			class ResizeObserver {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		)
+		mocks.getTaskGroup.mockReset().mockResolvedValue(FIXTURE)
+		mocks.notebookAction.mockReset().mockResolvedValue({ json: JSON.stringify({ versions: [], conversions: [] }) })
+		mocks.state = { taskGroups: [], navigateToTaskGroup: vi.fn(), hideTaskGroupView: vi.fn() }
+		resetSplitState()
+		setSplitRoom(true)
+	})
+
+	it("right-clicking a note row opens the note in the split", async () => {
+		await renderView()
+		fireEvent.contextMenu(screen.getAllByTestId("notebook-note-row")[0])
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split"))
+		expect(getSplitState().item).toEqual({ kind: "note", taskGroupId: "g1", slug: "review-checklist" })
+		expect(screen.queryByTestId("notebook-note-view")).toBeNull()
+	})
+
+	it("in the split, it opens at the asked note, without a header, and leaves the main view's request alone", async () => {
+		requestOpenNote("ticket-brief")
+		render(
+			<InSplitContext.Provider value={true}>
+				<NotebookView initialNote="decisions" now={NOW} taskGroupId="g1" />
+			</InSplitContext.Provider>,
+		)
+		await screen.findByTestId("notebook-note-view")
+		expect(screen.getByRole("heading", { name: "Decisions" })).toBeInTheDocument()
+		expect(screen.getByTestId("notebook-note-header").parentElement).toHaveClass("hidden")
+		expect(consumeOpenNoteRequest()).toBe("ticket-brief")
 	})
 })

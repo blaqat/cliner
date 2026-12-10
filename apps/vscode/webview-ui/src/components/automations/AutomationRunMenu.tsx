@@ -1,10 +1,11 @@
 import { type AutomationRun, isActiveRun, isLiveRun, RUN_ELSEWHERE_REASON } from "@shared/automations"
 import type { HistoryItem } from "@shared/HistoryItem"
-import { useState } from "react"
+import { useMemo, useState } from "react"
 import { handleMenuKeyDown } from "@/components/chat/composer/menuKeyboard"
 import { MenuItem } from "@/components/common/MenuItem"
 import { HEADER_MENU_CLASS, MENU_SEPARATOR_CLASS } from "@/components/common/menuStyles"
 import { toggleTaskSettled, toggleTaskStashed } from "@/components/inbox/sessionActions"
+import { useSplitEntry } from "@/components/split/RowContextMenu"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useAutomations } from "@/hooks/useAutomations"
 import { cn } from "@/lib/utils"
@@ -41,6 +42,9 @@ interface AutomationRunMenuProps {
 	triggerClassName?: string
 	/** A menu action failed: the row or header shows why, in place. */
 	onError: (message: string) => void
+	/** Controlled open state, so a right-click on the row opens this same menu. */
+	open?: boolean
+	onOpenChange?: (open: boolean) => void
 }
 
 /**
@@ -55,8 +59,16 @@ export function AutomationRunMenu({
 	threadActions = true,
 	triggerClassName,
 	onError,
+	open: openProp,
+	onOpenChange,
 }: AutomationRunMenuProps) {
-	const [open, setOpen] = useState(false)
+	const [openState, setOpenState] = useState(false)
+	const open = openProp ?? openState
+	const setOpen = (next: boolean) => {
+		setOpenState(next)
+		onOpenChange?.(next)
+	}
+	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "thread" as const, id: item.id }), [item.id]))
 	const { automations } = useAutomations()
 	const path = automations.find((candidate) => candidate.name === (run?.automation ?? item.automation?.name))?.path
 	const actions = useRunActions(
@@ -102,6 +114,16 @@ export function AutomationRunMenu({
 				onKeyDown={handleMenuKeyDown}
 				side="bottom">
 				<div aria-label="Automation actions" className="flex flex-col" role="menu">
+					{splitEntry && (
+						<MenuItem
+							data-testid={splitEntry.testId}
+							hint={splitEntry.hint}
+							icon={splitEntry.icon}
+							label={splitEntry.label}
+							onClick={act(splitEntry.onSelect)}
+							title={splitEntry.title}
+						/>
+					)}
 					{run?.status === "paused" ? (
 						<MenuItem
 							disabled={run.elsewhere}

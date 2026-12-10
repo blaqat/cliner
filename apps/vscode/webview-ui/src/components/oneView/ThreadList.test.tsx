@@ -3,6 +3,13 @@ import { act, fireEvent, render, screen, waitFor, within } from "@testing-librar
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { automationItem, runningRun, stepItems } from "@/components/automations/automationRunFixtures"
 import { expectCenteredSpine } from "@/components/inbox/treeGeometry.testUtils"
+import {
+	getSplitState,
+	NARROW_SPLIT_HINT,
+	registerSplitNavigator,
+	resetSplitState,
+	setSplitRoom,
+} from "@/components/split/splitStore"
 import { consumeOpenNoteRequest } from "@/components/taskGroup/useTaskGroup"
 import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
 import { ThreadList } from "./ThreadList"
@@ -487,6 +494,92 @@ describe("ThreadList", () => {
 		fireEvent.change(screen.getByTestId("one-view-search"), { target: { value: "gateway" } })
 		await waitFor(() => expect(within(rowFor("auto-run-a")).getByTestId("one-view-row-line")).toHaveTextContent("gateway"))
 		expect(rowFor("t-build")).toBeUndefined()
+		setAutomationRunsForTest([])
+	})
+})
+
+describe("ThreadList › Open in split", () => {
+	const navigator = { openThread: vi.fn(), openTaskGroup: vi.fn(), openNote: vi.fn() }
+	beforeEach(() => {
+		const store = new Map<string, string>()
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => void store.set(key, value),
+		})
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		)
+		resetSplitState()
+		registerSplitNavigator(navigator)
+		for (const fn of Object.values(navigator)) fn.mockClear()
+		mocks.searchHistory.mockReset().mockResolvedValue({ results: [] })
+		mocks.state = {
+			taskHistory: [
+				item("wait", { title: "Worktree menu rewrite", taskGroupId: "g1" }),
+				item("done", { title: "Fix CRLF diffs" }),
+			],
+			sessionStatuses: {},
+			taskGroups: [{ id: "g1", title: "Release 3", tags: [], createdAt: NOW, updatedAt: NOW }],
+		}
+	})
+
+	it("right-clicking a thread row offers Open in split, which opens it beside the main view without opening it here", () => {
+		setSplitRoom(true)
+		const { onOpenThread } = renderList()
+		fireEvent.contextMenu(rowFor("done"))
+		const menu = screen.getByTestId("row-context-menu")
+		expect(within(menu).getByRole("menuitem", { name: /Stash/ })).toBeInTheDocument()
+		fireEvent.click(within(menu).getByTestId("open-in-split"))
+		expect(getSplitState().item).toEqual({ kind: "thread", id: "done" })
+		expect(onOpenThread).not.toHaveBeenCalled()
+		expect(screen.queryByTestId("row-context-menu")).toBeNull()
+	})
+
+	it("right-clicking a task row opens the task page in the split", () => {
+		setSplitRoom(true)
+		const { onOpenTaskGroup } = renderList()
+		fireEvent.contextMenu(screen.getByTestId("one-view-task-row"))
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split"))
+		expect(getSplitState().item).toEqual({ kind: "task", id: "g1" })
+		expect(onOpenTaskGroup).not.toHaveBeenCalled()
+	})
+
+	it("too narrow to split: the item says it opens full width, and does", () => {
+		setSplitRoom(false)
+		renderList()
+		fireEvent.contextMenu(rowFor("done"))
+		const entry = within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split")
+		expect(entry).toHaveAttribute("title", NARROW_SPLIT_HINT)
+		expect(entry).toHaveTextContent("full width")
+		fireEvent.click(entry)
+		expect(getSplitState().item).toBeUndefined()
+		expect(navigator.openThread).toHaveBeenCalledWith("done")
+	})
+
+	it("the Classic layout has no split: the row's menu has no Open in split", () => {
+		renderList()
+		fireEvent.contextMenu(rowFor("done"))
+		const menu = screen.getByTestId("row-context-menu")
+		expect(within(menu).queryByTestId("open-in-split")).toBeNull()
+		expect(within(menu).getByRole("menuitem", { name: /Stash/ })).toBeInTheDocument()
+	})
+
+	it("an automation row's right-click opens its ⋯ menu, which has Open in split", () => {
+		setSplitRoom(true)
+		const run = runningRun()
+		const auto = automationItem(run)
+		mocks.state.taskHistory = [auto]
+		setAutomationRunsForTest([run])
+		renderList()
+		fireEvent.contextMenu(rowFor(auto.id))
+		const menu = screen.getByTestId("automation-run-menu")
+		fireEvent.click(within(menu).getByTestId("open-in-split"))
+		expect(getSplitState().item).toEqual({ kind: "thread", id: auto.id })
 		setAutomationRunsForTest([])
 	})
 })

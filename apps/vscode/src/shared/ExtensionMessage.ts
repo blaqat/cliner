@@ -44,11 +44,16 @@ export const DEFAULT_PLATFORM = "unknown"
 
 export const COMMAND_CANCEL_TOKEN = "__cline_command_cancel__"
 
-/** A side thread shown without being the focused thread: only the messages after its fork. */
+/**
+ * A thread shown without being the focused thread: a side thread's messages after its fork, or
+ * the latest messages of the thread in the split.
+ */
 export interface SideThreadView {
 	id: string
 	messages: ClineMessage[]
 	phase?: TurnPhase
+	/** Rows left out before `messages` (the split shows only the latest). */
+	earlier?: number
 }
 
 /** See {@link ExtensionState.deletedOpenThread}. */
@@ -275,6 +280,8 @@ export interface ExtensionState {
 	threadToastSeconds?: number
 	/** Switching to Act right after an Ask answer also continues it (default on). */
 	continueAnswerOnActSwitch?: boolean
+	/** Settings › Layout: /side opens its side thread in the split pane. */
+	sideInSplit?: boolean
 	/** One view (beta): the thread list beside the chat instead of a separate home page (default off). */
 	oneViewEnabled?: boolean
 	/** Title-bar buttons the user hid in Settings › Layout (Customize and Account by default). */

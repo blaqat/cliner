@@ -308,6 +308,10 @@ export async function updateSettings(controller: Controller, request: UpdateSett
 		if (request.threadToastsEnabled !== undefined) {
 			controller.stateManager.setGlobalState("threadToastsEnabled", request.threadToastsEnabled)
 		}
+		if (request.sideInSplit !== undefined) {
+			controller.stateManager.setGlobalState("sideInSplit", request.sideInSplit)
+		}
+
 		if (request.continueAnswerOnActSwitch !== undefined) {
 			controller.stateManager.setGlobalState("continueAnswerOnActSwitch", request.continueAnswerOnActSwitch)
 		}

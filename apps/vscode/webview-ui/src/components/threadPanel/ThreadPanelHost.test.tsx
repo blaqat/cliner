@@ -6,6 +6,7 @@ import { beforeEach, describe, expect, it, vi } from "vitest"
 import { SideQuestionCard } from "@/components/sideThreads/SideThreadCards"
 import { getSideThreadSlots, resetSideThreadSlots, showBeside, showQuestion } from "@/components/sideThreads/sideThreadStore"
 import { useSideQuestionDismissal } from "@/components/sideThreads/useSideQuestionDismissal"
+import { getSplitState, resetSplitState, setSplitRoom } from "@/components/split/splitStore"
 import { type ThreadPanelData, ThreadPanelFrame, ThreadPanelHost, ThreadPanelToggle } from "./ThreadPanelHost"
 import { reloadThreadPanelPrefs, resetThreadPanelUi } from "./threadPanelPrefs"
 
@@ -18,6 +19,7 @@ const mocks = vi.hoisted(() => ({
 		updateSideThread: vi.fn(async (_request: unknown) => ({})),
 		showTaskWithId: vi.fn(async (_request: unknown) => ({})),
 		stopSubagent: vi.fn(async (_request: unknown) => ({})),
+		getTaskGroup: vi.fn(async (_request: unknown) => ({}) as unknown),
 	},
 }))
 
@@ -32,6 +34,7 @@ vi.mock("@/services/grpc-client", () => ({
 		showTaskWithId: (request: unknown) => mocks.rpc.showTaskWithId(request),
 		stopSubagent: (request: unknown) => mocks.rpc.stopSubagent(request),
 	},
+	TaskGroupServiceClient: { getTaskGroup: (request: unknown) => mocks.rpc.getTaskGroup(request) },
 }))
 vi.mock("@/components/chat/composer/ContextUsageIndicator", () => ({
 	AUTO_COMPACT_PERCENT: 90,
@@ -347,6 +350,71 @@ describe("thread panel", () => {
 		})
 		expect(mocks.rpc.updateSideThread).toHaveBeenCalledWith(expect.objectContaining({ threadId: "side", closed: true }))
 		expect(getSideThreadSlots().beside).toEqual({})
+	})
+})
+
+describe("thread panel › Open in split", () => {
+	beforeEach(() => {
+		const store = new Map<string, string>()
+		vi.stubGlobal("localStorage", {
+			getItem: (key: string) => store.get(key) ?? null,
+			setItem: (key: string, value: string) => void store.set(key, value),
+		})
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				constructor(private callback: ResizeObserverCallback) {}
+				observe() {
+					this.callback([{ contentRect: { width: 900 } } as ResizeObserverEntry], this as unknown as ResizeObserver)
+				}
+				unobserve() {}
+				disconnect() {}
+			},
+		)
+		reloadThreadPanelPrefs()
+		resetThreadPanelUi()
+		resetSideThreadSlots()
+		resetSplitState()
+		setSplitRoom(true)
+		for (const fn of Object.values(mocks.rpc)) fn.mockClear()
+		mocks.state = {
+			currentTaskItem: main,
+			taskHistory: [main, side, closed],
+			sessionStatuses: { side: "running" },
+			clineMessages: [edit],
+			mode: "act",
+			currentBranch: "main",
+			taskGroups: [],
+			sideThreadViews: [],
+			navigateToWalkthrough: vi.fn(),
+			navigateToTaskGroup: vi.fn(),
+		}
+	})
+
+	it("right-clicking a row under Agents opens that thread in the split", () => {
+		renderPanel()
+		fireEvent.contextMenu(screen.getByRole("button", { name: "Open side thread Is 500ms too short?" }))
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split"))
+		expect(getSplitState().item).toEqual({ kind: "thread", id: "side" })
+		expect(getSideThreadSlots().beside).toEqual({})
+		expect(mocks.rpc.showTaskWithId).not.toHaveBeenCalled()
+	})
+
+	it("right-clicking a note this thread wrote opens the note in the split", async () => {
+		const filed = { ...main, taskGroupId: "g1" }
+		mocks.state.currentTaskItem = filed
+		mocks.state.taskHistory = [filed, side, closed]
+		mocks.rpc.getTaskGroup.mockResolvedValue({
+			group: { id: "g1", title: "Release 3", tags: [] },
+			notes: [{ slug: "plan", name: "Plan" }],
+			threads: [{ threadId: "main", task: "x", read: [], wrote: ["plan"] }],
+		})
+		render(<Chat panel={{ ...data, item: filed }} />)
+		const link = await screen.findByTestId("thread-panel-note-link")
+		expect(link).toHaveTextContent("Plan")
+		fireEvent.contextMenu(link)
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split"))
+		expect(getSplitState().item).toEqual({ kind: "note", taskGroupId: "g1", slug: "plan" })
 	})
 })
 

@@ -20,6 +20,8 @@ import { isLiveThreadStatus, type ThreadStatus, threadStatusFor, threadStatusLab
 import { SPINE_CLASS, SPINE_LEFT_PX, SPINE_WIDTH_PX } from "@/components/inbox/treeGeometry"
 import { useThreadStatuses } from "@/components/inbox/useThreadStatuses"
 import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
+import { useInSplit } from "@/components/split/InSplitContext"
+import { useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
 import { Button } from "@/components/ui/button"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { TaskWorktreeSection, useTaskWorktree } from "@/components/worktrees/TaskWorktreeSection"
@@ -116,13 +118,15 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 	const allRuns = useAutomationRuns()
 	const historyById = useMemo(() => new Map((taskHistory ?? []).map((item) => [item.id, item])), [taskHistory])
 
-	// The composer below starts threads in this task, however many are sent.
+	const inSplit = useInSplit()
+	// The composer below starts threads in this task, however many are sent. Not from the split: the composer is the main view's.
 	useEffect(() => {
+		if (inSplit) return
 		setComposerPageTaskGroup(taskGroupId)
 		return () => {
 			if (getComposerPageTaskGroup() === taskGroupId) setComposerPageTaskGroup(undefined)
 		}
-	}, [taskGroupId])
+	}, [taskGroupId, inSplit])
 
 	const notes = useMemo(() => [...(details?.notes ?? [])].sort((a, b) => b.updatedAt - a.updatedAt), [details?.notes])
 	// A side question that wasn't kept isn't part of the task's story; its thread panel lists it. An automation's
@@ -392,6 +396,7 @@ export const TaskGroupView = ({ taskGroupId, now = Date.now() }: TaskGroupViewPr
 										requestOpenNote(note.slug, group.id)
 										navigateToTaskGroup(group.id, "notebook")
 									}}
+									taskGroupId={group.id}
 								/>
 							))}
 						</div>
@@ -483,20 +488,28 @@ function AutomationTimelineEntry({ first, last, children }: { first: boolean; la
 	)
 }
 
-function NoteCard({ note, onOpen }: { note: NotebookNoteMeta; onOpen: () => void }) {
+function NoteCard({ note, taskGroupId, onOpen }: { note: NotebookNoteMeta; taskGroupId: string; onOpen: () => void }) {
+	const splitEntry = useSplitEntry(
+		useMemo(() => ({ kind: "note" as const, taskGroupId, slug: note.slug }), [taskGroupId, note.slug]),
+	)
+	const { onContextMenu, menu } = useRowContextMenu([splitEntry])
 	return (
-		<button
-			className="flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-sm border border-[color-mix(in_srgb,var(--vscode-charts-purple)_30%,transparent)] bg-[color-mix(in_srgb,var(--vscode-charts-purple)_6%,transparent)] px-2 py-1.5 text-left transition-colors duration-150 hover:border-[color-mix(in_srgb,var(--vscode-charts-purple)_60%,transparent)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder) motion-reduce:transition-none"
-			data-testid="task-group-note-card"
-			onClick={onOpen}
-			title={`Open ${note.name}`}
-			type="button">
-			<span className="flex w-full min-w-0 items-center gap-1">
-				<span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">{note.name}</span>
-				<span className="shrink-0 text-[10.5px] text-description">{formatNoteSize(note.size)}</span>
-			</span>
-			<span className="w-full truncate text-[11px] text-description">{note.description || " "}</span>
-		</button>
+		<>
+			<button
+				className="flex min-w-0 cursor-pointer flex-col gap-0.5 rounded-sm border border-[color-mix(in_srgb,var(--vscode-charts-purple)_30%,transparent)] bg-[color-mix(in_srgb,var(--vscode-charts-purple)_6%,transparent)] px-2 py-1.5 text-left transition-colors duration-150 hover:border-[color-mix(in_srgb,var(--vscode-charts-purple)_60%,transparent)] focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder) motion-reduce:transition-none"
+				data-testid="task-group-note-card"
+				onClick={onOpen}
+				onContextMenu={onContextMenu}
+				title={`Open ${note.name}`}
+				type="button">
+				<span className="flex w-full min-w-0 items-center gap-1">
+					<span className="min-w-0 flex-1 truncate text-xs font-semibold text-foreground">{note.name}</span>
+					<span className="shrink-0 text-[10.5px] text-description">{formatNoteSize(note.size)}</span>
+				</span>
+				<span className="w-full truncate text-[11px] text-description">{note.description || " "}</span>
+			</button>
+			{menu}
+		</>
 	)
 }
 
@@ -552,6 +565,15 @@ function TimelineRow({
 	const iconStatus = status === "running" || status === "subagents"
 	// Half the node's size (12px icon, 10px dot) plus the gap: where the spine stops above and below.
 	const reach = (iconStatus ? 6 : 5) + SPINE_GAP
+	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "thread" as const, id: thread.threadId }), [thread.threadId]))
+	const { onContextMenu, menu } = useRowContextMenu([
+		splitEntry,
+		{
+			icon: settled ? "discard" : "check",
+			label: settled ? "Unsettle" : "Settle",
+			onSelect: () => void toggleTaskSettled(thread.threadId),
+		},
+	])
 	return (
 		<li
 			className="group relative"
@@ -566,6 +588,7 @@ function TimelineRow({
 				)}
 				data-testid="task-group-timeline-row"
 				onClick={onOpen}
+				onContextMenu={onContextMenu}
 				title={`Started ${describeAge(started)} · last active ${describeAge(active)}`}
 				type="button">
 				<span className={cn("flex h-5 items-center", subthread ? "justify-end" : "justify-center")}>
@@ -621,6 +644,7 @@ function TimelineRow({
 				{settled ? <RotateCcwIcon className="size-2.5" /> : <CheckIcon className="size-2.5" />}
 				{settled ? "Unsettle" : "Settle"}
 			</button>
+			{menu}
 			{/* After the button so a hovered row's background doesn't hide the line. */}
 			{subthread ? (
 				<>

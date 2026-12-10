@@ -2,6 +2,8 @@ import { CreateNoteRequest } from "@shared/proto/cline/task_group"
 import { ABOUT_YOU_ID, ABOUT_YOU_TOKEN_CAP, type NotebookNoteMeta } from "@shared/task-groups"
 import { type FormEvent, useEffect, useMemo, useState } from "react"
 import { formatAge } from "@/components/inbox/inboxUtils"
+import { useInSplit } from "@/components/split/InSplitContext"
+import { useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
 import { Button } from "@/components/ui/button"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { TaskGroupServiceClient } from "@/services/grpc-client"
@@ -29,6 +31,8 @@ export function noteMetaLine(note: NotebookNoteMeta, now: number): string {
 interface NotebookViewProps {
 	taskGroupId: string
 	now?: number
+	/** The note to open first (the split opens a note this way, not through the page request). */
+	initialNote?: string
 }
 
 /** Total About you tokens: what it adds to every request. */
@@ -68,25 +72,30 @@ export function AboutYouRow() {
  * thread follows). Notes open in the sidebar doc editor; `＋ New note` creates
  * one inline and opens it in Edit.
  */
-export const NotebookView = ({ taskGroupId, now = Date.now() }: NotebookViewProps) => {
+export const NotebookView = ({ taskGroupId, now = Date.now(), initialNote }: NotebookViewProps) => {
+	const inSplit = useInSplit()
 	const { details, missing, refresh } = useTaskGroup(taskGroupId)
 	const aboutYou = taskGroupId === ABOUT_YOU_ID
 	const [selected, setSelected] = useState<NotebookNoteMeta>()
-	const [opening, setOpening] = useState(() => consumeOpenNoteRequest(taskGroupId))
+	// The split never takes the main view's pending requests.
+	const [opening, setOpening] = useState(() => initialNote ?? (inSplit ? undefined : consumeOpenNoteRequest(taskGroupId)))
 	const [justCreated, setJustCreated] = useState<string>()
 	const [filter, setFilter] = useState("")
-	const [creating, setCreating] = useState(consumeNewNoteRequest)
+	const [creating, setCreating] = useState(() => !inSplit && consumeNewNoteRequest())
 	const totalTokens = notesTokens(details?.notes ?? [])
 	const full = aboutYou && totalTokens >= ABOUT_YOU_TOKEN_CAP
 
-	// Asked for while this page is already open (search picked one of its notes).
+	// Asked for while this page is already open (search picked one of its notes). The split leaves
+	// those requests to the main view.
 	useEffect(
 		() =>
-			onOpenNoteRequest(() => {
-				const slug = consumeOpenNoteRequest(taskGroupId)
-				if (slug) setOpening(slug)
-			}),
-		[taskGroupId],
+			inSplit
+				? undefined
+				: onOpenNoteRequest(() => {
+						const slug = consumeOpenNoteRequest(taskGroupId)
+						if (slug) setOpening(slug)
+					}),
+		[taskGroupId, inSplit],
 	)
 
 	// A note asked for by slug (a task page card, search, or one just created) opens once the list has it.
@@ -207,30 +216,50 @@ export const NotebookView = ({ taskGroupId, now = Date.now() }: NotebookViewProp
 						)}
 						{notes.map((note) => (
 							<li key={note.slug}>
-								<button
-									className="flex w-full cursor-pointer items-start gap-2 rounded-xs border border-transparent bg-transparent px-2 py-1.5 text-left hover:border-editor-group-border hover:bg-list-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder)"
-									data-testid="notebook-note-row"
-									onClick={() => setSelected(note)}
-									title={`View ${note.name}`}
-									type="button">
-									<span
-										aria-hidden
-										className="codicon codicon-book mt-0.5 text-[12px] text-(--vscode-charts-purple)"
-									/>
-									<span className="flex min-w-0 flex-1 flex-col">
-										<span className="truncate text-[13px] text-foreground">{note.name}</span>
-										{note.description && (
-											<span className="truncate text-[11px] text-foreground/75">{note.description}</span>
-										)}
-										<span className="truncate text-[11px] text-description">{noteMetaLine(note, now)}</span>
-									</span>
-								</button>
+								<NoteListRow note={note} now={now} onOpen={() => setSelected(note)} taskGroupId={taskGroupId} />
 							</li>
 						))}
 					</ul>
 				</div>
 			)}
 		</div>
+	)
+}
+
+/** A note in the notebook list; right-click offers Open in split. */
+function NoteListRow({
+	note,
+	taskGroupId,
+	now,
+	onOpen,
+}: {
+	note: NotebookNoteMeta
+	taskGroupId: string
+	now: number
+	onOpen: () => void
+}) {
+	const splitEntry = useSplitEntry(
+		useMemo(() => ({ kind: "note" as const, taskGroupId, slug: note.slug }), [taskGroupId, note.slug]),
+	)
+	const { onContextMenu, menu } = useRowContextMenu([splitEntry])
+	return (
+		<>
+			<button
+				className="flex w-full cursor-pointer items-start gap-2 rounded-xs border border-transparent bg-transparent px-2 py-1.5 text-left hover:border-editor-group-border hover:bg-list-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder)"
+				data-testid="notebook-note-row"
+				onClick={onOpen}
+				onContextMenu={onContextMenu}
+				title={`View ${note.name}`}
+				type="button">
+				<span aria-hidden className="codicon codicon-book mt-0.5 text-[12px] text-(--vscode-charts-purple)" />
+				<span className="flex min-w-0 flex-1 flex-col">
+					<span className="truncate text-[13px] text-foreground">{note.name}</span>
+					{note.description && <span className="truncate text-[11px] text-foreground/75">{note.description}</span>}
+					<span className="truncate text-[11px] text-description">{noteMetaLine(note, now)}</span>
+				</span>
+			</button>
+			{menu}
+		</>
 	)
 }
 

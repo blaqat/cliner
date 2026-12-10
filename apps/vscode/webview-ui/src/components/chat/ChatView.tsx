@@ -24,6 +24,7 @@ import { SearchView } from "@/components/search/SearchView"
 import { OwnViewWrapUpCard, SideQuestionCard, SideThreadBanner } from "@/components/sideThreads/SideThreadCards"
 import { useSideQuestionDismissal } from "@/components/sideThreads/useSideQuestionDismissal"
 import { useWatchedSideThreads } from "@/components/sideThreads/useSideThread"
+import { SplitHost } from "@/components/split/SplitPane"
 import { useClearComposerTaskOnLeavingTask } from "@/components/taskGroup/composerTaskGroup"
 import { NotebookView } from "@/components/taskGroup/NotebookView"
 import { TaskGroupView } from "@/components/taskGroup/TaskGroupView"
@@ -762,68 +763,70 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 				hidden={isHidden && !walkthroughOpen}
 				onOpenTaskGroup={openTaskGroup}
 				onOpenThread={openThreadFromList}>
-				{walkthroughOpen && (
-					<WalkthroughView
-						authoredId={walkthroughAuthoredId}
-						key={`${currentTaskItem.id}:${walkthroughAuthoredId ?? ""}`}
-						onDone={hideWalkthrough}
-						taskId={currentTaskItem.id}
-					/>
-				)}
-				<ThreadPanelHost data={panelData} hidden={walkthroughOpen}>
-					{/* biome-ignore lint/a11y/noStaticElementInteractions: Esc in an empty new chat returns to the last thread */}
-					<div
-						className={cn(
-							"relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
-							walkthroughOpen && "hidden",
-						)}
-						onKeyDown={returnOnEscape}>
-						{showNavbar && <Navbar startNewTask={messageHandlers.startNewTask} />}
-						{/* Fixed slots (top, composer, spacer) so the composer never remounts between a new chat and a thread. */}
+				<SplitHost>
+					{walkthroughOpen && (
+						<WalkthroughView
+							authoredId={walkthroughAuthoredId}
+							key={`${currentTaskItem.id}:${walkthroughAuthoredId ?? ""}`}
+							onDone={hideWalkthrough}
+							taskId={currentTaskItem.id}
+						/>
+					)}
+					<ThreadPanelHost data={panelData} hidden={walkthroughOpen}>
+						{/* biome-ignore lint/a11y/noStaticElementInteractions: Esc in an empty new chat returns to the last thread */}
 						<div
-							className={cn("flex min-h-0 flex-1 flex-col", isNewChat ? "justify-end" : "overflow-hidden")}
-							data-testid={isNewChat ? "one-view-new-chat" : "one-view-content"}>
-							{isNewChat ? (
-								<>
-									<NewChatListToggle />
-									<NewChatHero />
-								</>
-							) : (
-								<>
-									{taskGroupView ? (
-										taskGroupView.page === "notebook" ? (
-											<NotebookView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
-										) : (
-											<TaskGroupView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
-										)
-									) : subagentView && currentTaskItem ? (
-										<SubagentThreadHeader item={currentTaskItem} view={subagentView} />
-									) : (
-										task && (
-											<TaskSection
-												messageHandlers={messageHandlers}
-												onOpenTaskGroup={openTaskGroup}
-												task={task}
-											/>
-										)
-									)}
-									{threadLines}
-									{messagesArea && <ThreadPanelFrame data={panelData}>{messagesArea}</ThreadPanelFrame>}
-								</>
-							)}
-						</div>
-						<footer
 							className={cn(
-								"flex shrink-0 flex-col bg-(--vscode-sidebar-background)",
-								isNewChat && "mx-auto w-full max-w-[680px]",
-								taskGroupView?.page === "notebook" && "hidden",
+								"relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden",
+								walkthroughOpen && "hidden",
 							)}
-							data-testid="one-view-composer">
-							{composerControls}
-						</footer>
-						<div aria-hidden className={isNewChat ? "min-h-0 flex-1" : "hidden"} />
-					</div>
-				</ThreadPanelHost>
+							onKeyDown={returnOnEscape}>
+							{showNavbar && <Navbar startNewTask={messageHandlers.startNewTask} />}
+							{/* Fixed slots (top, composer, spacer) so the composer never remounts between a new chat and a thread. */}
+							<div
+								className={cn("flex min-h-0 flex-1 flex-col", isNewChat ? "justify-end" : "overflow-hidden")}
+								data-testid={isNewChat ? "one-view-new-chat" : "one-view-content"}>
+								{isNewChat ? (
+									<>
+										<NewChatListToggle />
+										<NewChatHero />
+									</>
+								) : (
+									<>
+										{taskGroupView ? (
+											taskGroupView.page === "notebook" ? (
+												<NotebookView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
+											) : (
+												<TaskGroupView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
+											)
+										) : subagentView && currentTaskItem ? (
+											<SubagentThreadHeader item={currentTaskItem} view={subagentView} />
+										) : (
+											task && (
+												<TaskSection
+													messageHandlers={messageHandlers}
+													onOpenTaskGroup={openTaskGroup}
+													task={task}
+												/>
+											)
+										)}
+										{threadLines}
+										{messagesArea && <ThreadPanelFrame data={panelData}>{messagesArea}</ThreadPanelFrame>}
+									</>
+								)}
+							</div>
+							<footer
+								className={cn(
+									"flex shrink-0 flex-col bg-(--vscode-sidebar-background)",
+									isNewChat && "mx-auto w-full max-w-[680px]",
+									taskGroupView?.page === "notebook" && "hidden",
+								)}
+								data-testid="one-view-composer">
+								{composerControls}
+							</footer>
+							<div aria-hidden className={isNewChat ? "min-h-0 flex-1" : "hidden"} />
+						</div>
+					</ThreadPanelHost>
+				</SplitHost>
 			</OneViewLayout>
 		)
 	}

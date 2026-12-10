@@ -63,6 +63,8 @@ export function AutomationThreadRow({
 	const title = item.title?.trim() || run?.title || item.task
 	const [open, setOpen] = useState(() => (run ? readRowFolds()[run.id] : undefined) ?? false)
 	const [renaming, setRenaming] = useState(false)
+	// Right-click opens the row's ⋯ menu (same items) instead of the browser's.
+	const [menuOpen, setMenuOpen] = useState(false)
 	const [draft, setDraft] = useState(title)
 	const [error, setError] = useState("")
 	const openThread = useOpenThread(onOpen)
@@ -110,6 +112,11 @@ export function AutomationThreadRow({
 			data-testid={testId}
 			data-thread-id={item.id}
 			onClick={() => onOpen(item.id)}
+			onContextMenu={(event) => {
+				event.preventDefault()
+				event.stopPropagation()
+				setMenuOpen(true)
+			}}
 			onKeyDown={onKeyDown}
 			role="button"
 			tabIndex={0}>
@@ -150,10 +157,12 @@ export function AutomationThreadRow({
 					history={history}
 					item={item}
 					onError={setError}
+					onOpenChange={setMenuOpen}
 					onRename={() => {
 						setDraft(title)
 						setRenaming(true)
 					}}
+					open={menuOpen}
 					run={run}
 				/>
 				<button

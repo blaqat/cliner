@@ -290,6 +290,9 @@ import {
 /**
  * Log a stub warning and return undefined.
  */
+/** A thread in the split (not a side thread) reaches the webview as its latest rows only; Open here shows the rest. */
+const WATCHED_THREAD_MAX_ROWS = 200
+
 function stubWarn(name: string): void {
 	Logger.warn(`[SdkController] STUB: ${name} not yet implemented`)
 }
@@ -2960,13 +2963,19 @@ export class Controller {
 		const views: SideThreadView[] = []
 		for (const id of this.watchedSideThreads) {
 			const item = await this.taskHistory.findHistoryItem(id)
-			if (!item || !isAsideThread(item)) continue
+			if (!item) continue
 			const context = this.taskSessions.get(id)
 			const messages = context?.task.messageStateHandler.getClineMessages() ?? (await this.taskHistory.getClineMessages(id))
 			views.push({
 				id,
-				messages: sideThreadOwnMessages(messages, item.sideForkIndex),
+				// A side thread shows its own rows; any other thread (the split) its latest ones.
+				messages: isAsideThread(item)
+					? sideThreadOwnMessages(messages, item.sideForkIndex)
+					: messages.slice(-WATCHED_THREAD_MAX_ROWS),
 				phase: context?.turn.currentPhase,
+				...(!isAsideThread(item) && messages.length > WATCHED_THREAD_MAX_ROWS
+					? { earlier: messages.length - WATCHED_THREAD_MAX_ROWS }
+					: {}),
 			})
 		}
 		return views

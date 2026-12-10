@@ -3282,3 +3282,39 @@ describe("focusing a live automation thread", () => {
 		expect(controller.liveTaskHistoryItem("auto-1")?.automation).toBeUndefined()
 	})
 })
+
+describe("SdkController watched threads (side threads and the split)", () => {
+	const message = (ts: number, text: string): ClineMessage => ({ ts, type: "say", say: "text", text })
+
+	it("posts a side thread's own rows and any other thread's latest rows", async () => {
+		const controller = Object.create(SdkController.prototype)
+		const long = Array.from({ length: 250 }, (_, index) => message(index + 1, `row ${index}`))
+		const items: Record<string, unknown> = {
+			side: { id: "side", parentTaskId: "main", sideForkIndex: 2, task: "aside" },
+			plain: { id: "plain", task: "thread" },
+			sub: { id: "sub", isSubagent: true, parentTaskId: "main", task: "subagent" },
+		}
+		const messages: Record<string, ClineMessage[]> = {
+			side: [message(1, "main 1"), message(2, "main 2"), message(3, "own")],
+			plain: long,
+			sub: [message(1, "sub work")],
+		}
+		Object.assign(controller, {
+			watchedSideThreads: new Set(["side", "plain", "sub", "gone"]),
+			taskSessions: new Map(),
+			taskHistory: {
+				findHistoryItem: async (id: string) => items[id],
+				getClineMessages: async (id: string) => messages[id] ?? [],
+			},
+		})
+		const views = await controller.buildSideThreadViews()
+		expect(views.map((view: { id: string }) => view.id)).toEqual(["side", "plain", "sub"])
+		const plain = views.find((view: { id: string }) => view.id === "plain")
+		expect(plain.messages).toHaveLength(200)
+		expect(plain.messages[0].text).toBe("row 50")
+		expect(plain.earlier).toBe(50)
+		const sub = views.find((view: { id: string }) => view.id === "sub")
+		expect(sub.messages.map((row: ClineMessage) => row.text)).toEqual(["sub work"])
+		expect(sub.earlier).toBeUndefined()
+	})
+})

@@ -2,6 +2,7 @@ import type { HistoryItem } from "@shared/HistoryItem"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { buildInbox } from "@/components/inbox/inboxUtils"
+import { getSplitState, resetSplitState, setSplitRoom } from "@/components/split/splitStore"
 import { ThreadStripBar } from "./ThreadStripBar"
 import { stripEntries } from "./threadListModel"
 
@@ -24,6 +25,7 @@ beforeEach(() => {
 			observe() {
 				this.callback([{ contentRect: { width } } as ResizeObserverEntry], this as unknown as ResizeObserver)
 			}
+			unobserve() {}
 			disconnect() {}
 		},
 	)
@@ -62,5 +64,17 @@ describe("ThreadStripBar", () => {
 		expect(screen.queryByTitle("loose")).toBeNull()
 		fireEvent.click(screen.getByTestId("one-view-strip-overflow"))
 		expect(handlers.onToggleList).toHaveBeenCalledOnce()
+	})
+})
+
+describe("ThreadStripBar › Open in split", () => {
+	beforeEach(() => resetSplitState())
+	it("right-clicking a thread tab offers Open in split", () => {
+		setSplitRoom(true)
+		const handlers = setup()
+		fireEvent.contextMenu(screen.getByTitle("loose"))
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-split"))
+		expect(getSplitState().item).toEqual({ kind: "thread", id: "loose" })
+		expect(handlers.onOpenThread).not.toHaveBeenCalled()
 	})
 })

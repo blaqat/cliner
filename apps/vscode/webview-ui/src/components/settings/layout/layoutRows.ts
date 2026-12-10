@@ -47,6 +47,14 @@ export const LAYOUT_ROWS = [
 		aliases: ["duration"],
 		disabledReason: (ctx) => (ctx.state.threadToastsEnabled === false ? "Only with Toasts on." : undefined),
 	}),
+	stored("sideInSplit", false, {
+		id: "layout.side-in-split",
+		label: "Open /side in a split",
+		description:
+			"A side thread opens in the split pane beside the main view. Off: it opens in the column beside Main. Needs about 640 px; narrower, it opens full width.",
+		aliases: ["split view", "side by side", "side thread"],
+		disabledReason: (ctx) => (ctx.state.oneViewEnabled ? undefined : "Only with the Side Bar or Tab bar layout above."),
+	}),
 	stored("showFeatureTips", false, {
 		id: "layout.tips",
 		label: "Feature tips",

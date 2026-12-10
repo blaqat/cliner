@@ -1,5 +1,5 @@
 import { CheckIcon } from "lucide-react"
-import type { KeyboardEvent, ReactNode } from "react"
+import { type KeyboardEvent, type ReactNode, useMemo } from "react"
 import { AutomationThreadRow } from "@/components/automations/AutomationThreadRow"
 import { runForAutomationThread } from "@/components/automations/automationRunView"
 import type { InboxRow } from "@/components/inbox/inboxUtils"
@@ -10,6 +10,7 @@ import { ThreadCwdTag } from "@/components/inbox/ThreadCwdTag"
 import { threadStatusLabel } from "@/components/inbox/threadStatus"
 import { treeRowStyle } from "@/components/inbox/treeGeometry"
 import type { SearchRow } from "@/components/search/searchUtils"
+import { rowActionEntries, useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
 import type { EffectiveTag } from "@/components/taskGroup/effectiveThreadTags"
 import { noteFileAction } from "@/components/taskGroup/useTaskGroup"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -155,6 +156,14 @@ const PlainThreadRow = ({ row, now, current, onOpen, hit, query = "", tags = [] 
 	const line = rowLine(row, now)
 	const open = () => onOpen(item.id)
 	const snippet = hit?.snippet ? focusSnippet(hit.snippet, query) : undefined
+	const actions = threadRowActions(title, {
+		stashed: !!item.isStashed,
+		settled,
+		onStash: () => void toggleTaskStashed(item.id),
+		onSettle: () => void toggleTaskSettled(item.id),
+	})
+	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "thread" as const, id: item.id }), [item.id]))
+	const { onContextMenu, menu } = useRowContextMenu([splitEntry, ...rowActionEntries(actions, title)])
 	return (
 		<div
 			{...{ [ROW_ATTR]: "" }}
@@ -165,6 +174,7 @@ const PlainThreadRow = ({ row, now, current, onOpen, hit, query = "", tags = [] 
 			data-testid="one-view-row"
 			data-thread-id={item.id}
 			onClick={open}
+			onContextMenu={onContextMenu}
 			onKeyDown={activate(open)}
 			role="button"
 			style={treeRowStyle("minmax(0,1fr)")}
@@ -185,15 +195,7 @@ const PlainThreadRow = ({ row, now, current, onOpen, hit, query = "", tags = [] 
 						{formatListTime(activityTs, now)}
 					</span>
 					{/* Hover or focus swaps the time for Stash and Settle; the title's ellipsis moves left for them. */}
-					<RowActions
-						actions={threadRowActions(title, {
-							stashed: !!item.isStashed,
-							settled,
-							onStash: () => void toggleTaskStashed(item.id),
-							onSettle: () => void toggleTaskSettled(item.id),
-						})}
-						className="self-center"
-					/>
+					<RowActions actions={actions} className="self-center" />
 				</div>
 				<div
 					className="flex min-w-0 items-center gap-1 overflow-hidden text-[11px] leading-4"
@@ -223,6 +225,7 @@ const PlainThreadRow = ({ row, now, current, onOpen, hit, query = "", tags = [] 
 					</span>
 				</div>
 			</div>
+			{menu}
 		</div>
 	)
 }

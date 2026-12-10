@@ -1,7 +1,7 @@
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
-import { type ReactNode, type RefObject, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { isStoppable, type LineageRow, needsAttention } from "@/components/chat/chat-view/utils/threadUtils"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import { isTaskCwdOutsideWorkspace } from "@/components/chat/task-header/TaskWorkingDirectoryBadge"
@@ -10,6 +10,7 @@ import { SideThreadColumn } from "@/components/sideThreads/SideThreadColumn"
 import { setPanelRoom, useSideThreadSlots } from "@/components/sideThreads/sideThreadStore"
 import { Popover } from "@/components/ui/popover"
 import { useExtensionState } from "@/context/ExtensionStateContext"
+import { useElementWidth } from "@/hooks/useElementWidth"
 import { cn } from "@/lib/utils"
 import { PanelSectionsMenu, ROW_ICON_BUTTON_CLASS, ThreadPanelSections, type ThreadUsage } from "./ThreadPanel"
 import {
@@ -43,23 +44,6 @@ function useListDock(): Dock {
 	return dock
 }
 
-/** The element's width, kept current; 0 until it's laid out (or while hidden). */
-function useWidth(ref: RefObject<HTMLElement | null>): number {
-	const [width, setWidth] = useState(0)
-	useLayoutEffect(() => {
-		const element = ref.current
-		if (!element) return
-		if (element.clientWidth > 0) setWidth(element.clientWidth)
-		const observer = new ResizeObserver((entries) => {
-			const entry = entries[0]
-			if (entry && entry.contentRect.width > 0) setWidth(entry.contentRect.width)
-		})
-		observer.observe(element)
-		return () => observer.disconnect()
-	}, [ref])
-	return width
-}
-
 /**
  * The chat plus a side thread opened beside Main, as a column on the side the thread list
  * isn't on, when Main keeps its room. "This thread" itself lives in {@link ThreadPanelFrame}.
@@ -75,7 +59,7 @@ export const ThreadPanelHost = ({
 	children: ReactNode
 }) => {
 	const ref = useRef<HTMLDivElement>(null)
-	const width = useWidth(ref)
+	const width = useElementWidth(ref)
 	const { beside } = useSideThreadSlots()
 	const dock = useListDock()
 
@@ -138,7 +122,7 @@ const PanelHeader = ({ onClose, closeHint }: { onClose: () => void; closeHint: s
  */
 export const ThreadPanelFrame = ({ data, children }: { data?: ThreadPanelData; children: ReactNode }) => {
 	const ref = useRef<HTMLDivElement>(null)
-	const width = useWidth(ref)
+	const width = useElementWidth(ref)
 	const prefs = useThreadPanelPrefs()
 	const { overlayOpen, toggle } = useThreadPanelUi()
 	const room = width >= PANEL_MIN_ROOM

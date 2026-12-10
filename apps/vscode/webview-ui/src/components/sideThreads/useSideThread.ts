@@ -4,14 +4,21 @@ import { StringArrayRequest } from "@shared/proto/cline/common"
 import { sideThreadAnswer, sideThreadAnswerText, WRAP_UP_PROMPT } from "@shared/sideThreads"
 import { useCallback, useEffect, useMemo, useState } from "react"
 import { closeSideThread, sendSideThreadNote, sendToSideThread } from "@/components/chat/chat-view/utils/asideUtils"
+import { splitThreadId, useSplitState } from "@/components/split/splitStore"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { SideThreadServiceClient } from "@/services/grpc-client"
 import { markWrapUp, useSideThreadSlots } from "./sideThreadStore"
 
-/** Keeps the host posting the own rows of the side threads shown for `threadId` (beside it, or its side question). */
+/**
+ * Keeps the host posting the own rows of the threads shown without focus: the side threads shown
+ * for `threadId` (beside it, or its side question) and the thread in the split.
+ */
 export function useWatchedSideThreads(threadId: string | undefined): void {
 	const { beside, question } = useSideThreadSlots()
-	const ids = [threadId && beside[threadId], threadId && question[threadId]].filter((id): id is string => !!id)
+	const split = splitThreadId(useSplitState())
+	const ids = [...new Set([threadId && beside[threadId], threadId && question[threadId], split])].filter(
+		(id): id is string => !!id,
+	)
 	const key = ids.join("\n")
 	useEffect(() => {
 		SideThreadServiceClient.watchSideThreads(StringArrayRequest.create({ value: key ? key.split("\n") : [] })).catch(

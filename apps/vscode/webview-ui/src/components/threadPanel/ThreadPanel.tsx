@@ -15,6 +15,7 @@ import { MENU_ICON_CLASS, MENU_ITEM_CLASS, MENU_SEPARATOR_CLASS } from "@/compon
 import { STATUS_LABEL } from "@/components/inbox/SessionStatusIcon"
 import { openTask, stopSubagent } from "@/components/inbox/sessionActions"
 import { formatListTime } from "@/components/oneView/listTime"
+import { useRowContextMenu, useSplitEntry } from "@/components/split/RowContextMenu"
 import { useTaskGroup } from "@/components/taskGroup/useTaskGroup"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { worktreeStatusText } from "@/components/worktrees/ThreadWorktreeActions"
@@ -294,6 +295,12 @@ const AgentRowView = ({
 		openSideThread(mainId, row.id)
 	}
 	const canOpen = row.kind !== "subagent" || !row.previewOnly || !!onOpenPreview
+	// A preview-only subagent has no thread of its own to show in the split.
+	const previewOnly = row.kind === "subagent" && !!row.previewOnly
+	const splitEntry = useSplitEntry(
+		useMemo(() => (previewOnly ? undefined : { kind: "thread" as const, id: row.id }), [previewOnly, row.id]),
+	)
+	const { onContextMenu, menu } = useRowContextMenu([splitEntry])
 	return (
 		<>
 			<div
@@ -310,6 +317,7 @@ const AgentRowView = ({
 					)}
 					disabled={!canOpen}
 					onClick={open}
+					onContextMenu={onContextMenu}
 					title={`${KIND_LABEL[row.kind]}: ${row.title}`}
 					type="button">
 					<StatusDot status={row.status} />
@@ -365,6 +373,7 @@ const AgentRowView = ({
 					</button>
 				)}
 			</div>
+			{menu}
 			{usage && (
 				<div className={cn(SUB_CLASS, "pb-0.5")} data-testid="agent-usage">
 					{usage}
@@ -531,6 +540,45 @@ const AgentsSection = ({
 
 // ---- Notes ----
 
+/** A note this thread wrote or read; right-click offers Open in split. */
+const NoteLinkRow = ({
+	taskGroupId,
+	slug,
+	name,
+	kind,
+	onOpen,
+}: {
+	taskGroupId: string
+	slug: string
+	name: string
+	kind: "wrote" | "read"
+	onOpen: () => void
+}) => {
+	const splitEntry = useSplitEntry(useMemo(() => ({ kind: "note" as const, taskGroupId, slug }), [taskGroupId, slug]))
+	const { onContextMenu, menu } = useRowContextMenu([splitEntry])
+	return (
+		<>
+			<button
+				className={cn(ACTION_ROW_CLASS, "text-foreground")}
+				data-testid="thread-panel-note-link"
+				onClick={onOpen}
+				onContextMenu={onContextMenu}
+				type="button">
+				<span
+					aria-hidden
+					className={cn(
+						"codicon shrink-0 text-[12px]",
+						kind === "wrote" ? "codicon-edit text-(--vscode-charts-purple)" : "codicon-eye text-description",
+					)}
+				/>
+				<span className="min-w-0 flex-1 truncate">{name}</span>
+				<span className={META_CLASS}>{kind}</span>
+			</button>
+			{menu}
+		</>
+	)
+}
+
 const TaskNotes = ({ taskGroupId, threadId }: { taskGroupId: string; threadId: string }) => {
 	const { navigateToTaskGroup } = useExtensionState()
 	const { details, missing } = useTaskGroup(taskGroupId)
@@ -546,29 +594,24 @@ const TaskNotes = ({ taskGroupId, threadId }: { taskGroupId: string; threadId: s
 			) : (
 				<>
 					{wrote.map((slug) => (
-						<button
-							className={cn(ACTION_ROW_CLASS, "text-foreground")}
+						<NoteLinkRow
 							key={`w:${slug}`}
-							onClick={openNotebook}
-							type="button">
-							<span
-								aria-hidden
-								className="codicon codicon-edit shrink-0 text-[12px] text-(--vscode-charts-purple)"
-							/>
-							<span className="min-w-0 flex-1 truncate">{name(slug)}</span>
-							<span className={META_CLASS}>wrote</span>
-						</button>
+							kind="wrote"
+							name={name(slug)}
+							onOpen={openNotebook}
+							slug={slug}
+							taskGroupId={taskGroupId}
+						/>
 					))}
 					{read.map((slug) => (
-						<button
-							className={cn(ACTION_ROW_CLASS, "text-foreground")}
+						<NoteLinkRow
 							key={`r:${slug}`}
-							onClick={openNotebook}
-							type="button">
-							<span aria-hidden className="codicon codicon-eye shrink-0 text-[12px] text-description" />
-							<span className="min-w-0 flex-1 truncate">{name(slug)}</span>
-							<span className={META_CLASS}>read</span>
-						</button>
+							kind="read"
+							name={name(slug)}
+							onOpen={openNotebook}
+							slug={slug}
+							taskGroupId={taskGroupId}
+						/>
 					))}
 					{details && !wrote.length && !read.length && (
 						<div className={cn(SUB_CLASS, "pl-3")}>This thread hasn't read or written a note yet.</div>

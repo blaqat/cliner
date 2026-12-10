@@ -1,6 +1,7 @@
 import type React from "react"
 import { Breadcrumb, type Crumb } from "@/components/chat/task-header/Breadcrumb"
 import { useOneView } from "@/components/oneView/OneViewContext"
+import { useInSplit } from "@/components/split/InSplitContext"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 
 interface TaskGroupPageHeaderProps {
@@ -28,6 +29,9 @@ export const TaskGroupPageHeader = ({
 	const { hideTaskGroupView, navigateToTaskGroup } = useExtensionState()
 	// One view: the list is home, so no Home crumb; its list toggle leads the header.
 	const oneView = useOneView()
+	// The split has its own header (title, Open here, Close).
+	const inSplit = useInSplit()
+	if (inSplit) return null
 	const crumbs: Crumb[] = [
 		...(oneView.enabled ? [] : [{ id: "home", kind: "home" as const, label: "Home", onSelect: hideTaskGroupView }]),
 		{
