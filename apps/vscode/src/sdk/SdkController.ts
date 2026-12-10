@@ -2960,15 +2960,16 @@ export class Controller {
 	}
 
 	/** A watched thread that isn't running, read from disk once per history revision (state posts are frequent). */
-	private readonly savedThreadViews = new Map<string, { revision: number; view: SideThreadView }>()
+	private savedThreadViews?: Map<string, { revision: number; view: SideThreadView }>
 
 	private async buildSideThreadViews(): Promise<SideThreadView[]> {
 		const views: SideThreadView[] = []
-		for (const id of this.savedThreadViews.keys()) if (!this.watchedSideThreads.has(id)) this.savedThreadViews.delete(id)
+		const savedViews = (this.savedThreadViews ??= new Map())
+		for (const id of savedViews.keys()) if (!this.watchedSideThreads.has(id)) savedViews.delete(id)
 		for (const id of this.watchedSideThreads) {
 			const context = this.taskSessions.get(id)
 			const revision = this.taskHistory.revision
-			const saved = context ? undefined : this.savedThreadViews.get(id)
+			const saved = context ? undefined : savedViews.get(id)
 			if (saved && saved.revision === revision) {
 				views.push(saved.view)
 				continue
@@ -2989,8 +2990,8 @@ export class Controller {
 					? { earlier: messages.length - WATCHED_THREAD_MAX_ROWS }
 					: {}),
 			}
-			if (context) this.savedThreadViews.delete(id)
-			else this.savedThreadViews.set(id, { revision, view })
+			if (context) savedViews.delete(id)
+			else if (revision !== undefined) savedViews.set(id, { revision, view })
 			views.push(view)
 		}
 		return views

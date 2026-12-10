@@ -3302,6 +3302,7 @@ describe("SdkController watched threads (side threads and the split)", () => {
 		Object.assign(controller, {
 			watchedSideThreads: new Set(["side", "plain", "sub", "gone"]),
 			taskSessions: new Map(),
+			sessions: { getSession: () => undefined },
 			taskHistory: {
 				findHistoryItem: async (id: string) => items[id],
 				getClineMessages: async (id: string) => messages[id] ?? [],
@@ -3316,5 +3317,29 @@ describe("SdkController watched threads (side threads and the split)", () => {
 		const sub = views.find((view: { id: string }) => view.id === "sub")
 		expect(sub.messages.map((row: ClineMessage) => row.text)).toEqual(["sub work"])
 		expect(sub.earlier).toBeUndefined()
+	})
+
+	it("reads a saved thread once per history revision, and shows a live subagent that isn't saved yet", async () => {
+		const controller = Object.create(SdkController.prototype)
+		const getClineMessages = vi.fn(async (_id: string) => [message(1, "saved row")])
+		const history = {
+			revision: 1,
+			findHistoryItem: async (id: string) => (id === "plain" ? { id: "plain", task: "thread" } : undefined),
+			getClineMessages,
+		}
+		Object.assign(controller, {
+			watchedSideThreads: new Set(["plain", "live-sub"]),
+			taskSessions: new Map(),
+			sessions: { getSession: () => undefined },
+			subagentThreads: new Map([["live-sub", { id: "live-sub", isSubagent: true, task: "subagent" }]]),
+			taskHistory: history,
+		})
+		const first = await controller.buildSideThreadViews()
+		expect(first.map((view: { id: string }) => view.id)).toEqual(["plain", "live-sub"])
+		await controller.buildSideThreadViews()
+		expect(getClineMessages.mock.calls.filter(([id]) => id === "plain")).toHaveLength(1)
+		history.revision = 2
+		await controller.buildSideThreadViews()
+		expect(getClineMessages.mock.calls.filter(([id]) => id === "plain")).toHaveLength(2)
 	})
 })
