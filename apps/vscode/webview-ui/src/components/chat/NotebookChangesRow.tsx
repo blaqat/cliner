@@ -2,7 +2,7 @@ import type { ClineMessage } from "@shared/ExtensionMessage"
 import { ApplyNotebookChangesRequest, DiscardNotebookChangesRequest, NotebookActionRequest } from "@shared/proto/cline/task_group"
 import { SKILL_DRAFTS_ID, SKILL_ITEM_KINDS } from "@shared/skillsets"
 import { ABOUT_YOU_ID, estimateTokens, type NotebookChange, type NotebookChangesPayload } from "@shared/task-groups"
-import { useEffect, useMemo, useState } from "react"
+import { type KeyboardEvent, useEffect, useMemo, useRef, useState } from "react"
 import { InlineNotice } from "@/components/common/InlineNotice"
 import { LinkButton } from "@/components/common/LinkButton"
 import { DocEditor } from "@/components/docEditor/DocEditor"
@@ -346,6 +346,18 @@ function ReviewCard({
 		if (open === undefined) openChanges.delete(cardKey)
 		else openChanges.set(cardKey, open)
 	}, [cardKey, open])
+	// Opening a change (not scrolling back to one) moves focus into it, so Escape reaches it; Escape
+	// collapses it and puts focus back on what opened it: its chip, or the "Open …" link.
+	const cardRef = useRef<HTMLDivElement>(null)
+	const regionRef = useRef<HTMLDivElement>(null)
+	const focusOnOpen = useRef(false)
+	const opener = useRef<string>()
+	const returnFocusTo = useRef<string>()
+	const openFrom = (key: string, from: "chip" | "link") => {
+		focusOnOpen.current = true
+		opener.current = `${from}:${key}`
+		setOpen(key)
+	}
 	const [sending, setSending] = useState(false)
 	const [error, setError] = useState<string | null>(null)
 	const entries = groups.flatMap((payload) =>
@@ -357,6 +369,41 @@ function ReviewCard({
 		})),
 	)
 	const opened = entries.find((entry) => entry.key === open)
+	useEffect(() => {
+		if (!opened || !focusOnOpen.current) return
+		focusOnOpen.current = false
+		regionRef.current?.focus({ preventScroll: true })
+	}, [opened])
+	useEffect(() => {
+		const target = returnFocusTo.current
+		if (open !== undefined || !target) return
+		returnFocusTo.current = undefined
+		const [from, ...rest] = target.split(":")
+		const key = rest.join(":")
+		const candidates = Array.from(cardRef.current?.querySelectorAll<HTMLElement>("[data-opens-change]") ?? [])
+		const matching = candidates.filter((element) => element.dataset.opensChange === key)
+		;(matching.find((element) => element.dataset.opener === from) ?? matching[0])?.focus()
+	}, [open])
+	const collapseOnEscape = (event: KeyboardEvent<HTMLDivElement>) => {
+		if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return
+		// The change's Escape only: not the composer's stash or the chat's own Escape.
+		event.preventDefault()
+		event.stopPropagation()
+		returnFocusTo.current = opener.current ?? `chip:${open}`
+		opener.current = undefined
+		setOpen(undefined)
+	}
+	const keepFocusAfterEditorEscape = (event: KeyboardEvent<HTMLDivElement>) => {
+		if (event.key !== "Escape") return
+		const target = event.target as HTMLElement
+		if (target.tagName !== "TEXTAREA" && target.tagName !== "INPUT") return
+		// An editor takes this Escape (Edit → Preview) and its field goes away; keep focus in the change so the
+		// next Escape collapses it.
+		setTimeout(() => {
+			const region = regionRef.current
+			if (region?.isConnected && !region.contains(document.activeElement)) region.focus({ preventScroll: true })
+		}, 0)
+	}
 	const invalid = entries.find(({ change }) => change.skill?.validationError)
 	const blocked = entries.find(({ change }) => change.skill?.conflict || (!hasWorkspace && change.skill?.scope === "workspace"))
 	const keepBlocked = invalid || blocked
@@ -481,7 +528,8 @@ function ReviewCard({
 	return (
 		<div
 			className="rounded-xs border border-editor-group-border bg-code px-2.5 py-2 text-xs"
-			data-testid="notebook-changes-card">
+			data-testid="notebook-changes-card"
+			ref={cardRef}>
 			<div className="flex flex-wrap items-center gap-1.5">
 				<i aria-hidden className={`codicon codicon-${headIcon} text-(--vscode-charts-purple)`} />
 				<span className="min-w-0 flex-1 truncate">
@@ -502,7 +550,12 @@ function ReviewCard({
 			{keepBlocked && open !== keepBlocked.key && (
 				<p className="m-0 mt-1 text-[11px] text-description">
 					{invalid ? invalid.change.skill?.validationError : "Review this proposal before keeping it."}{" "}
-					<LinkButton onClick={() => setOpen(keepBlocked.key)}>Open {keepBlocked.change.name}</LinkButton>
+					<LinkButton
+						data-opener="link"
+						data-opens-change={keepBlocked.key}
+						onClick={() => openFrom(keepBlocked.key, "link")}>
+						Open {keepBlocked.change.name}
+					</LinkButton>
 				</p>
 			)}
 			<div className="mt-1.5 flex flex-wrap gap-1">
@@ -515,8 +568,10 @@ function ReviewCard({
 								? "border-(--vscode-focusBorder) bg-[color-mix(in_srgb,var(--vscode-charts-purple)_22%,transparent)]"
 								: "border-[color-mix(in_srgb,var(--vscode-charts-purple)_45%,transparent)] bg-[color-mix(in_srgb,var(--vscode-charts-purple)_12%,transparent)] hover:bg-[color-mix(in_srgb,var(--vscode-charts-purple)_22%,transparent)]",
 						)}
+						data-opener="chip"
+						data-opens-change={key}
 						key={key}
-						onClick={() => setOpen((current) => (current === key ? undefined : key))}
+						onClick={() => (open === key ? setOpen(undefined) : openFrom(key, "chip"))}
 						title={change.summary ?? `Open ${change.name}`}
 						type="button">
 						<i
@@ -541,30 +596,41 @@ function ReviewCard({
 				</p>
 			)}
 			{answered.length > 0 && <div className="mt-1 text-[11px] text-description">Already {answered.join(", ")}</div>}
-			{opened &&
-				(opened.kind === "skills" ? (
-					<OpenedSkillDraft
-						change={opened.change}
-						hasWorkspace={hasWorkspace}
-						hooksEnabled={hooksEnabled}
-						key={opened.key}
-						onAction={(name, extra) => void action(opened.payload, opened.change.slug, name, extra)}
-						onDrop={() => void dropOne(opened.payload, opened.change.slug)}
-						onHooksSettings={onHooksSettings}
-						onKeep={() => void keepOne(opened.payload, opened.change.slug)}
-						sending={sending}
-					/>
-				) : (
-					<OpenedChange
-						aboutYou={opened.kind === "about"}
-						change={opened.change}
-						key={opened.key}
-						onAction={(name, extra) => void action(opened.payload, opened.change.slug, name, extra)}
-						onDrop={() => void dropOne(opened.payload, opened.change.slug)}
-						onKeep={() => void keepOne(opened.payload, opened.change.slug)}
-						sending={sending}
-					/>
-				))}
+			{opened && (
+				// biome-ignore lint/a11y/noStaticElementInteractions: Escape anywhere in the opened change collapses it
+				// biome-ignore lint/a11y/noNoninteractiveElementInteractions: a focus target (tabIndex -1), not a control
+				<div
+					className="outline-none"
+					data-testid="notebook-opened-region"
+					onKeyDown={collapseOnEscape}
+					onKeyDownCapture={keepFocusAfterEditorEscape}
+					ref={regionRef}
+					tabIndex={-1}>
+					{opened.kind === "skills" ? (
+						<OpenedSkillDraft
+							change={opened.change}
+							hasWorkspace={hasWorkspace}
+							hooksEnabled={hooksEnabled}
+							key={opened.key}
+							onAction={(name, extra) => void action(opened.payload, opened.change.slug, name, extra)}
+							onDrop={() => void dropOne(opened.payload, opened.change.slug)}
+							onHooksSettings={onHooksSettings}
+							onKeep={() => void keepOne(opened.payload, opened.change.slug)}
+							sending={sending}
+						/>
+					) : (
+						<OpenedChange
+							aboutYou={opened.kind === "about"}
+							change={opened.change}
+							key={opened.key}
+							onAction={(name, extra) => void action(opened.payload, opened.change.slug, name, extra)}
+							onDrop={() => void dropOne(opened.payload, opened.change.slug)}
+							onKeep={() => void keepOne(opened.payload, opened.change.slug)}
+							sending={sending}
+						/>
+					)}
+				</div>
+			)}
 			{error && (
 				<InlineNotice className="mt-2" tone="error">
 					{error}

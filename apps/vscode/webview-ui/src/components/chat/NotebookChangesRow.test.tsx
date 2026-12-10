@@ -342,3 +342,105 @@ it("shows disk conflicts on the skill chip with version choices and both texts",
 		),
 	)
 })
+
+describe("Escape on an opened change", () => {
+	const renderInChat = (row = message()) => {
+		const chatEscape = vi.fn()
+		const windowEscape = vi.fn()
+		const onWindowKey = (event: KeyboardEvent) => {
+			if (event.key === "Escape") windowEscape()
+		}
+		window.addEventListener("keydown", onWindowKey)
+		// The chat's own Escape (ChatView's return-to-thread, the composer's stash) sits above the row.
+		const view = render(
+			// biome-ignore lint/a11y/noStaticElementInteractions: stands in for the chat's Escape handler
+			<div onKeyDown={(event) => event.key === "Escape" && chatEscape()}>
+				<NotebookChangesRow message={row} />
+			</div>,
+		)
+		return { chatEscape, windowEscape, cleanup: () => window.removeEventListener("keydown", onWindowKey), ...view }
+	}
+
+	it("opening moves focus into the change; Escape collapses it and returns focus to its chip, and nothing else", () => {
+		const { chatEscape, windowEscape, cleanup } = renderInChat()
+		open()
+		const region = screen.getByTestId("notebook-opened-region")
+		expect(region).toHaveFocus()
+
+		fireEvent.keyDown(region, { key: "Escape" })
+		expect(screen.queryByTestId("notebook-opened-change")).not.toBeInTheDocument()
+		expect(screen.getByRole("button", { name: /^Plan/ })).toHaveFocus()
+		expect(screen.getByRole("button", { name: /^Plan/ })).toHaveAttribute("aria-expanded", "false")
+		expect(chatEscape).not.toHaveBeenCalled()
+		expect(windowEscape).not.toHaveBeenCalled()
+
+		// A closed row leaves Escape to the chat.
+		fireEvent.keyDown(screen.getByRole("button", { name: /^Plan/ }), { key: "Escape" })
+		expect(chatEscape).toHaveBeenCalledTimes(1)
+		cleanup()
+	})
+
+	it("Escape from a button inside the change collapses it too", () => {
+		renderInChat()
+		open()
+		fireEvent.keyDown(screen.getByRole("button", { name: "Show whole note" }), { key: "Escape" })
+		expect(screen.queryByTestId("notebook-opened-change")).not.toBeInTheDocument()
+	})
+
+	it("a change still open after the list remounts the row doesn't take focus", () => {
+		const first = render(<NotebookChangesRow message={message()} />)
+		open()
+		first.unmount()
+		const composer = document.createElement("textarea")
+		document.body.append(composer)
+		composer.focus()
+		render(<NotebookChangesRow message={message()} />)
+		expect(screen.getByTestId("notebook-opened-change")).toBeInTheDocument()
+		expect(composer).toHaveFocus()
+		composer.remove()
+	})
+
+	it("in an editor, the first Escape leaves Edit and the next collapses", async () => {
+		const { chatEscape, cleanup } = renderInChat()
+		open()
+		fireEvent.click(screen.getByRole("button", { name: "Edit Plan" }))
+		const body = screen.getByRole("textbox", { name: "Plan body" })
+		body.focus()
+		fireEvent.keyDown(body, { key: "Escape" })
+		expect(screen.queryByRole("textbox", { name: "Plan body" })).not.toBeInTheDocument()
+		expect(screen.getByTestId("notebook-opened-change")).toBeInTheDocument()
+		const region = screen.getByTestId("notebook-opened-region")
+		await waitFor(() => expect(region).toHaveFocus())
+
+		fireEvent.keyDown(region, { key: "Escape" })
+		expect(screen.queryByTestId("notebook-opened-change")).not.toBeInTheDocument()
+		expect(screen.getByRole("button", { name: /^Plan/ })).toHaveFocus()
+		expect(chatEscape).not.toHaveBeenCalled()
+		cleanup()
+	})
+
+	it("collapses a skill proposal and returns focus to the Open link that opened it", () => {
+		const candidate = {
+			...payload,
+			taskGroupId: SKILL_DRAFTS_ID,
+			changes: [
+				{
+					...payload.changes[0],
+					slug: "automation-prep",
+					name: "prep",
+					skill: { kind: "automation", scope: "global", validationError: "Missing YAML frontmatter" },
+				},
+			],
+		}
+		const row = message(10, candidate)
+		mocks.state = { clineMessages: [row] }
+		renderInChat(row)
+		fireEvent.click(screen.getByRole("button", { name: "Open prep" }))
+		expect(screen.getByTestId("skill-draft-opened")).toBeInTheDocument()
+		const region = screen.getByTestId("notebook-opened-region")
+		expect(region).toHaveFocus()
+		fireEvent.keyDown(region, { key: "Escape" })
+		expect(screen.queryByTestId("skill-draft-opened")).not.toBeInTheDocument()
+		expect(screen.getByRole("button", { name: "Open prep" })).toHaveFocus()
+	})
+})
