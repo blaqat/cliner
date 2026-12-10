@@ -89,10 +89,14 @@ export async function startAside({ text = "", images = [], files = [], ...reques
 	}
 }
 
-/** Settings › Layout › Open /side in a new pane is on, in a layout with panes that has room to show one more. */
+/**
+ * Settings › Layout › Open /side in a new pane is on, in a layout with panes. Room doesn't matter:
+ * a view too small for the layout shows the focused pane with a switcher, and the new pane is one
+ * more chip there (at 4 panes it replaces the one focused longest ago).
+ */
 function sideGoesToPane(): boolean {
 	const panes = getPanesState()
-	return panes.available && panes.sideInNewPane && panes.room
+	return panes.available && panes.sideInNewPane
 }
 
 /**
