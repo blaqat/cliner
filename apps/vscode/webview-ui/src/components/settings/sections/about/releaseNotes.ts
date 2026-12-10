@@ -168,6 +168,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"Picking a note in search opens its note page",
 					"Copying a reply that is just a code block copies the code without the ``` fences",
 					"The Preview / Edit switch's labels are centered",
+					"⌘S (stash) and ⌘K (search) work while the composer has focus",
 					"A prompt you send after switching Ask/Act no longer comes back into the composer, and quotes and message tags go along when the switch sends it",
 					"Azure keys reach the model list and connection test, and API Management keys can go in their own header",
 					"A reply that comes back as reasoning only is asked for its answer once, then explained instead of ending silently",
