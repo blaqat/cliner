@@ -418,6 +418,8 @@ function isRootHistoryRecord(record: SessionHistoryRecord): boolean {
 
 export class SdkTaskHistory {
 	private readonly transcriptCache = new ThreadTranscriptCache()
+	/** The ids the last read of each thread gave its rows once saved review rows and side notes were merged in. */
+	private readonly mergedRowIds = new Map<string, { key: string; ids: number[] }>()
 	private readonly transcriptPrewarmer?: ThreadTranscriptPrewarmer
 	private cachedHistoryHost?: VscodeSessionHost
 	private cachedHistoryHostPromise?: Promise<VscodeSessionHost>
@@ -1024,16 +1026,31 @@ export class SdkTaskHistory {
 			? mergeLegacyUiMessagesWithResumedSdkMessages(readUiMessages(taskId, legacyTask.dataDir), clineMessages)
 			: clineMessages
 		let nextId = projectedMessages.reduce((id, row) => Math.max(id, row.ts), 0)
-		const notebookMessages = mergeNotebookChangesMessages(
-			projectedMessages,
-			sdkRecord?.metadata?.notebookChangesMessages,
-			() => this.options.getMinter?.().nextId() ?? ++nextId,
-		)
-		const messages = mergeSideThreadNotes(
-			notebookMessages,
-			sdkRecord?.metadata?.sideThreadNotes,
-			() => this.options.getMinter?.().nextId() ?? ++nextId,
-		)
+		// Merging gives every row a new id. Reading the same rows and saved notes again gives the same ids
+		// again, so re-reading a thread that wrote notes (focusing its pane) doesn't remount its chat list.
+		const saved = sdkRecord?.metadata
+		const key = [
+			projectedMessages.length,
+			projectedMessages[0]?.ts,
+			projectedMessages.at(-1)?.ts,
+			JSON.stringify(saved?.notebookChangesMessages ?? null),
+			JSON.stringify(saved?.sideThreadNotes ?? null),
+		].join("\n")
+		const previous = this.mergedRowIds.get(taskId)
+		const replay = previous?.key === key ? previous.ids : undefined
+		const ids: number[] = []
+		const nextTs = () => {
+			const id = replay?.[ids.length] ?? this.options.getMinter?.().nextId() ?? ++nextId
+			ids.push(id)
+			return id
+		}
+		const notebookMessages = mergeNotebookChangesMessages(projectedMessages, saved?.notebookChangesMessages, nextTs)
+		const messages = mergeSideThreadNotes(notebookMessages, saved?.sideThreadNotes, nextTs)
+		if (ids.length) {
+			this.mergedRowIds.delete(taskId)
+			this.mergedRowIds.set(taskId, { key, ids })
+			if (this.mergedRowIds.size > 200) this.mergedRowIds.delete(this.mergedRowIds.keys().next().value as string)
+		}
 		return (await timeOpenPart("notes", () => this.options.resolveNotebookChanges?.(taskId, messages))) ?? messages
 	}
 

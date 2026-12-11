@@ -9,6 +9,7 @@ import type { McpHub } from "@/services/mcp/McpHub"
 import type { TelemetryService } from "@/services/telemetry/TelemetryService"
 import reopenedCompletedThread from "./__fixtures__/reopened-completed-thread.json"
 import { deleteLegacyTask, readApiConversationHistory, readTaskHistory, readUiMessages } from "./legacy-state-reader"
+import { MessageIdMinter } from "./message-id-minter"
 import { sdkMessagesToClineMessages } from "./message-translator"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import {
@@ -1541,6 +1542,47 @@ describe("SdkTaskHistory", () => {
 		expect(JSON.parse(restored.find((message) => message.say === "notebook_changes")!.text!).status).toBe("applied")
 	})
 
+	it("gives a thread that wrote notes the same row ids each time it's read, so its open chat list stays mounted", async () => {
+		const dir = await fs.mkdtemp(path.join(os.tmpdir(), "cline-merged-ids-"))
+		const messagesPath = path.join(dir, "root.messages.json")
+		await fs.writeFile(messagesPath, "[]")
+		const card = {
+			ts: 7,
+			type: "say",
+			say: "notebook_changes",
+			sdkMessageIndex: 1,
+			text: JSON.stringify({ revision: "r1", taskGroupId: "group", threadId: "root", status: "applied", changes: [] }),
+		}
+		const note = { pending: false, message: { ts: 8, type: "say", say: "subagent_update", text: "<side_thread_update a>" } }
+		// One process-wide minter, as in the extension: every id it gives out is new.
+		const minter = new MessageIdMinter()
+		const { history, readMessages } = makeHistory(
+			[
+				makeSessionRecord("root", {
+					messagesPath,
+					metadata: { taskGroupId: "group", notebookChangesMessages: [card], sideThreadNotes: [note] },
+				}),
+			],
+			undefined,
+			undefined,
+			undefined,
+			{ getMinter: () => minter },
+		)
+		readMessages.mockResolvedValue([
+			{ role: "user", content: "First" },
+			{ role: "assistant", content: "Done" },
+		] as never)
+		try {
+			const first = await history.getClineMessages("root")
+			const again = await history.getClineMessages("root")
+			expect(first.some((message) => message.say === "notebook_changes")).toBe(true)
+			expect(new Set(first.map((message) => message.ts)).size).toBe(first.length)
+			expect(again.map((message) => message.ts)).toEqual(first.map((message) => message.ts))
+		} finally {
+			await fs.rm(dir, { recursive: true, force: true })
+		}
+	})
+
 	it("adds a tool warning to legacy initial messages when resuming", async () => {
 		legacyStateReaderMock.taskHistory = [makeHistoryItem("legacy-task", { task: "legacy prompt" })]
 		legacyStateReaderMock.apiConversationHistory = [
@@ -1885,7 +1927,10 @@ function makeHistory(
 	telemetry?: TelemetryService,
 	legacyExtensionStorageDir?: string,
 	cloud?: CloudHistorySource,
-	automation?: Pick<SdkTaskHistoryOptions, "stopAutomationForDeletion" | "automationDeleted" | "automationDeletionBlocked">,
+	automation?: Pick<
+		SdkTaskHistoryOptions,
+		"stopAutomationForDeletion" | "automationDeleted" | "automationDeletionBlocked" | "getMinter"
+	>,
 ) {
 	let currentRecords = records
 	const updateSession = vi.fn(
