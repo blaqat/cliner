@@ -247,6 +247,8 @@ describe("pane renders on a focus switch", () => {
 				// A pane not in the switch doesn't render: not its frame, its header or its chat.
 				expect(renders(paneId, "PaneFrame"), `switch ${i} frame of ${paneId}`).toBe(0)
 				expect(renders(paneId, "PaneHeader"), `switch ${i} header of ${paneId}`).toBe(0)
+				expect(renders(paneId, "PaneTop"), `switch ${i} top of ${paneId}`).toBe(0)
+				expect(renders(paneId, "PaneLoading"), `switch ${i} loading overlay of ${paneId}`).toBe(0)
 				expect(renders(paneId, "ChatPane"), `switch ${i} chat in ${paneId}`).toBe(0)
 			}
 			// The two panes in it render their chat a few times (focus, then the host's state).

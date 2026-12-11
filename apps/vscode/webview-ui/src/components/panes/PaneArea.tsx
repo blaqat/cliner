@@ -66,6 +66,7 @@ import {
 	usePanesState,
 } from "./paneStore"
 import { describePaneTitle, paneIcon } from "./paneTitle"
+import { sameFields, useWindowStateSelector, WindowStatePublisher } from "./windowState"
 
 /** Pointer travel before a press on a pane header becomes a drag. */
 const DRAG_THRESHOLD = 5
@@ -238,6 +239,7 @@ export const PaneArea = ({ renderPane, hidden }: { renderPane: () => ReactNode; 
 			className={cn("flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden", hidden && "hidden")}
 			data-testid="pane-area"
 			ref={outerRef}>
+			<WindowStatePublisher />
 			{multi && !showAll && <PaneSwitcher />}
 			<div className="relative min-h-0 min-w-0 flex-1" ref={innerRef}>
 				{ids.map((id) => (
@@ -499,8 +501,7 @@ const paneLabelId = (id: string) => `pane-label-${id}`
 
 /**
  * A pane's header, its accessible name and its failed-switch banner: the parts that read the window's
- * state (the thread's title, whether it needs you). They render with each state post; the frame and
- * the chat under it don't.
+ * state (the thread's title, whether it needs you), through a selector: they render when those change.
  */
 const PaneTop = ({
 	id,
@@ -518,8 +519,7 @@ const PaneTop = ({
 	onStartDrag: (id: string, event: ReactPointerEvent<HTMLElement>) => void
 }) => {
 	usePaneDebugRender("PaneTop", id)
-	const state = useExtensionState()
-	const info = describePane(location, state)
+	const info = useWindowStateSelector((state) => describePane(location, state), sameFields)
 	return (
 		<>
 			{multi && (
@@ -570,10 +570,16 @@ const PaneTop = ({
 
 /** Over a pane on a thread it has nothing of yet: loading, or why it can't show. */
 const PaneLoading = ({ id, live, location }: { id: string; live: boolean; location: PaneLocation }) => {
-	const state = useExtensionState()
+	usePaneDebugRender("PaneLoading", id)
 	const thread = location.kind === "thread" ? location.id : undefined
-	const item = thread ? state.taskHistory?.find((entry) => entry.id === thread) : undefined
-	const waiting = !!thread && !live && !threadSnapshot(state, thread)
+	const { waiting, inHistory, hydrated } = useWindowStateSelector(
+		(state) => ({
+			waiting: !!thread && !live && !threadSnapshot(state, thread),
+			inHistory: !!thread && !!state.taskHistory?.some((entry) => entry.id === thread),
+			hydrated: state.didHydrateState,
+		}),
+		sameFields,
+	)
 	useEffect(() => {
 		if (waiting) paneDebug("pane-loading", id)
 	}, [waiting, id])
@@ -582,7 +588,7 @@ const PaneLoading = ({ id, live, location }: { id: string; live: boolean; locati
 		<div
 			className="absolute inset-0 z-10 flex flex-col items-start gap-1.5 bg-(--vscode-sidebar-background) p-3 text-[12px] text-description"
 			data-testid="pane-loading">
-			{item || !state.didHydrateState ? (
+			{inHistory || !hydrated ? (
 				<span className="flex items-center gap-1.5">
 					<span
 						aria-hidden
