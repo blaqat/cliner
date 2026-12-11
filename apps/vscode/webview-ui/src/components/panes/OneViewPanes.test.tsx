@@ -1,8 +1,10 @@
-import { renderHook } from "@testing-library/react"
+import { act, renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { availablePaneCommands, usePaneCommandAvailability, usePaneThreadWatch } from "./OneViewPanes"
+import { clearQuestion, resetSideThreadSlots, showQuestion } from "@/components/sideThreads/sideThreadStore"
+import { availablePaneCommands, usePaneCommandAvailability } from "./OneViewPanes"
 import { getPanesState, openInNewPane, splitPaneAt } from "./paneStore"
 import { setUpPanes } from "./paneTestUtils"
+import { usePaneThreadWatch } from "./usePaneThreadWatch"
 
 const mocks = vi.hoisted(() => ({
 	watchPaneThreads: vi.fn(async (_request: { value: string[] }) => ({})),
@@ -17,6 +19,7 @@ vi.mock("@/services/grpc-client", () => ({
 
 beforeEach(() => {
 	setUpPanes()
+	resetSideThreadSlots()
 	mocks.state.currentTaskItem = { id: "a" }
 	mocks.watchPaneThreads.mockClear()
 	mocks.setPaneCommandsAvailable.mockClear()
@@ -25,15 +28,24 @@ beforeEach(() => {
 describe("One view panes and the host", () => {
 	it("leaving the panes (Classic) stops the host watching their threads (finding 9)", () => {
 		openInNewPane({ kind: "thread", id: "b" }, { focus: false })
-		const { unmount } = renderHook(() => usePaneThreadWatch())
+		const { unmount } = renderHook(() => usePaneThreadWatch(true))
 		expect(mocks.watchPaneThreads).toHaveBeenLastCalledWith({ value: ["a", "b"] })
 		unmount()
 		expect(mocks.watchPaneThreads).toHaveBeenLastCalledWith({ value: [] })
 	})
 
+	it("watches just the side question in Classic and clears its watch on dismissal", () => {
+		openInNewPane({ kind: "thread", id: "b" }, { focus: false })
+		showQuestion("a", "q")
+		renderHook(() => usePaneThreadWatch(false))
+		expect(mocks.watchPaneThreads).toHaveBeenLastCalledWith({ value: ["q"] })
+		act(() => clearQuestion("a"))
+		expect(mocks.watchPaneThreads).toHaveBeenLastCalledWith({ value: [] })
+	})
+
 	it("nothing watched, nothing to stop", () => {
 		mocks.state.currentTaskItem = undefined
-		const { unmount } = renderHook(() => usePaneThreadWatch())
+		const { unmount } = renderHook(() => usePaneThreadWatch(true))
 		unmount()
 		expect(mocks.watchPaneThreads).not.toHaveBeenCalled()
 	})

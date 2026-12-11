@@ -121,6 +121,8 @@ message Settings {
   reserved 142; // was yolo_mode_toggled (removed; migrated into auto_approval_settings)
   reserved 149;
   reserved "focus_chain_settings";
+  reserved 1201;
+  reserved "side_in_new_pane";
   optional string lite_llm_base_url = 1;
   optional bool lite_llm_use_prompt_cache = 2;
   optional string anthropic_base_url = 4;
@@ -303,7 +305,6 @@ message Settings {
   optional bool continue_answer_on_act_switch = 1198;
   optional bool one_view_enabled = 1199;
   optional string top_bar_hidden_buttons = 1200;
-  optional bool side_in_new_pane = 1201;
 }
 
 message State {
@@ -476,8 +477,8 @@ message UpdateSettingsRequest {
   optional int32 open_telemetry_log_max_queue_size = 1084;
   // Title-bar buttons the user hid, as a JSON array of ids (see src/shared/topBarButtons.ts).
   optional string top_bar_hidden_buttons = 1130;
-  // Settings › Layout › Open /side in a new pane.
-  optional bool side_in_new_pane = 1131;
+  reserved 1131;
+  reserved "side_in_new_pane";
 }
 
 // A named profile: a saved model configuration run at a reasoning effort.

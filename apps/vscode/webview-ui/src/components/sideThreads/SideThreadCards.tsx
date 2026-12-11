@@ -1,16 +1,17 @@
 import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
-import { sideThreadAnswer, sideThreadAnswerText } from "@shared/sideThreads"
+import { sideThreadAnswer, sideThreadAnswerText, sideThreadOwnMessages } from "@shared/sideThreads"
 import { MessageSquareDashedIcon, SplitIcon } from "lucide-react"
 import { useEffect, useRef, useState } from "react"
 import { closeSideThread, keepSideQuestion, sendSideThreadNote } from "@/components/chat/chat-view/utils/asideUtils"
 import { asideTitle } from "@/components/chat/chat-view/utils/threadUtils"
 import MarkdownBlock from "@/components/common/MarkdownBlock"
 import { openTask } from "@/components/inbox/sessionActions"
+import { findThreadPane, focusPane, retargetFocusedPane } from "@/components/panes/paneStore"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import { clearQuestion, useSideThreadSlots } from "./sideThreadStore"
-import { isPhaseRunning, useSideThreadView, useWrapUp } from "./useSideThread"
+import { isPhaseRunning, useWrapUp } from "./useSideThread"
 
 export const LINK_BUTTON_CLASS =
 	"inline-flex h-4.5 shrink-0 cursor-pointer items-center gap-0.75 whitespace-nowrap rounded-xs border-0 bg-transparent px-1.5 text-[11px] text-link hover:bg-toolbar-hover disabled:cursor-not-allowed disabled:opacity-50"
@@ -171,6 +172,16 @@ export const WrapUpButton = ({
 
 // ---- Own view: the line under the header ----
 
+function returnToMain(id: string) {
+	const pane = findThreadPane(id)
+	if (pane) {
+		focusPane(pane)
+		return
+	}
+	retargetFocusedPane({ kind: "thread", id })
+	void openTask(id)
+}
+
 /**
  * In a side thread's own view: whose side thread it is, Main's live status, and Wrap up.
  * Closing (×) is the strip chip or the panel row; here the line leads back to Main.
@@ -190,7 +201,7 @@ export const SideThreadBanner = () => {
 			{main ? (
 				<button
 					className="min-w-0 cursor-pointer truncate border-0 bg-transparent p-0 text-[11px] text-link hover:underline"
-					onClick={() => void openTask(main.id)}
+					onClick={() => returnToMain(main.id)}
 					title="Back to main"
 					type="button">
 					Main
@@ -229,7 +240,7 @@ export const OwnViewWrapUpCard = () => {
 						? [clineMessages[0], ...transcriptWindow.earlierWrapUpRows, ...clineMessages.slice(1)]
 						: (clineMessages ?? [])
 				}
-				onDone={() => main && void openTask(main.id)}
+				onDone={() => main && returnToMain(main.id)}
 				phase={turnState?.phase}
 				sideId={currentTaskItem.id}
 			/>
@@ -245,17 +256,18 @@ export const OwnViewWrapUpCard = () => {
  * Keep turns it into a side thread; × or Esc closes it (it stays under Main in the panel).
  */
 export const SideQuestionCard = () => {
-	const { currentTaskItem } = useExtensionState()
+	const { currentTaskItem, paneThreadViews, taskHistory } = useExtensionState()
 	const { question } = useSideThreadSlots()
 	const threadId = currentTaskItem?.id
 	const questionId = threadId ? question[threadId] : undefined
-	const { item, view } = useSideThreadView(questionId)
+	const item = taskHistory?.find((entry) => entry.id === questionId)
+	const view = paneThreadViews?.find((entry) => entry.id === questionId)
 	const [busy, setBusy] = useState(false)
 	const [error, setError] = useState<string>()
 	const cardRef = useRef<HTMLDivElement>(null)
 	if (!threadId || !questionId) return null
-	const messages = view?.messages ?? []
-	const running = !view || isPhaseRunning(view.phase)
+	const messages = view && item ? sideThreadOwnMessages(view.clineMessages, item.sideForkIndex) : []
+	const running = !view || isPhaseRunning(view.turnState?.phase)
 	const answer = sideThreadAnswer(messages)
 	const answerText = sideThreadAnswerText(answer)
 	const asked = messages.find((message) => message.say === "user_feedback" || message.say === "task")?.text

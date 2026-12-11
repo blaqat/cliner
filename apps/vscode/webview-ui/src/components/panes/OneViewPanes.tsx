@@ -1,4 +1,3 @@
-import { StringArrayRequest } from "@shared/proto/cline/common"
 import { PaneCommandsRequest } from "@shared/proto/cline/ui"
 import { type ReactNode, useCallback, useEffect, useRef } from "react"
 import { useLeaveDeletedThread } from "@/components/chat/chat-view/hooks/useLeaveDeletedThread"
@@ -6,11 +5,10 @@ import { openTask } from "@/components/inbox/sessionActions"
 import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
 import { OneViewLayout } from "@/components/oneView/OneViewLayout"
 import { useSideQuestionDismissal } from "@/components/sideThreads/useSideQuestionDismissal"
-import { useWatchedSideThreads } from "@/components/sideThreads/useSideThread"
-import { ThreadPanelFrame, ThreadPanelHost } from "@/components/threadPanel/ThreadPanelHost"
+import { ThreadPanelFrame } from "@/components/threadPanel/ThreadPanelHost"
 import WalkthroughView from "@/components/walkthrough/WalkthroughView"
 import { useExtensionState } from "@/context/ExtensionStateContext"
-import { SideThreadServiceClient, UiServiceClient } from "@/services/grpc-client"
+import { UiServiceClient } from "@/services/grpc-client"
 import { useFocusedPanelData } from "./focusedPanel"
 import { PaneArea } from "./PaneArea"
 import { paneIds } from "./paneLayout"
@@ -27,11 +25,9 @@ import {
 	registerPaneNavigator,
 	restoreFocusedPane,
 	retargetFocusedPane,
-	setSideInNewPane,
 	splitPaneAt,
 	syncFocusedPane,
 	usePanesState,
-	visiblePaneThreadIds,
 } from "./paneStore"
 
 /** Runs a pane command from the command palette or its keybinding. */
@@ -56,8 +52,7 @@ export function runPaneCommand(command: string): void {
 }
 
 /**
- * One view: the thread list beside the panes. The top bar, the list, "This thread" and the side
- * thread column are once per window and follow the focused pane; each pane renders `renderPane()`
+ * One view: the thread list beside the panes. The top bar, list and "This thread" follow the focused pane. Each pane renders `renderPane()`
  * (the chat) under its own state. The focused pane is the controller's focused thread: focusing
  * another pane switches the host to its thread, which keeps every pane's thread running.
  */
@@ -68,10 +63,8 @@ export const OneViewPanes = ({ isHidden, renderPane }: { isHidden: boolean; rend
 	const multiPane = paneIds(usePanesState().root).length > 1
 
 	usePaneFocusSync()
-	usePaneThreadWatch()
 	usePaneCommands()
 	usePaneCommandAvailability()
-	useEffect(() => setSideInNewPane(!!real.sideInNewPane), [real.sideInNewPane])
 
 	// Threads deleted or gone from history leave the panes that showed them (an empty history too:
 	// the last thread deleted). The focused pane is the host's while it's live.
@@ -81,7 +74,6 @@ export const OneViewPanes = ({ isHidden, renderPane }: { isHidden: boolean; rend
 
 	// Once per window, for the focused thread (they were ChatView's before panes).
 	useSideQuestionDismissal(real.currentTaskItem?.id, real.clineMessages)
-	useWatchedSideThreads(real.currentTaskItem?.id)
 	const { navigateToTaskGroup, navigateToChat } = real
 	useLeaveDeletedThread({ openTaskGroup: (id) => navigateToTaskGroup(id), goHome: navigateToChat })
 
@@ -126,11 +118,9 @@ export const OneViewPanes = ({ isHidden, renderPane }: { isHidden: boolean; rend
 					taskId={currentTaskItem.id}
 				/>
 			)}
-			<ThreadPanelHost data={panelData} hidden={walkthroughOpen}>
-				<ThreadPanelFrame data={panelData} overlayOnly={multiPane}>
-					<PaneArea hidden={walkthroughOpen} renderPane={renderPane} />
-				</ThreadPanelFrame>
-			</ThreadPanelHost>
+			<ThreadPanelFrame data={panelData} hidden={walkthroughOpen} overlayOnly={multiPane}>
+				<PaneArea hidden={walkthroughOpen} renderPane={renderPane} />
+			</ThreadPanelFrame>
 		</OneViewLayout>
 	)
 }
@@ -177,40 +167,6 @@ function usePaneFocusSync(): void {
 		const timer = setTimeout(expirePendingFocus, Math.max(0, until - Date.now()) + 10)
 		return () => clearTimeout(timer)
 	}, [until])
-}
-
-/**
- * Subscribe before focus changes so the host's next post already includes the pane losing focus.
- */
-export function usePaneThreadWatch(): void {
-	const panes = usePanesState()
-	const { currentTaskItem } = useExtensionState()
-	const ids = new Set(visiblePaneThreadIds(panes))
-	if (currentTaskItem?.id) ids.add(currentTaskItem.id)
-	const key = [...ids].sort().join("\n")
-	const watched = useRef<string>()
-	useEffect(() => {
-		if (watched.current === key) return
-		// Nothing was ever watched: no need to tell the host.
-		if (watched.current === undefined && !key) {
-			watched.current = key
-			return
-		}
-		watched.current = key
-		SideThreadServiceClient.watchPaneThreads(StringArrayRequest.create({ value: key ? key.split("\n") : [] })).catch(
-			(error) => console.error("Failed to watch pane threads:", error),
-		)
-	}, [key])
-	useEffect(
-		() => () => {
-			if (!watched.current) return
-			watched.current = undefined
-			SideThreadServiceClient.watchPaneThreads(StringArrayRequest.create({ value: [] })).catch((error) =>
-				console.error("Failed to stop watching pane threads:", error),
-			)
-		},
-		[],
-	)
 }
 
 /** The pane commands that would do something now; their keybindings apply only then. */

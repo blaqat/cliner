@@ -23,10 +23,10 @@ import { setFocusedPanelData } from "@/components/panes/focusedPanel"
 import { OneViewPanes } from "@/components/panes/OneViewPanes"
 import { usePaneDebugRender } from "@/components/panes/paneDebug"
 import { usePaneScope } from "@/components/panes/paneScopeContext"
+import { PaneThreadWatch } from "@/components/panes/usePaneThreadWatch"
 import { SearchView } from "@/components/search/SearchView"
 import { OwnViewWrapUpCard, SideQuestionCard, SideThreadBanner } from "@/components/sideThreads/SideThreadCards"
 import { useSideQuestionDismissal } from "@/components/sideThreads/useSideQuestionDismissal"
-import { useWatchedSideThreads } from "@/components/sideThreads/useSideThread"
 import { useClearComposerTaskOnLeavingTask } from "@/components/taskGroup/composerTaskGroup"
 import { NotebookView } from "@/components/taskGroup/NotebookView"
 import { TaskGroupView } from "@/components/taskGroup/TaskGroupView"
@@ -91,10 +91,15 @@ const QUICK_WINS_HISTORY_THRESHOLD = 3
  */
 const ChatView = (props: ChatViewProps) => {
 	const { oneViewEnabled } = useExtensionState()
-	return oneViewEnabled ? (
-		<OneViewPanes isHidden={props.isHidden} renderPane={() => <ChatPane {...props} />} />
-	) : (
-		<ChatPane {...props} />
+	return (
+		<>
+			<PaneThreadWatch panesEnabled={!!oneViewEnabled} />
+			{oneViewEnabled ? (
+				<OneViewPanes isHidden={props.isHidden} renderPane={() => <ChatPane {...props} />} />
+			) : (
+				<ChatPane {...props} />
+			)}
+		</>
 	)
 }
 
@@ -689,7 +694,6 @@ export const ChatPane = memo(function ChatPane({ isHidden, showAnnouncement, hid
 		/>
 	)
 
-	useWatchedSideThreads(currentTaskItem?.id, !pane)
 	const startSideThreadInComposer = useCallback(() => {
 		setInputValue("/side ")
 		setTimeout(() => textAreaRef.current?.focus(), 0)
@@ -771,7 +775,7 @@ export const ChatPane = memo(function ChatPane({ isHidden, showAnnouncement, hid
 		</>
 	)
 
-	// "This thread" and the side-thread column sit beside all panes, for the focused one.
+	// "This thread" follows the focused pane.
 	useEffect(() => {
 		if (!pane?.focused) return
 		setFocusedPanelData(panelData)

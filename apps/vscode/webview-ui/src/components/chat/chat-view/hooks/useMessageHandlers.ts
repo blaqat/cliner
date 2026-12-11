@@ -1024,7 +1024,7 @@ export function useMessageHandlers(
 	)
 
 	// Side thread (Alt+Enter): fork the focused task at `messageTs` (default: the latest message)
-	// and send the draft there, beside Main when there's room, else in its own view (in Ask).
+	// and send the draft there in Ask. The side thread opens in a pane when it fits.
 	// With no task yet, it is just a normal send.
 	const handleAside = useCallback(
 		async (text: string, images: string[], files: string[], messageTs = latestMessageTs(messages)) => {

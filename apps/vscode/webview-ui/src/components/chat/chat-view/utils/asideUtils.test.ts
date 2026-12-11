@@ -1,13 +1,6 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 import { paneIds } from "@/components/panes/paneLayout"
-import {
-	getPanesState,
-	paneLocation,
-	resetPanesState,
-	setPaneRoom,
-	setSideInNewPane,
-	splitPaneAt,
-} from "@/components/panes/paneStore"
+import { getPanesState, paneLocation, resetPanesState, setPaneRoom, splitPaneAt } from "@/components/panes/paneStore"
 import { recentlyStoppedIds } from "@/components/toasts/threadToastRules"
 import { closeSideThread, startSideThread } from "./asideUtils"
 
@@ -29,63 +22,60 @@ describe("closeSideThread", () => {
 	})
 })
 
-describe("/side with Open /side in a new pane on", () => {
-	let next = 0
+describe("/side", () => {
 	beforeEach(() => {
 		vi.clearAllMocks()
-		next = 0
-		mocks.startSideThread.mockImplementation(async () => ({ value: `side-${++next}` }))
+		mocks.startSideThread.mockResolvedValue({ value: "side-1" })
 		mocks.showTaskWithId.mockResolvedValue({})
-		mocks.askResponse.mockResolvedValue({})
-		// A clock that ticks, so "focused longest ago" is never a tie.
 		let now = 0
 		resetPanesState({ clock: () => ++now })
 		setPaneRoom(1400, 900)
-		setSideInNewPane(true)
 	})
-	afterEach(() => setSideInNewPane(false))
 
-	const shown = () => {
+	it("opens and focuses a normal pane, sending the prompt only once", async () => {
+		const mainPane = getPanesState().focusedId
+		await startSideThread({ taskId: "main", messageTs: 1, text: "Investigate this", images: ["image"], files: ["file"] })
+
 		const state = getPanesState()
-		return paneIds(state.root).map((id) => paneLocation(state.panes[id]))
-	}
-
-	it("in a view too small for the layout (the switcher shows), still opens a new pane and keeps focus", async () => {
-		splitPaneAt("right", { focus: false })
-		splitPaneAt("bottom", { focus: false })
-		// The 340 px sidebar: only the focused pane shows, with a switcher.
-		setPaneRoom(340, 800)
-		expect(getPanesState().room).toBe(false)
-		const focused = getPanesState().focusedId
-
-		await startSideThread({ taskId: "main", messageTs: 1, text: "R16 side test" })
-
-		expect(paneIds(getPanesState().root)).toHaveLength(4)
-		expect(shown()).toContainEqual({ kind: "thread", id: "side-1" })
-		expect(getPanesState().focusedId).toBe(focused)
-		// Not opened over Main in the focused pane.
+		expect(paneIds(state.root)).toHaveLength(2)
+		expect(state.focusedId).not.toBe(mainPane)
+		expect(paneLocation(state.panes[state.focusedId])).toEqual({ kind: "thread", id: "side-1" })
+		expect(mocks.startSideThread).toHaveBeenCalledExactlyOnceWith(
+			expect.objectContaining({ background: true, text: "Investigate this", images: ["image"], files: ["file"] }),
+		)
 		expect(mocks.showTaskWithId).not.toHaveBeenCalled()
-		expect(mocks.startSideThread.mock.calls[0][0].background).toBe(true)
+		expect(mocks.askResponse).not.toHaveBeenCalled()
 	})
 
-	it("at 4 panes in that view, replaces the pane focused longest ago, not the focused one", async () => {
-		splitPaneAt("right", { focus: false })
-		splitPaneAt("bottom", { focus: false })
-		splitPaneAt("bottom", { focus: false })
+	it.each([
+		false,
+		true,
+	])("opens in the focused view when a new pane won't fit (already compact: %s)", async (alreadyCompact) => {
+		if (alreadyCompact) splitPaneAt("right", { focus: false })
 		setPaneRoom(340, 800)
-		const focused = getPanesState().focusedId
+		const before = getPanesState()
+		expect(before.room).toBe(!alreadyCompact)
 
-		await startSideThread({ taskId: "main", messageTs: 1, text: "first" })
-		await startSideThread({ taskId: "main", messageTs: 1, text: "second" })
+		await startSideThread({ taskId: "main", messageTs: 1, text: "Investigate this" })
 
-		expect(paneIds(getPanesState().root)).toHaveLength(4)
-		expect(shown()).toEqual(
-			expect.arrayContaining([
-				{ kind: "thread", id: "side-1" },
-				{ kind: "thread", id: "side-2" },
-			]),
-		)
-		expect(getPanesState().focusedId).toBe(focused)
+		expect(getPanesState().root).toBe(before.root)
+		expect(getPanesState().focusedId).toBe(before.focusedId)
+		expect(mocks.showTaskWithId).toHaveBeenCalledWith({ value: "side-1" })
+		expect(mocks.askResponse).not.toHaveBeenCalled()
+	})
+
+	it("uses the ordinary least-recently-focused replacement at the four-pane limit", async () => {
+		const oldest = splitPaneAt("right", { focus: false })!
+		splitPaneAt("bottom", { focus: false })
+		splitPaneAt("bottom", { focus: false })
+		expect(getPanesState().room).toBe(true)
+
+		await startSideThread({ taskId: "main", messageTs: 1, text: "Investigate this" })
+
+		const state = getPanesState()
+		expect(paneIds(state.root)).toHaveLength(4)
+		expect(state.focusedId).toBe(oldest)
+		expect(paneLocation(state.panes[oldest])).toEqual({ kind: "thread", id: "side-1" })
 		expect(mocks.showTaskWithId).not.toHaveBeenCalled()
 	})
 })

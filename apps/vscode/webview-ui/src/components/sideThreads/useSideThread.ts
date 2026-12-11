@@ -1,43 +1,8 @@
-import type { ClineMessage, SideThreadView, TurnPhase } from "@shared/ExtensionMessage"
-import type { HistoryItem } from "@shared/HistoryItem"
-import { StringArrayRequest } from "@shared/proto/cline/common"
+import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import { sideThreadAnswer, sideThreadAnswerText, WRAP_UP_PROMPT } from "@shared/sideThreads"
-import { useCallback, useEffect, useMemo, useState } from "react"
+import { useCallback, useState } from "react"
 import { closeSideThread, sendSideThreadNote, sendToSideThread } from "@/components/chat/chat-view/utils/asideUtils"
-import { useExtensionState } from "@/context/ExtensionStateContext"
-import { SideThreadServiceClient } from "@/services/grpc-client"
 import { markWrapUp, useSideThreadSlots } from "./sideThreadStore"
-
-/**
- * Keeps the host posting the own rows of the side threads shown for `threadId` without focus
- * (beside it, or its side question). Off (`enabled` false) it leaves the watch to another caller.
- */
-export function useWatchedSideThreads(threadId: string | undefined, enabled = true): void {
-	const { beside, question } = useSideThreadSlots()
-	const ids = [...new Set([threadId && beside[threadId], threadId && question[threadId]])].filter((id): id is string => !!id)
-	const key = ids.join("\n")
-	useEffect(() => {
-		if (!enabled) return
-		SideThreadServiceClient.watchSideThreads(StringArrayRequest.create({ value: key ? key.split("\n") : [] })).catch(
-			(error) => console.error("Failed to watch side threads:", error),
-		)
-	}, [key, enabled])
-}
-
-/** A watched side thread's own rows and phase, plus its saved record. */
-export function useSideThreadView(id: string | undefined): {
-	item?: HistoryItem
-	view?: SideThreadView
-} {
-	const { sideThreadViews, taskHistory } = useExtensionState()
-	return useMemo(
-		() => ({
-			item: id ? taskHistory?.find((entry) => entry.id === id) : undefined,
-			view: id ? sideThreadViews?.find((entry) => entry.id === id) : undefined,
-		}),
-		[id, sideThreadViews, taskHistory],
-	)
-}
 
 export function isPhaseRunning(phase: TurnPhase | undefined): boolean {
 	return phase === "streaming" || phase === "awaiting_approval"

@@ -10,7 +10,6 @@ const mocks = vi.hoisted(() => ({ state: {} as Record<string, unknown>, showTask
 vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: () => mocks.state }))
 // The thread panel has its own tests; here it only passes the chat through.
 vi.mock("@/components/threadPanel/ThreadPanelHost", () => ({
-	ThreadPanelHost: ({ children }: { children: ReactNode }) => children,
 	ThreadPanelFrame: ({ children }: { children: ReactNode }) => children,
 	ThreadPanelToggle: () => null,
 }))

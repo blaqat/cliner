@@ -6,17 +6,17 @@ import {
 	StartSideThreadRequest,
 	UpdateSideThreadRequest,
 } from "@shared/proto/cline/side_thread"
-import { AskResponseRequest } from "@shared/proto/cline/task"
 import type { SideThreadKind } from "@shared/sideThreads"
-import { getPanesState, openInNewPane } from "@/components/panes/paneStore"
+import { layoutFits, splitPane } from "@/components/panes/paneLayout"
 import {
-	clearBeside,
-	clearQuestion,
-	forgetSideThread,
-	getSideThreadSlots,
-	showBeside,
-	showQuestion,
-} from "@/components/sideThreads/sideThreadStore"
+	findThreadPane,
+	focusPane,
+	getPanesState,
+	openInNewPane,
+	paneToReplace,
+	retargetFocusedPane,
+} from "@/components/panes/paneStore"
+import { clearQuestion, forgetSideThread, getSideThreadSlots, showQuestion } from "@/components/sideThreads/sideThreadStore"
 import { noteThreadStopped } from "@/components/toasts/threadToastRules"
 import { SideThreadServiceClient, TaskServiceClient } from "@/services/grpc-client"
 
@@ -37,7 +37,7 @@ export function latestMessageTs(messages: readonly ClineMessage[]): number | und
 	return messages.at(-1)?.ts
 }
 
-function startRequest(request: AsideRequest, kind: SideThreadKind, background: boolean) {
+function startRequest(request: AsideRequest, kind: SideThreadKind) {
 	return StartSideThreadRequest.create({
 		taskId: request.taskId,
 		messageTs: request.messageTs,
@@ -46,71 +46,24 @@ function startRequest(request: AsideRequest, kind: SideThreadKind, background: b
 		images: request.images ?? [],
 		files: request.files ?? [],
 		provenance: request.provenance,
-		background,
+		background: true,
 	})
 }
 
-/**
- * Forks `taskId` at `messageTs` into a side thread (opens in Ask), focuses it and,
- * when there is content, sends it as the side thread's first prompt. Main keeps
- * running in the background. Resolves with the side thread's id.
- */
-export async function startAside({ text = "", images = [], files = [], ...request }: AsideRequest): Promise<string> {
+/** Starts the side thread's first turn independently of which pane is focused. */
+export async function startSideThread(request: AsideRequest): Promise<string> {
 	let wentHome = false
 	const markHome = () => {
 		wentHome = true
 	}
 	document.addEventListener("cline:home", markHome)
 	try {
-		const { value: asideId } = await SideThreadServiceClient.startSideThread(
-			startRequest({ ...request, text: "" }, "side", false),
-		)
-		if (!wentHome) await TaskServiceClient.showTaskWithId(StringRequest.create({ value: asideId }))
-		if (text.trim() || images.length > 0 || files.length > 0) {
-			if (wentHome) {
-				await sendToSideThread(asideId, text.trim(), request.provenance, images, files)
-			} else {
-				await TaskServiceClient.askResponse(
-					AskResponseRequest.create({
-						// The side thread just opened: never whatever focus moved to meanwhile.
-						taskId: asideId,
-						responseType: "messageResponse",
-						text: text.trim(),
-						images,
-						files,
-						provenance: request.provenance,
-					}),
-				)
-			}
-		}
-		return asideId
+		const { value: sideId } = await SideThreadServiceClient.startSideThread(startRequest(request, "side"))
+		if (!wentHome) await openSideThread(sideId)
+		return sideId
 	} finally {
 		document.removeEventListener("cline:home", markHome)
 	}
-}
-
-/**
- * Settings › Layout › Open /side in a new pane is on, in a layout with panes. Room doesn't matter:
- * a view too small for the layout shows the focused pane with a switcher, and the new pane is one
- * more chip there (at 4 panes it replaces the one focused longest ago).
- */
-function sideGoesToPane(): boolean {
-	const panes = getPanesState()
-	return panes.available && panes.sideInNewPane
-}
-
-/**
- * /side, Alt+Enter and "Side thread from here": in a new pane when Settings › Layout › Open /side
- * in a new pane is on (Main keeps focus), else beside Main in the panel column when there's room
- * (Main stays on screen), else as its own view (today's behavior).
- */
-export async function startSideThread(request: AsideRequest): Promise<string> {
-	const toPane = sideGoesToPane()
-	if (!toPane && !getSideThreadSlots().room) return startAside(request)
-	const { value: sideId } = await SideThreadServiceClient.startSideThread(startRequest(request, "side", true))
-	if (toPane) openInNewPane({ kind: "thread", id: sideId }, { focus: false })
-	else showBeside(request.taskId, sideId)
-	return sideId
 }
 
 const pendingQuestions = new Map<string, symbol>()
@@ -122,7 +75,7 @@ export async function startSideQuestion(request: AsideRequest): Promise<string> 
 	const pending = Symbol()
 	pendingQuestions.set(taskId, pending)
 	try {
-		const { value: questionId } = await SideThreadServiceClient.startSideThread(startRequest(request, "btw", true))
+		const { value: questionId } = await SideThreadServiceClient.startSideThread(startRequest(request, "btw"))
 		if (pendingQuestions.get(taskId) === pending) showQuestion(taskId, questionId)
 		else await closeDismissedQuestion(questionId)
 		return questionId
@@ -131,19 +84,21 @@ export async function startSideQuestion(request: AsideRequest): Promise<string> 
 	}
 }
 
-/** Opens an existing side thread in a new pane (with that setting on) or beside Main when there's room, else as its own view. */
-export function openSideThread(mainId: string, sideId: string): void {
-	if (sideGoesToPane()) {
-		openInNewPane({ kind: "thread", id: sideId })
-		return
+/** Opens a side thread in a normal pane, or in the current view when the pane layout can't fit. */
+export async function openSideThread(sideId: string): Promise<void> {
+	const panes = getPanesState()
+	if (panes.available) {
+		const open = findThreadPane(sideId, panes)
+		if (open) {
+			focusPane(open)
+			return
+		}
+		const { width, height } = panes.size
+		const nextLayout = paneToReplace(panes) ? panes.root : splitPane(panes.root, panes.focusedId, "new-side-pane", "right")
+		if (panes.room && layoutFits(nextLayout, width, height) && openInNewPane({ kind: "thread", id: sideId })) return
+		retargetFocusedPane({ kind: "thread", id: sideId })
 	}
-	if (getSideThreadSlots().room) {
-		showBeside(mainId, sideId)
-		return
-	}
-	void TaskServiceClient.showTaskWithId(StringRequest.create({ value: sideId })).catch((error) =>
-		console.error("Failed to open side thread:", error),
-	)
+	await TaskServiceClient.showTaskWithId(StringRequest.create({ value: sideId }))
 }
 
 export async function sendToSideThread(
@@ -165,7 +120,7 @@ export async function sendSideThreadNote(threadId: string, text: string): Promis
 export async function keepSideQuestion(threadId: string, questionId: string): Promise<void> {
 	await SideThreadServiceClient.updateSideThread(UpdateSideThreadRequest.create({ threadId: questionId, kind: "side" }))
 	clearQuestion(threadId)
-	openSideThread(threadId, questionId)
+	await openSideThread(questionId)
 }
 
 /** Closes a side thread or side question (stopping it if it runs). It stays listed under Main. */
@@ -180,8 +135,6 @@ export async function closeSideThread(sideId: string): Promise<void> {
 export async function reopenSideThread(sideId: string): Promise<void> {
 	await SideThreadServiceClient.updateSideThread(UpdateSideThreadRequest.create({ threadId: sideId, closed: false }))
 }
-
-export { clearBeside }
 
 /** Dismisses the quick card on the user's next action, stopping its answer if needed. */
 export async function dismissSideQuestion(threadId: string): Promise<void> {

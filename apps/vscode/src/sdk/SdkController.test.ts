@@ -3299,32 +3299,8 @@ function withOpenData(history: any) {
 	})
 }
 
-describe("SdkController watched threads (side threads and panes)", () => {
+describe("SdkController watched threads", () => {
 	const message = (ts: number, text: string, seq?: number): ClineMessage => ({ ts, type: "say", say: "text", text, seq })
-
-	it("posts a side thread's own rows, and nothing for threads that aren't side threads", async () => {
-		const controller = Object.create(SdkController.prototype)
-		const items: Record<string, unknown> = {
-			side: { id: "side", parentTaskId: "main", sideForkIndex: 2, task: "aside" },
-			plain: { id: "plain", task: "thread" },
-		}
-		const messages: Record<string, ClineMessage[]> = {
-			side: [message(1, "main 1"), message(2, "main 2"), message(3, "own")],
-			plain: [message(1, "row")],
-		}
-		Object.assign(controller, {
-			watchedSideThreads: new Set(["side", "plain", "gone"]),
-			taskSessions: new Map(),
-			sessions: { getSession: () => undefined },
-			taskHistory: {
-				findHistoryItem: async (id: string) => items[id],
-				getClineMessages: async (id: string) => messages[id] ?? [],
-			},
-		})
-		const views = await controller.buildSideThreadViews()
-		expect(views.map((view: { id: string }) => view.id)).toEqual(["side"])
-		expect(views[0].messages.at(-1).text).toBe("own")
-	})
 
 	function paneController(overrides: Record<string, unknown> = {}) {
 		withOpenData(overrides.taskHistory)

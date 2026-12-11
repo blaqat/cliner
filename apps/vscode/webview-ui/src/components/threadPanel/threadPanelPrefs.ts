@@ -18,10 +18,6 @@ export const PANEL_WIDTH = 272
 const PANEL_GUTTER = 12
 /** The panel sits beside the messages once they keep their minimum room; below that it opens over them. */
 export const PANEL_MIN_ROOM = MAIN_MIN_WIDTH + PANEL_WIDTH + PANEL_GUTTER
-/** A side thread's column beside Main. */
-export const SIDE_COLUMN_WIDTH = 300
-/** A side thread opens beside Main once Main keeps its minimum room; below that it opens on its own. */
-export const SIDE_COLUMN_MIN_ROOM = MAIN_MIN_WIDTH + SIDE_COLUMN_WIDTH
 
 const HIDDEN_KEY = "threadPanel.hiddenSections"
 const FOLDED_KEY = "threadPanel.foldedSections"

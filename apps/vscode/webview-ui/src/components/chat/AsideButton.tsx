@@ -13,7 +13,7 @@ interface AsideButtonProps {
 
 /**
  * Row action beside Copy: branches the conversation at this message into a side
- * thread (in Ask), beside Main when there's room, else in its own view. Main keeps running.
+ * thread in Ask. It opens in a pane when there’s room. Main keeps running.
  */
 const AsideButton = ({ messageTs, className }: AsideButtonProps) => {
 	const { currentTaskItem } = useExtensionState()

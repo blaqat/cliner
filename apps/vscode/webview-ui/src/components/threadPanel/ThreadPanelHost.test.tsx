@@ -3,11 +3,12 @@ import type { HistoryItem } from "@shared/HistoryItem"
 import { WRAP_UP_PROMPT } from "@shared/sideThreads"
 import { act, fireEvent, render, renderHook, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { getPanesState, openInNewPane, resetPanesState } from "@/components/panes/paneStore"
 import { focusedPaneLocation, setUpPanes } from "@/components/panes/paneTestUtils"
-import { SideQuestionCard } from "@/components/sideThreads/SideThreadCards"
-import { getSideThreadSlots, resetSideThreadSlots, showBeside, showQuestion } from "@/components/sideThreads/sideThreadStore"
+import { OwnViewWrapUpCard, SideQuestionCard, SideThreadBanner } from "@/components/sideThreads/SideThreadCards"
+import { getSideThreadSlots, resetSideThreadSlots, showQuestion } from "@/components/sideThreads/sideThreadStore"
 import { useSideQuestionDismissal } from "@/components/sideThreads/useSideQuestionDismissal"
-import { type ThreadPanelData, ThreadPanelFrame, ThreadPanelHost, ThreadPanelToggle } from "./ThreadPanelHost"
+import { type ThreadPanelData, ThreadPanelFrame, ThreadPanelToggle } from "./ThreadPanelHost"
 import { reloadThreadPanelPrefs, resetThreadPanelUi } from "./threadPanelPrefs"
 
 const mocks = vi.hoisted(() => ({
@@ -75,14 +76,14 @@ const data: ThreadPanelData = {
 }
 
 const Chat = ({ panel = data }: { panel?: ThreadPanelData }) => (
-	<ThreadPanelHost data={panel}>
+	<>
 		<header>
 			<ThreadPanelToggle />
 		</header>
 		<ThreadPanelFrame data={panel}>
 			<div>chat</div>
 		</ThreadPanelFrame>
-	</ThreadPanelHost>
+	</>
 )
 
 function renderPanel() {
@@ -123,7 +124,7 @@ describe("thread panel", () => {
 			mode: "act",
 			currentBranch: "main",
 			taskGroups: [],
-			sideThreadViews: [],
+			paneThreadViews: [],
 			navigateToWalkthrough: vi.fn(),
 			navigateToTaskGroup: vi.fn(),
 		}
@@ -140,7 +141,6 @@ describe("thread panel", () => {
 		).toEqual(["where", "side", "agents", "notes", "context"])
 		expect(within(column).getByText("412k / 1m")).toBeInTheDocument()
 		expect(within(column).getByText("$1.84")).toBeInTheDocument()
-		expect(getSideThreadSlots().room).toBe(true)
 
 		const toggle = screen.getByTestId("thread-panel-toggle")
 		expect(toggle).toHaveAttribute("aria-expanded", "true")
@@ -162,7 +162,6 @@ describe("thread panel", () => {
 		mocks.width = 400
 		const { unmount } = renderPanel()
 		expect(screen.queryByTestId("thread-panel-column")).toBeNull()
-		expect(getSideThreadSlots().room).toBe(false)
 		const toggle = screen.getByTestId("thread-panel-toggle")
 		expect(toggle).toHaveAttribute("aria-expanded", "false")
 		fireEvent.click(toggle)
@@ -198,14 +197,14 @@ describe("thread panel", () => {
 	it("with panes (overlay only), it floats over the chat even with room, and the open column choice stays (round 17)", async () => {
 		mocks.width = 1400
 		render(
-			<ThreadPanelHost data={data}>
+			<>
 				<header>
 					<ThreadPanelToggle />
 				</header>
 				<ThreadPanelFrame data={data} overlayOnly>
 					<div>chat</div>
 				</ThreadPanelFrame>
-			</ThreadPanelHost>,
+			</>,
 		)
 		// Open beside the chat is the saved choice, but with panes it never takes a column.
 		expect(screen.queryByTestId("thread-panel-column")).toBeNull()
@@ -223,12 +222,12 @@ describe("thread panel", () => {
 
 	it("has no toggle without a thread", () => {
 		render(
-			<ThreadPanelHost>
+			<>
 				<ThreadPanelToggle />
 				<ThreadPanelFrame>
 					<div>chat</div>
 				</ThreadPanelFrame>
-			</ThreadPanelHost>,
+			</>,
 		)
 		expect(screen.queryByTestId("thread-panel-toggle")).toBeNull()
 	})
@@ -327,45 +326,30 @@ describe("thread panel", () => {
 		expect(screen.getByTestId("thread-panel-cwd-dot")).toBeInTheDocument()
 	})
 
-	it("opens a side thread beside Main in the column, sends to it, and wraps up with a note you approve", async () => {
-		renderPanel()
-		fireEvent.click(screen.getByRole("button", { name: "Open side thread Is 500ms too short?" }))
-		expect(getSideThreadSlots().beside).toEqual({ main: "side" })
-		expect(mocks.rpc.showTaskWithId).not.toHaveBeenCalled()
-		const column = screen.getByTestId("side-thread-column")
-		const input = within(column).getByRole("textbox", { name: "Message the side thread" })
-		fireEvent.change(input, { target: { value: "And with jitter?" } })
-		await act(async () => {
-			fireEvent.keyDown(input, { key: "Enter" })
-		})
-		expect(mocks.rpc.sendToSideThread).toHaveBeenCalledWith(
-			expect.objectContaining({ threadId: "side", text: "And with jitter?" }),
+	it("drafts a wrap-up note in the side thread and sends it to Main on approval", async () => {
+		resetPanesState()
+		mocks.state.currentTaskItem = side
+		mocks.state.clineMessages = []
+		mocks.state.turnState = { phase: "completed", seq: 1 }
+		const cards = () => (
+			<>
+				<SideThreadBanner />
+				<OwnViewWrapUpCard />
+			</>
 		)
-
-		await act(async () => {
-			fireEvent.click(within(column).getByTestId("wrap-up-button"))
-		})
-		expect(mocks.rpc.sendToSideThread).toHaveBeenLastCalledWith(expect.objectContaining({ text: WRAP_UP_PROMPT }))
-		expect(screen.getByText("Drafting a note for main…")).toBeInTheDocument()
-	})
-
-	it("shows the wrap-up draft once the side thread answers; Send to main sends the note and closes it", async () => {
-		showBeside("main", "side")
-		mocks.state.sideThreadViews = [
-			{
-				id: "side",
-				phase: "completed",
-				messages: [
-					{ ts: 1, type: "say", say: "user_feedback", text: WRAP_UP_PROMPT },
-					{ ts: 2, type: "say", say: "text", text: "Keep 500ms. The flake is the fake clock." },
-				],
-			},
-		]
-		const { rerender } = renderPanel()
+		const { rerender } = render(cards())
 		await act(async () => {
 			fireEvent.click(screen.getByTestId("wrap-up-button"))
 		})
-		rerender(<Chat panel={{ ...data }} />)
+		expect(mocks.rpc.sendToSideThread).toHaveBeenCalledWith(
+			expect.objectContaining({ threadId: "side", text: WRAP_UP_PROMPT }),
+		)
+		expect(screen.getByText("Drafting a note for main…")).toBeInTheDocument()
+		mocks.state.clineMessages = [
+			{ ts: 1, type: "say", say: "user_feedback", text: WRAP_UP_PROMPT },
+			{ ts: 2, type: "say", say: "text", text: "Keep 500ms. The flake is the fake clock." },
+		]
+		rerender(cards())
 		expect(screen.getByText("Send this to main?")).toBeInTheDocument()
 		await act(async () => {
 			fireEvent.click(screen.getByRole("button", { name: "Send to main" }))
@@ -375,7 +359,7 @@ describe("thread panel", () => {
 			text: "Keep 500ms. The flake is the fake clock.",
 		})
 		expect(mocks.rpc.updateSideThread).toHaveBeenCalledWith(expect.objectContaining({ threadId: "side", closed: true }))
-		expect(getSideThreadSlots().beside).toEqual({})
+		expect(mocks.rpc.showTaskWithId).toHaveBeenCalledWith({ value: "main" })
 	})
 })
 
@@ -410,7 +394,7 @@ describe("thread panel › Open in new pane", () => {
 			mode: "act",
 			currentBranch: "main",
 			taskGroups: [],
-			sideThreadViews: [],
+			paneThreadViews: [],
 			navigateToWalkthrough: vi.fn(),
 			navigateToTaskGroup: vi.fn(),
 		}
@@ -421,7 +405,16 @@ describe("thread panel › Open in new pane", () => {
 		fireEvent.contextMenu(screen.getByRole("button", { name: "Open side thread Is 500ms too short?" }))
 		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-new-pane"))
 		expect(focusedPaneLocation()).toEqual({ kind: "thread", id: "side" })
-		expect(getSideThreadSlots().beside).toEqual({})
+		expect(mocks.rpc.showTaskWithId).not.toHaveBeenCalled()
+	})
+
+	it("returns to Main's existing pane from the side thread banner", () => {
+		const mainPane = openInNewPane({ kind: "thread", id: "main" })
+		openInNewPane({ kind: "thread", id: "side" })
+		mocks.state.currentTaskItem = side
+		render(<SideThreadBanner />)
+		fireEvent.click(screen.getByRole("button", { name: "Main" }))
+		expect(getPanesState().focusedId).toBe(mainPane)
 		expect(mocks.rpc.showTaskWithId).not.toHaveBeenCalled()
 	})
 
@@ -445,18 +438,24 @@ describe("thread panel › Open in new pane", () => {
 
 describe("side question card", () => {
 	beforeEach(() => {
+		resetPanesState()
 		resetSideThreadSlots()
 		for (const fn of Object.values(mocks.rpc)) fn.mockClear()
 		mocks.state = {
 			currentTaskItem: main,
-			taskHistory: [main, item("q", { parentTaskId: "main", task: "Is 500ms too short?", sideKind: "btw" })],
-			sideThreadViews: [
+			taskHistory: [
+				main,
+				item("q", { parentTaskId: "main", task: "Is 500ms too short?", sideKind: "btw", sideForkIndex: 2 }),
+			],
+			paneThreadViews: [
 				{
 					id: "q",
-					phase: "completed",
-					messages: [
-						{ ts: 1, type: "say", say: "user_feedback", text: "Is 500ms too short?" },
-						{ ts: 2, type: "say", say: "text", text: "No, it fits." },
+					key: "question",
+					turnState: { phase: "completed", seq: 1 },
+					clineMessages: [
+						{ ts: 0, type: "say", say: "task", text: "Copied parent prompt", sdkMessageIndex: 0 },
+						{ ts: 1, type: "say", say: "user_feedback", text: "Is 500ms too short?", sdkMessageIndex: 2 },
+						{ ts: 2, type: "say", say: "text", text: "No, it fits.", sdkMessageIndex: 3 },
 					],
 				},
 			],
@@ -466,6 +465,8 @@ describe("side question card", () => {
 
 	it("answers above the composer and sends the answer to Main on request", async () => {
 		render(<SideQuestionCard />)
+		expect(screen.getByText("Is 500ms too short?")).toBeInTheDocument()
+		expect(screen.queryByText("Copied parent prompt")).not.toBeInTheDocument()
 		expect(screen.getByText("No, it fits.")).toBeInTheDocument()
 		await act(async () => {
 			fireEvent.click(screen.getByRole("button", { name: /Send to main/ }))

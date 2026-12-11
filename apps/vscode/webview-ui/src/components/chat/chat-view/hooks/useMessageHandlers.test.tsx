@@ -98,7 +98,7 @@ vi.mock("@/context/ExtensionStateContext", () => ({
 import { PaneScopeContext } from "@/components/panes/paneScopeContext"
 import { openInNewPane, PANE_THREAD_MISMATCH, syncFocusedPane, usePaneNotice } from "@/components/panes/paneStore"
 import { setUpPanes } from "@/components/panes/paneTestUtils"
-import { getSideThreadSlots, resetSideThreadSlots, setPanelRoom, showQuestion } from "@/components/sideThreads/sideThreadStore"
+import { getSideThreadSlots, resetSideThreadSlots, showQuestion } from "@/components/sideThreads/sideThreadStore"
 import { getComposerTaskGroup, setComposerPageTaskGroup, setComposerTaskGroup } from "@/components/taskGroup/composerTaskGroup"
 import type { ChatState } from "../types/chatTypes"
 import { useChatState } from "./useChatState"
@@ -1993,7 +1993,7 @@ describe("side composer commands", () => {
 		mockCurrentTaskItem = undefined
 		resetSideThreadSlots()
 	})
-	it("opens /side as its own view when there's no room beside Main", async () => {
+	it("starts /side with attachments and opens the thread in Classic", async () => {
 		const state = makeChatState(completedConversation)
 		const { result } = renderHook(() => useMessageHandlers(completedConversation, state))
 		await act(async () => {
@@ -2004,31 +2004,17 @@ describe("side composer commands", () => {
 				taskId: "main",
 				messageTs: completedConversation.at(-1)!.ts,
 				kind: "side",
-				background: false,
+				background: true,
+				text: "explain this",
+				images: ["image"],
+				files: ["file"],
 			}),
 		)
 		expect(showTaskWithId).toHaveBeenCalledWith({ value: "aside-1" })
-		expect(askResponse).toHaveBeenCalledTimes(1)
-		expect(askResponse).toHaveBeenCalledWith(
-			expect.objectContaining({ text: "explain this", images: ["image"], files: ["file"] }),
-		)
+		expect(askResponse).not.toHaveBeenCalled()
 		expect(togglePlanActModeProto).not.toHaveBeenCalled()
 		expect(newTask).not.toHaveBeenCalled()
 	})
-	it("opens /side beside Main when there's room, without leaving Main", async () => {
-		setPanelRoom(true)
-		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))
-		await act(async () => {
-			await result.current.handleSendMessage("/side explain this", [], [])
-		})
-		expect(startSideThread).toHaveBeenCalledWith(
-			expect.objectContaining({ kind: "side", text: "explain this", background: true }),
-		)
-		expect(showTaskWithId).not.toHaveBeenCalled()
-		expect(askResponse).not.toHaveBeenCalled()
-		expect(getSideThreadSlots().beside).toEqual({ main: "aside-1" })
-	})
-
 	it("keeps Home visible when a slow side thread starts and delivers its prompt to the side thread", async () => {
 		let finish!: (result: { value: string }) => void
 		startSideThread.mockReturnValueOnce(
@@ -2048,9 +2034,10 @@ describe("side composer commands", () => {
 		})
 		expect(showTaskWithId).not.toHaveBeenCalled()
 		expect(askResponse).not.toHaveBeenCalled()
-		expect(sendToSideThread).toHaveBeenCalledWith(
-			expect.objectContaining({ threadId: "slow-side", text: "explain this", images: ["image"], files: ["file"] }),
+		expect(startSideThread).toHaveBeenCalledWith(
+			expect.objectContaining({ background: true, text: "explain this", images: ["image"], files: ["file"] }),
 		)
+		expect(sendToSideThread).not.toHaveBeenCalled()
 	})
 	it("asks /btw as a side question card: no new view, no send to Main", async () => {
 		const { result } = renderHook(() => useMessageHandlers(completedConversation, makeChatState(completedConversation)))

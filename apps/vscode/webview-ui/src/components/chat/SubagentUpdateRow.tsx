@@ -138,7 +138,12 @@ export function SubagentUpdateRow({ text, message }: { text: string; message?: C
 							icon={<SplitIcon className="size-3" />}
 							key={`${thread}-${index}`}
 							onOpen={
-								item ? () => openSideThread(currentTaskItem?.id ?? item.parentTaskId ?? "", thread) : undefined
+								item
+									? () =>
+											void openSideThread(thread).catch((error) =>
+												console.error("Failed to open side thread:", error),
+											)
+									: undefined
 							}
 							who={item ? asideTitle(item) : "a deleted side thread"}
 						/>

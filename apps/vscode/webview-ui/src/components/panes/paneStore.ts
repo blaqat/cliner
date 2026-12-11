@@ -87,8 +87,6 @@ export interface PanesState {
 	room: boolean
 	/** The view has panes (one view); Classic has none, so no "Open in new pane". */
 	available: boolean
-	/** Settings › Layout › Open /side in a new pane. */
-	sideInNewPane: boolean
 	/** The pane area's size in px, last measured. */
 	size: { width: number; height: number }
 }
@@ -111,7 +109,6 @@ function initialState(): PanesState {
 		focusedId: FIRST_PANE,
 		room: true,
 		available: false,
-		sideInNewPane: false,
 		size: { width: 0, height: 0 },
 	}
 }
@@ -244,6 +241,15 @@ let clock: () => number = () => Date.now()
 let generation = 0
 /** The place the host showed at the last sync, so a failure knows what it failed against. */
 let lastHostKey: string | undefined
+
+/** The pane already showing a thread, if this layout is active. */
+export function findThreadPane(threadId: string, current = getPanesState()): string | undefined {
+	if (!current.available) return undefined
+	return paneIds(current.root).find((id) => {
+		const location = paneLocation(current.panes[id])
+		return location.kind === "thread" && location.id === threadId
+	})
+}
 
 /** Focuses a pane: the host switches its focused thread to the pane's. No-op for the focused pane. */
 export function focusPane(id: string): void {
@@ -614,10 +620,6 @@ export function setPaneRoom(width: number, height: number): void {
 /** The pane host went away (Classic layout). */
 export function setPanesUnavailable(): void {
 	if (state.available) update({ available: false }, false)
-}
-
-export function setSideInNewPane(sideInNewPane: boolean): void {
-	if (state.sideInNewPane !== sideInNewPane) update({ sideInNewPane }, false)
 }
 
 /**

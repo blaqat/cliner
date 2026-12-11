@@ -292,7 +292,7 @@ const AgentRowView = ({
 			return
 		}
 		if (row.tucked) void reopenSideThread(row.id).catch(() => undefined)
-		openSideThread(mainId, row.id)
+		void openSideThread(row.id).catch((error) => console.error("Failed to open side thread:", error))
 	}
 	const canOpen = row.kind !== "subagent" || !row.previewOnly || !!onOpenPreview
 	// A preview-only subagent has no thread of its own to show in a pane.

@@ -246,7 +246,6 @@ export async function getStateToPostToWebview(controller: {
 		threadToastsEnabled: stateManager.getGlobalSettingsKey("threadToastsEnabled"),
 		threadToastSeconds: stateManager.getGlobalSettingsKey("threadToastSeconds"),
 		continueAnswerOnActSwitch: stateManager.getGlobalSettingsKey("continueAnswerOnActSwitch"),
-		sideInNewPane: stateManager.getGlobalSettingsKey("sideInNewPane"),
 		oneViewEnabled: stateManager.getGlobalSettingsKey("oneViewEnabled"),
 		topBarHiddenButtons,
 		banners,

@@ -1,28 +1,17 @@
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
-import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef, useState } from "react"
+import { type ReactNode, type RefObject, useCallback, useEffect, useMemo, useRef } from "react"
 import { isStoppable, type LineageRow, needsAttention } from "@/components/chat/chat-view/utils/threadUtils"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import { isTaskCwdOutsideWorkspace } from "@/components/chat/task-header/TaskWorkingDirectoryBadge"
-import { type Dock, readDock } from "@/components/oneView/layoutPrefs"
 import { useIsActivePane } from "@/components/panes/paneScopeContext"
-import { SideThreadColumn } from "@/components/sideThreads/SideThreadColumn"
-import { setPanelRoom, useSideThreadSlots } from "@/components/sideThreads/sideThreadStore"
 import { Popover } from "@/components/ui/popover"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useElementWidth } from "@/hooks/useElementWidth"
 import { cn } from "@/lib/utils"
 import { PanelSectionsMenu, ROW_ICON_BUTTON_CLASS, ThreadPanelSections, type ThreadUsage } from "./ThreadPanel"
-import {
-	PANEL_MIN_ROOM,
-	PANEL_WIDTH,
-	SIDE_COLUMN_MIN_ROOM,
-	SIDE_COLUMN_WIDTH,
-	setThreadPanelUi,
-	useThreadPanelPrefs,
-	useThreadPanelUi,
-} from "./threadPanelPrefs"
+import { PANEL_MIN_ROOM, PANEL_WIDTH, setThreadPanelUi, useThreadPanelPrefs, useThreadPanelUi } from "./threadPanelPrefs"
 import { useSubagentLineage } from "./useSubagentLineage"
 
 export interface ThreadPanelData {
@@ -34,71 +23,6 @@ export interface ThreadPanelData {
 }
 
 const PANEL_ID = "thread-panel"
-
-function useListDock(): Dock {
-	const [dock, setDock] = useState<Dock>(readDock)
-	useEffect(() => {
-		const update = () => setDock(readDock())
-		window.addEventListener("cline:dock-changed", update)
-		return () => window.removeEventListener("cline:dock-changed", update)
-	}, [])
-	return dock
-}
-
-/**
- * The chat plus a side thread opened beside Main, as a column on the side the thread list
- * isn't on, when Main keeps its room. "This thread" itself lives in {@link ThreadPanelFrame}.
- */
-export const ThreadPanelHost = ({
-	data,
-	hidden,
-	children,
-}: {
-	/** The thread on screen; undefined on home, a task page or a subagent. */
-	data?: ThreadPanelData
-	hidden?: boolean
-	children: ReactNode
-}) => {
-	const ref = useRef<HTMLDivElement>(null)
-	const width = useElementWidth(ref)
-	const { beside } = useSideThreadSlots()
-	const dock = useListDock()
-
-	const room = width >= SIDE_COLUMN_MIN_ROOM
-	useEffect(() => {
-		setPanelRoom(room && !!data)
-	}, [room, data])
-
-	const sideId = data ? beside[data.item.id] : undefined
-	const column = room && data && sideId && (
-		<aside
-			aria-label="Side thread"
-			className={cn(
-				"flex min-h-0 shrink-0 flex-col border-0 border-solid border-border-panel bg-sidebar-background",
-				dock === "right" ? "border-r" : "border-l",
-			)}
-			data-testid="side-thread-beside"
-			key="side"
-			style={{ width: SIDE_COLUMN_WIDTH }}>
-			<SideThreadColumn mainId={data.item.id} sideId={sideId} />
-		</aside>
-	)
-
-	const main = (
-		<div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" key="chat">
-			{children}
-		</div>
-	)
-
-	return (
-		<div
-			className={cn("flex min-h-0 min-w-0 flex-1 flex-row overflow-hidden", hidden && "hidden")}
-			data-testid="thread-panel-host"
-			ref={ref}>
-			{column && dock === "right" ? [column, main] : [main, column]}
-		</div>
-	)
-}
 
 const PanelHeader = ({ onClose, closeHint }: { onClose: () => void; closeHint: string }) => (
 	<div className="flex h-8 shrink-0 items-center gap-1 border-0 border-b border-solid border-border-panel pr-1 pl-3 text-[12px] font-semibold">
@@ -123,10 +47,12 @@ const PanelHeader = ({ onClose, closeHint }: { onClose: () => void; closeHint: s
  */
 export const ThreadPanelFrame = ({
 	data,
+	hidden,
 	overlayOnly,
 	children,
 }: {
 	data?: ThreadPanelData
+	hidden?: boolean
 	/** Panes: it never takes a column beside them; it opens over the focused pane, as without room. */
 	overlayOnly?: boolean
 	children: ReactNode
@@ -165,7 +91,10 @@ export const ThreadPanelFrame = ({
 	const setOverlayOpen = useCallback((open: boolean) => setThreadPanelUi({ overlayOpen: open }), [])
 
 	return (
-		<div className="flex min-h-0 min-w-0 flex-1 flex-row" data-testid="thread-panel-frame" ref={ref}>
+		<div
+			className={cn("flex min-h-0 min-w-0 flex-1 flex-row", hidden && "hidden")}
+			data-testid="thread-panel-frame"
+			ref={ref}>
 			<div className="flex min-h-0 min-w-0 flex-1 flex-col">{children}</div>
 			{data && room && prefs.open && (
 				<aside

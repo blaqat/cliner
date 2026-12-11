@@ -277,7 +277,7 @@ describe("splitting, closing and the limit", () => {
 		expect(paneLocation(getPanesState().panes[replaced])).toEqual({ kind: "thread", id: "d" })
 	})
 
-	it("Open /side in a new pane can open without taking focus", () => {
+	it("opens a thread in a new pane without taking focus when requested", () => {
 		const id = openInNewPane({ kind: "thread", id: "side" }, { focus: false })!
 		expect(getPanesState().focusedId).toBe("p1")
 		expect(paneLocation(getPanesState().panes[id])).toEqual({ kind: "thread", id: "side" })

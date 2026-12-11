@@ -17,11 +17,8 @@ service SideThreadService {
   rpc startSideThread(StartSideThreadRequest) returns (String);
   // Sends a message to a side thread, whether or not it is the thread on screen.
   rpc sendToSideThread(SendToSideThreadRequest) returns (Empty);
-  // The side threads the webview shows beside main; their own messages are posted
-  // in state as sideThreadViews. An empty list stops watching.
-  rpc watchSideThreads(StringArrayRequest) returns (Empty);
-  // The threads shown in panes other than the focused one. Each one's transcript window,
-  // turn state and queue are posted in state as paneThreadViews. An empty list stops watching.
+  // The threads displayed in panes or in the focused thread's side-question card.
+  // Their transcript and turn state are posted in state. An empty list stops watching.
   rpc watchPaneThreads(StringArrayRequest) returns (Empty);
   // Sends a note the user approved to the side thread's main thread. Never starts a run.
   rpc sendSideThreadNote(SendSideThreadNoteRequest) returns (Empty);

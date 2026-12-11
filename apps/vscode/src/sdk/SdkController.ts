@@ -59,7 +59,6 @@ import type {
 	ExtensionState,
 	PaneThreadView,
 	QueuedPrompt,
-	SideThreadView,
 	TurnPhase,
 	TurnState,
 } from "@shared/ExtensionMessage"
@@ -77,7 +76,7 @@ import {
 } from "@shared/proto/cline/task"
 import type { NotebookActionRequest } from "@shared/proto/cline/task_group"
 import type { ThreadWorktreeActionRequest } from "@shared/proto/cline/worktree"
-import { type SideThreadKind, sideThreadOwnMessages, sideThreadTitle } from "@shared/sideThreads"
+import { type SideThreadKind, sideThreadTitle } from "@shared/sideThreads"
 import { isSkillItemKind, SKILL_DRAFTS_ID } from "@shared/skillsets"
 import type { Settings } from "@shared/storage/state-keys"
 import { type Mode } from "@shared/storage/types"
@@ -291,8 +290,8 @@ import {
 /**
  * Log a stub warning and return undefined.
  */
-/** Transcript windows kept for threads that left focus, at most (4 panes, with room to spare). */
-const MAX_PANE_WINDOWS = 4
+/** Four pane transcripts and the focused thread's side question. */
+const MAX_PANE_WINDOWS = 5
 
 function stubWarn(name: string): void {
 	Logger.warn(`[SdkController] STUB: ${name} not yet implemented`)
@@ -2101,9 +2100,9 @@ export class Controller {
 			clearInterval(this.remoteConfigTimer)
 			this.remoteConfigTimer = undefined
 		}
-		if (this.sideThreadPostTimer) {
-			clearTimeout(this.sideThreadPostTimer)
-			this.sideThreadPostTimer = undefined
+		if (this.watchedThreadPostTimer) {
+			clearTimeout(this.watchedThreadPostTimer)
+			this.watchedThreadPostTimer = undefined
 		}
 		await this.setRemoteConfigCoreIntegration(undefined)
 		this.isDisposed = true
@@ -2327,9 +2326,8 @@ export class Controller {
 			getMinter: () => translator.getMinter(),
 			isFocused: () => this.task?.taskId === id,
 			onMessages: (updates) => {
-				// A side thread shown beside Main, or a thread in another pane, isn't focused: its rows reach the webview through state.
-				if ((this.watchedSideThreads?.has(id) || this.watchedPaneThreads?.has(id)) && this.task?.taskId !== id)
-					this.scheduleSideThreadPost()
+				// Other panes and the side-question card receive their rows through window state.
+				if (this.watchedPaneThreads?.has(id) && this.task?.taskId !== id) this.scheduleWatchedThreadPost()
 				const line = updates
 					.map(messageLastLine)
 					.filter((line) => line !== undefined)
@@ -2929,55 +2927,16 @@ export class Controller {
 
 	// ---- Side threads (/side, /btw) ----
 
-	/** Side threads the webview shows without focusing them; their own rows go out in state. */
-	private watchedSideThreads = new Set<string>()
+	/** Streaming updates for the side-question card and unfocused panes share a state post. */
+	private watchedThreadPostTimer?: ReturnType<typeof setTimeout>
 
-	private sideThreadPostTimer?: ReturnType<typeof setTimeout>
-
-	/** Streaming rows of a watched side thread reach the webview at most every 200ms (state posts carry Main's rows too). */
-	private scheduleSideThreadPost(): void {
-		if (this.sideThreadPostTimer) return
-		this.sideThreadPostTimer = setTimeout(() => {
-			this.sideThreadPostTimer = undefined
+	/** Coalesce streaming updates from watched threads into one state post every 200 ms. */
+	private scheduleWatchedThreadPost(): void {
+		if (this.watchedThreadPostTimer) return
+		this.watchedThreadPostTimer = setTimeout(() => {
+			this.watchedThreadPostTimer = undefined
 			void this.postStateToWebview()
 		}, 200)
-	}
-
-	watchSideThreads(ids: string[]): void {
-		this.watchedSideThreads = new Set(ids.filter(Boolean))
-		void this.postStateToWebview()
-	}
-
-	/** A watched thread that isn't running, read from disk once per history revision (state posts are frequent). */
-	private savedThreadViews?: Map<string, { revision: number; view: SideThreadView }>
-
-	private async buildSideThreadViews(): Promise<SideThreadView[]> {
-		const views: SideThreadView[] = []
-		const savedViews = (this.savedThreadViews ??= new Map())
-		for (const id of savedViews.keys()) if (!this.watchedSideThreads.has(id)) savedViews.delete(id)
-		for (const id of this.watchedSideThreads) {
-			const context = this.taskSessions.get(id)
-			const revision = this.taskHistory.revision
-			const saved = context ? undefined : savedViews.get(id)
-			if (saved && saved.revision === revision) {
-				views.push(saved.view)
-				continue
-			}
-			// A just-started side thread may not be saved yet.
-			const item = this.liveTaskHistoryItem(id) ?? (await this.taskHistory.findHistoryItem(id))
-			// Only side threads show beside Main; a thread in another pane is a pane view.
-			if (!item || !isAsideThread(item)) continue
-			const messages = context?.task.messageStateHandler.getClineMessages() ?? (await this.taskHistory.getClineMessages(id))
-			const view: SideThreadView = {
-				id,
-				messages: sideThreadOwnMessages(messages, item.sideForkIndex),
-				phase: context?.turn.currentPhase,
-			}
-			if (context) savedViews.delete(id)
-			else if (revision !== undefined) savedViews.set(id, { revision, view })
-			views.push(view)
-		}
-		return views
 	}
 
 	// ---- Panes: threads shown in panes other than the focused one ----
@@ -3261,7 +3220,7 @@ export class Controller {
 		provenance?: ComposerProvenance,
 	): Promise<void> {
 		const item = await this.taskHistory.findHistoryItem(threadId)
-		if (!item || !isAsideThread(item)) throw new Error("Only side threads take messages beside Main")
+		if (!item || !isAsideThread(item)) throw new Error("Only side threads can receive this message")
 		await this.titleSideThreadFromFirstMessage(threadId, prompt)
 		if (this.task?.taskId === threadId) return this.askResponse(prompt, images, files, undefined, provenance)
 		await this.sendToBackgroundThread(threadId, prompt, images, files, provenance)
@@ -7251,17 +7210,15 @@ export class Controller {
 			const recordsPromise = reuse
 				? Promise.resolve(cached.records)
 				: this.taskHistory.listHistory({ limit: 10_000, hydrate: false, includeSubagents: true })
-			const [state, sdkHistoryRecords, taskGroups, currentBranch, queuedPrompts, , sideThreadViews, paneThreadViews] =
-				await Promise.all([
-					baseStatePromise,
-					recordsPromise,
-					groupsPromise,
-					branchPromise,
-					promptsPromise,
-					this.automations?.runner.load(),
-					this.watchedSideThreads?.size ? this.buildSideThreadViews() : undefined,
-					this.watchedPaneThreads?.size ? this.buildPaneThreadViews(snapshotTask?.taskId) : undefined,
-				])
+			const [state, sdkHistoryRecords, taskGroups, currentBranch, queuedPrompts, , paneThreadViews] = await Promise.all([
+				baseStatePromise,
+				recordsPromise,
+				groupsPromise,
+				branchPromise,
+				promptsPromise,
+				this.automations?.runner.load(),
+				this.watchedPaneThreads?.size ? this.buildPaneThreadViews(snapshotTask?.taskId) : undefined,
+			])
 			let processedTaskHistory: HistoryItem[]
 			let historyStatuses: ExtensionState["sessionStatuses"]
 			let historyCounts: ExtensionState["subagentCounts"]
@@ -7497,8 +7454,6 @@ export class Controller {
 					? processedTaskHistory.find((item) => item.id === snapshotTask.taskId)
 					: undefined,
 				deletedOpenThread: this.deletedOpenThread,
-				// Optional-called: unit tests build state from partial controller stubs.
-				sideThreadViews,
 				// Every post carries them all; the subscription leaves out the ones a webview already has.
 				paneThreadViews,
 				paneThreadIds: paneThreadViews ? [...this.watchedPaneThreads] : [],
