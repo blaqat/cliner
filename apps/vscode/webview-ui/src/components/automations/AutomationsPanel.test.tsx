@@ -96,8 +96,8 @@ describe("AutomationsPanel", () => {
 		expect(mocks.openFile).toHaveBeenCalled()
 		fireEvent.click(screen.getByTestId("automation-new"))
 		expect(onEdit).toHaveBeenLastCalledWith({})
-		fireEvent.click(screen.getByTestId("automation-describe"))
-		expect(onEdit).toHaveBeenLastCalledWith({ describe: true })
+		// New automation already offers "Describe it, Cline drafts it"; there's no second button for it.
+		expect(screen.queryByTestId("automation-describe")).not.toBeInTheDocument()
 	})
 
 	it("hides Run for a changed file until it's trusted", async () => {

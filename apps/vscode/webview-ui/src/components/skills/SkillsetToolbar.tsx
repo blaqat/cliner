@@ -29,7 +29,7 @@ export function SkillsetToolbar({ onExport, onImported }: { onExport: () => void
 		<div
 			className="flex-shrink-0 border-0 border-t border-solid border-(--vscode-panel-border) px-3 py-2"
 			data-testid="skillset-toolbar">
-			<div className="flex flex-wrap items-center gap-1.5">
+			<div className="flex flex-wrap items-center justify-end gap-1.5">
 				<Button disabled={busy} onClick={() => void importSet()} size="xs" variant="secondary">
 					<span aria-hidden className="codicon codicon-cloud-download text-[12px]!" />
 					Import skillset
@@ -39,7 +39,7 @@ export function SkillsetToolbar({ onExport, onImported }: { onExport: () => void
 					Export skillset
 				</Button>
 			</div>
-			<p className="m-0 mt-1 text-[11px] text-description">
+			<p className="m-0 mt-1 text-right text-[11px] text-description">
 				Got a <span className="font-mono">.skillset.zip</span>? Hold <kbd className="font-sans">Shift</kbd> and drop it
 				anywhere on Cline.
 			</p>

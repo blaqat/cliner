@@ -253,13 +253,6 @@ const AutomationsPanel: React.FC<PanelActions> = ({ onRun, onEdit }) => {
 					<Button data-testid="automation-new" onClick={() => onEdit({})} size="xs" variant="secondary">
 						＋ New automation
 					</Button>
-					<Button
-						data-testid="automation-describe"
-						onClick={() => onEdit({ describe: true })}
-						size="xs"
-						variant="secondary">
-						Describe it, Cline drafts it
-					</Button>
 				</div>
 			)}
 			{empty ? (
@@ -267,8 +260,8 @@ const AutomationsPanel: React.FC<PanelActions> = ({ onRun, onEdit }) => {
 					className="rounded-sm border border-dashed border-editor-group-border px-3 py-2.5 text-xs text-description"
 					data-testid="automations-empty">
 					<div className="mb-1 font-medium text-foreground">No automations yet</div>
-					Start with ＋ New automation, describe one and let Cline draft it, or open a task and pick ⋯ › Save as an
-					automation to repeat what its threads did.
+					Start with ＋ New automation (build it, or describe it and Cline drafts it), or open a task and pick ⋯ › Save
+					as an automation to repeat what its threads did.
 					{!workspaceDir && <div className="mt-1">Open a folder to keep automations in its repo.</div>}
 				</div>
 			) : (
