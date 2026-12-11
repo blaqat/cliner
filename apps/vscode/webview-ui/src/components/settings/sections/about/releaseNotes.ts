@@ -27,7 +27,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "test builds fork.64–87",
+		builds: "test builds fork.64–88",
 		date: "2026-12-10",
 		features: [
 			{
@@ -168,7 +168,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"Copying a reply that is just a code block copies the code without the ``` fences",
 					"The Preview / Edit switch's labels are centered",
 					"⌘S (stash) and ⌘K (search) work while the composer has focus",
-					"Switching panes no longer sends a task page Home or makes a thread's rows blank and jump",
+					"Switching panes no longer sends a task page Home, blanks a pane, or swaps a subagent pane's look; an open Rules & workflows panel no longer keeps every pane re-rendering",
 					"A prompt you send after switching Ask/Act no longer comes back into the composer, and quotes and message tags go along when the switch sends it",
 					"Azure keys reach the model list and connection test, and API Management keys can go in their own header",
 					"A reply that comes back as reasoning only is asked for its answer once, then explained instead of ending silently",
