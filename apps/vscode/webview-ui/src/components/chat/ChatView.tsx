@@ -5,7 +5,7 @@ import { combineHookSequences } from "@shared/combineHookSequences"
 import { getApiMetrics, getCostBreakdown, getLastApiReqTotalTokens } from "@shared/getApiMetrics"
 import { BooleanRequest, StringRequest } from "@shared/proto/cline/common"
 import { isUsageRow } from "@shared/transcript-window"
-import { type KeyboardEvent, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
+import { type KeyboardEvent, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useMount } from "react-use"
 import { AutomationThreadHeader } from "@/components/automations/AutomationThreadHeader"
 import { collapseAutomationEndings, runForAutomationThread } from "@/components/automations/automationRunView"
@@ -100,8 +100,12 @@ const ChatView = (props: ChatViewProps) => {
 
 const NO_MESSAGES: never[] = []
 
-/** One chat: a thread, a task page, or home, with its composer. In a pane it reads that pane's state. */
-export const ChatPane = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryView }: ChatViewProps) => {
+/**
+ * One chat: a thread, a task page, or home, with its composer. In a pane it reads that pane's state.
+ * Memoized: the pane layout renders each pane's chat again on every focus change, and a pane whose
+ * state didn't change has nothing to redo.
+ */
+export const ChatPane = memo(function ChatPane({ isHidden, showAnnouncement, hideAnnouncement, showHistoryView }: ChatViewProps) {
 	usePaneDebugRender("ChatPane")
 	const showNavbar = useShowNavbar()
 	// In a pane, only the focused one runs the effects that act on the window (focus, shortcuts,
@@ -444,7 +448,7 @@ export const ChatPane = ({ isHidden, showAnnouncement, hideAnnouncement, showHis
 	// The first message renders as the conversation's first user bubble. It joins the list only
 	// after combining, so it never reaches the metrics/combine helpers above.
 	// An automation thread's earlier endings (a resumed run ended again) fold into one line.
-	const automationRuns = useAutomationRuns()
+	const automationRuns = useAutomationRuns(!!currentTaskItem?.automation)
 	const automationRun = runForAutomationThread(automationRuns, currentTaskItem)
 	const isAutomationThread = !!currentTaskItem?.automation
 	const automationRunActive = !!automationRun && isActiveRun(automationRun)
@@ -871,6 +875,6 @@ export const ChatPane = ({ isHidden, showAnnouncement, hideAnnouncement, showHis
 			</footer>
 		</ChatLayout>
 	)
-}
+})
 
 export default ChatView

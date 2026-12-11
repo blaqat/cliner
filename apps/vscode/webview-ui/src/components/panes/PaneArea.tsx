@@ -1,7 +1,9 @@
 import * as PopoverPrimitive from "@radix-ui/react-popover"
 import {
 	type CSSProperties,
+	isValidElement,
 	type KeyboardEvent,
+	memo,
 	type ReactNode,
 	type PointerEvent as ReactPointerEvent,
 	type SyntheticEvent,
@@ -50,6 +52,7 @@ import {
 	notifyPane,
 	PANE_SWITCH_PENDING,
 	type PaneLocation,
+	type PanesState,
 	paneBlockReason,
 	paneLocation,
 	resizePanes,
@@ -57,7 +60,9 @@ import {
 	setPaneRoom,
 	setPanesUnavailable,
 	splitPaneAt,
+	subscribePanes,
 	usePaneNotice,
+	usePanesSelector,
 	usePanesState,
 } from "./paneStore"
 import { describePaneTitle, paneIcon } from "./paneTitle"
@@ -221,6 +226,11 @@ export const PaneArea = ({ renderPane, hidden }: { renderPane: () => ReactNode; 
 		[paneAt, showAll, multi],
 	)
 
+	// Each pane's header gets one function for the pane's whole life, so a layout change doesn't render it.
+	const startDragRef = useRef(startDrag)
+	startDragRef.current = startDrag
+	const onStartDrag = useCallback((id: string, event: ReactPointerEvent<HTMLElement>) => startDragRef.current(id, event), [])
+
 	const previewRect = drag?.target && rects.get(drag.target.id)
 
 	return (
@@ -237,7 +247,7 @@ export const PaneArea = ({ renderPane, hidden }: { renderPane: () => ReactNode; 
 						key={id}
 						listToggle={id === listTogglePane}
 						multi={multi}
-						onStartDrag={startDrag}
+						onStartDrag={onStartDrag}
 						rect={showAll ? (rects.get(id) ?? FULL) : FULL}>
 						{renderPane()}
 					</PaneFrame>
@@ -277,15 +287,7 @@ type HeldInput = { kind: "click"; target: Element } | { kind: "key"; target: Ele
  */
 type HeldAction = HeldInput & { generation: number }
 
-const PaneFrame = ({
-	id,
-	rect,
-	hidden,
-	multi,
-	listToggle,
-	onStartDrag,
-	children,
-}: {
+interface PaneFrameProps {
 	id: string
 	rect: Rect
 	hidden: boolean
@@ -294,48 +296,101 @@ const PaneFrame = ({
 	listToggle: boolean
 	onStartDrag: (id: string, event: ReactPointerEvent<HTMLElement>) => void
 	children: ReactNode
-}) => {
+}
+
+/** The same element: same type and key, and the same props. */
+function sameElement(a: ReactNode, b: ReactNode): boolean {
+	if (a === b) return true
+	if (!isValidElement(a) || !isValidElement(b)) return false
+	if (a.type !== b.type || a.key !== b.key) return false
+	const propsA = a.props as Record<string, unknown>
+	const propsB = b.props as Record<string, unknown>
+	const keys = Object.keys(propsA)
+	return keys.length === Object.keys(propsB).length && keys.every((key) => propsA[key] === propsB[key])
+}
+
+/**
+ * Memoized: the layout renders every pane again on any change to any pane (a focus switch), and a
+ * pane whose place, size and chat are the same has nothing to redo.
+ */
+const PaneFrame = memo(PaneFrameView, (previous: PaneFrameProps, next: PaneFrameProps) => {
+	return (
+		previous.id === next.id &&
+		previous.hidden === next.hidden &&
+		previous.multi === next.multi &&
+		previous.listToggle === next.listToggle &&
+		previous.onStartDrag === next.onStartDrag &&
+		previous.rect.x === next.rect.x &&
+		previous.rect.y === next.rect.y &&
+		previous.rect.w === next.rect.w &&
+		previous.rect.h === next.rect.h &&
+		sameElement(previous.children, next.children)
+	)
+})
+
+/** This pane's part of the panes' state. */
+interface FrameState {
+	focused: boolean
+	live: boolean
+	locationKey: string
+	failed: boolean
+}
+
+function frameState(current: PanesState, id: string): FrameState {
+	const focused = current.focusedId === id
+	return {
+		focused,
+		live: isPaneLive(current, id),
+		locationKey: JSON.stringify(paneLocation(current.panes[id])),
+		failed: focused && !!current.focusSwitch?.failed,
+	}
+}
+
+const sameFrame = (a: FrameState, b: FrameState) =>
+	a.focused === b.focused && a.live === b.live && a.locationKey === b.locationKey && a.failed === b.failed
+
+function PaneFrameView({ id, rect, hidden, multi, listToggle, onStartDrag, children }: PaneFrameProps) {
 	usePaneDebugRender("PaneFrame", id)
-	const panes = usePanesState()
-	const state = useExtensionState()
-	const focused = panes.focusedId === id
-	const live = isPaneLive(panes, id)
-	const location = paneLocation(panes.panes[id])
-	const info = describePane(location, state)
+	const { focused, live, locationKey, failed } = usePanesSelector((current) => frameState(current, id), sameFrame)
+	const location = useMemo(() => JSON.parse(locationKey) as PaneLocation, [locationKey])
 	const held = useRef<HeldAction>()
-	const failed = focused && !!panes.focusSwitch?.failed
 	const oneView = useOneView()
 	const paneOneView = useMemo(() => (listToggle ? oneView : { ...oneView, listToggle: null }), [oneView, listToggle])
 
 	// An action started in a pane that isn't live (Send, Approve, Stop, a link) focuses the pane
 	// first, then runs once the host shows the pane's thread, so it acts on that thread. It's tied
-	// to its switch: superseded, failed or timed out, it's dropped and the pane says so.
+	// to its switch: superseded, failed or timed out, it's dropped and the pane says so. Checked on
+	// every change to the panes (without rendering this pane for each).
 	useEffect(() => {
-		const action = held.current
-		if (!action) return
-		const pending = panes.focusSwitch
-		if (pending?.paneId === id && pending.generation === action.generation && !pending.failed) return
-		held.current = undefined
-		const landed = panes.landed
-		if (landed?.paneId !== id || landed.generation !== action.generation || !isPaneLive(panes, id)) {
-			notifyPane(id, pending?.failed && pending.generation === action.generation ? HELD_FAILED : HELD_SUPERSEDED)
-			return
-		}
-		setTimeout(() => {
-			// Checked again as it runs: still this switch, still live.
-			const now = getPanesState()
-			if (now.landed?.generation !== action.generation || !isPaneLive(now, id)) {
-				notifyPane(id, HELD_SUPERSEDED)
+		const check = () => {
+			const action = held.current
+			if (!action) return
+			const panes = getPanesState()
+			const pending = panes.focusSwitch
+			if (pending?.paneId === id && pending.generation === action.generation && !pending.failed) return
+			held.current = undefined
+			const landed = panes.landed
+			if (landed?.paneId !== id || landed.generation !== action.generation || !isPaneLive(panes, id)) {
+				notifyPane(id, pending?.failed && pending.generation === action.generation ? HELD_FAILED : HELD_SUPERSEDED)
 				return
 			}
-			if (!action.target.isConnected) return
-			if (action.kind === "click") {
-				action.target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
-			} else {
-				action.target.dispatchEvent(new KeyboardEvent("keydown", { ...action.init, bubbles: true, cancelable: true }))
-			}
-		}, 0)
-	}, [panes, id])
+			setTimeout(() => {
+				// Checked again as it runs: still this switch, still live.
+				const now = getPanesState()
+				if (now.landed?.generation !== action.generation || !isPaneLive(now, id)) {
+					notifyPane(id, HELD_SUPERSEDED)
+					return
+				}
+				if (!action.target.isConnected) return
+				if (action.kind === "click") {
+					action.target.dispatchEvent(new MouseEvent("click", { bubbles: true, cancelable: true }))
+				} else {
+					action.target.dispatchEvent(new KeyboardEvent("keydown", { ...action.init, bubbles: true, cancelable: true }))
+				}
+			}, 0)
+		}
+		return subscribePanes(check)
+	}, [id])
 	// A held action, a notice and a composer's task pick never outlive their pane.
 	useEffect(
 		() => () => {
@@ -361,13 +416,7 @@ const PaneFrame = ({
 		notifyPane(id, paneBlockReason(current, id) ?? PANE_SWITCH_PENDING)
 	}
 
-	const thread = location.kind === "thread" ? location.id : undefined
-	const item = thread ? state.taskHistory?.find((entry) => entry.id === thread) : undefined
-	const waiting = !!thread && !live && !threadSnapshot(state, thread)
 	const notice = usePaneNotice(id)
-	useEffect(() => {
-		if (waiting) paneDebug("pane-loading", id)
-	}, [waiting, id])
 	useEffect(() => {
 		if (!notice) return
 		const timer = setTimeout(() => clearPaneNotice(id), NOTICE_MS)
@@ -376,7 +425,7 @@ const PaneFrame = ({
 
 	return (
 		<section
-			aria-label={multi ? `Pane: ${info.title}${focused ? " (focused)" : ""}` : undefined}
+			aria-labelledby={multi ? paneLabelId(id) : undefined}
 			className={cn("absolute flex flex-col overflow-hidden bg-(--vscode-sidebar-background)", hidden && "hidden")}
 			data-focused={focused || undefined}
 			data-pane-id={id}
@@ -410,7 +459,84 @@ const PaneFrame = ({
 				if (!inChrome(event.target)) focusPane(id)
 			}}
 			style={rectStyle(rect)}>
-			{multi && <PaneHeader focused={focused} id={id} info={info} onStartDrag={onStartDrag} />}
+			<PaneTop failed={failed} focused={focused} id={id} location={location} multi={multi} onStartDrag={onStartDrag} />
+			{notice && (
+				<div
+					className="flex shrink-0 items-center gap-2 border-0 border-b border-solid border-editor-group-border px-2 py-1 text-[12px] text-description"
+					data-pane-chrome
+					data-testid="pane-notice"
+					role="status">
+					<span aria-hidden className="codicon codicon-info text-[12px]!" />
+					<span className="min-w-0 flex-1">{notice.text}</span>
+					<button
+						className="cursor-pointer border-0 bg-transparent p-0 text-[12px] text-link hover:underline"
+						onClick={() => clearPaneNotice(id)}
+						type="button">
+						Dismiss
+					</button>
+				</div>
+			)}
+			<div className="relative flex min-h-0 flex-1 flex-col">
+				<PaneIdContext.Provider value={id}>
+					<OneViewContext.Provider value={paneOneView}>
+						<PaneStateScope paneId={id}>{children}</PaneStateScope>
+					</OneViewContext.Provider>
+				</PaneIdContext.Provider>
+				<PaneLoading id={id} live={live} location={location} />
+			</div>
+			{multi && focused && !hidden && (
+				<div
+					aria-hidden
+					className="pointer-events-none absolute inset-0 z-20 border border-solid border-(--vscode-focusBorder)"
+					data-testid="pane-focus-border"
+				/>
+			)}
+		</section>
+	)
+}
+
+const paneLabelId = (id: string) => `pane-label-${id}`
+
+/**
+ * A pane's header, its accessible name and its failed-switch banner: the parts that read the window's
+ * state (the thread's title, whether it needs you). They render with each state post; the frame and
+ * the chat under it don't.
+ */
+const PaneTop = ({
+	id,
+	location,
+	focused,
+	failed,
+	multi,
+	onStartDrag,
+}: {
+	id: string
+	location: PaneLocation
+	focused: boolean
+	failed: boolean
+	multi: boolean
+	onStartDrag: (id: string, event: ReactPointerEvent<HTMLElement>) => void
+}) => {
+	usePaneDebugRender("PaneTop", id)
+	const state = useExtensionState()
+	const info = describePane(location, state)
+	return (
+		<>
+			{multi && (
+				<span hidden id={paneLabelId(id)}>
+					{`Pane: ${info.title}${focused ? " (focused)" : ""}`}
+				</span>
+			)}
+			{multi && (
+				<PaneHeader
+					focused={focused}
+					icon={info.icon}
+					id={id}
+					needsYou={info.needsYou}
+					onStartDrag={onStartDrag}
+					title={info.title}
+				/>
+			)}
 			{failed && (
 				<div
 					className="flex shrink-0 flex-wrap items-center gap-x-2 gap-y-1 border-0 border-b border-solid border-editor-group-border bg-(--vscode-sideBarSectionHeader-background) px-2 py-1.5 text-[12px]"
@@ -438,83 +564,72 @@ const PaneFrame = ({
 					)}
 				</div>
 			)}
-			{notice && (
-				<div
-					className="flex shrink-0 items-center gap-2 border-0 border-b border-solid border-editor-group-border px-2 py-1 text-[12px] text-description"
-					data-pane-chrome
-					data-testid="pane-notice"
-					role="status">
-					<span aria-hidden className="codicon codicon-info text-[12px]!" />
-					<span className="min-w-0 flex-1">{notice.text}</span>
+		</>
+	)
+}
+
+/** Over a pane on a thread it has nothing of yet: loading, or why it can't show. */
+const PaneLoading = ({ id, live, location }: { id: string; live: boolean; location: PaneLocation }) => {
+	const state = useExtensionState()
+	const thread = location.kind === "thread" ? location.id : undefined
+	const item = thread ? state.taskHistory?.find((entry) => entry.id === thread) : undefined
+	const waiting = !!thread && !live && !threadSnapshot(state, thread)
+	useEffect(() => {
+		if (waiting) paneDebug("pane-loading", id)
+	}, [waiting, id])
+	if (!waiting) return null
+	return (
+		<div
+			className="absolute inset-0 z-10 flex flex-col items-start gap-1.5 bg-(--vscode-sidebar-background) p-3 text-[12px] text-description"
+			data-testid="pane-loading">
+			{item || !state.didHydrateState ? (
+				<span className="flex items-center gap-1.5">
+					<span
+						aria-hidden
+						className="codicon codicon-loading codicon-modifier-spin text-[12px] motion-reduce:animate-none"
+					/>
+					Loading…
+				</span>
+			) : (
+				<>
+					<span>This thread isn't in your history any more.</span>
 					<button
 						className="cursor-pointer border-0 bg-transparent p-0 text-[12px] text-link hover:underline"
-						onClick={() => clearPaneNotice(id)}
+						data-pane-chrome
+						onClick={() => closePane(id)}
 						type="button">
-						Dismiss
+						Close this pane
 					</button>
-				</div>
+				</>
 			)}
-			<div className="relative flex min-h-0 flex-1 flex-col">
-				<PaneIdContext.Provider value={id}>
-					<OneViewContext.Provider value={paneOneView}>
-						<PaneStateScope paneId={id}>{children}</PaneStateScope>
-					</OneViewContext.Provider>
-				</PaneIdContext.Provider>
-				{waiting && (
-					<div
-						className="absolute inset-0 z-10 flex flex-col items-start gap-1.5 bg-(--vscode-sidebar-background) p-3 text-[12px] text-description"
-						data-testid="pane-loading">
-						{item || !state.didHydrateState ? (
-							<span className="flex items-center gap-1.5">
-								<span
-									aria-hidden
-									className="codicon codicon-loading codicon-modifier-spin text-[12px] motion-reduce:animate-none"
-								/>
-								Loading…
-							</span>
-						) : (
-							<>
-								<span>This thread isn't in your history any more.</span>
-								<button
-									className="cursor-pointer border-0 bg-transparent p-0 text-[12px] text-link hover:underline"
-									data-pane-chrome
-									onClick={() => closePane(id)}
-									type="button">
-									Close this pane
-								</button>
-							</>
-						)}
-					</div>
-				)}
-			</div>
-			{multi && focused && !hidden && (
-				<div
-					aria-hidden
-					className="pointer-events-none absolute inset-0 z-20 border border-solid border-(--vscode-focusBorder)"
-					data-testid="pane-focus-border"
-				/>
-			)}
-		</section>
+		</div>
 	)
 }
 
 const ICON_BUTTON_LIMITED = "aria-disabled:cursor-not-allowed aria-disabled:opacity-50"
 
-/** A pane's only chrome: drag handle, title, "Needs you", split, the pane menu and close. */
-const PaneHeader = ({
+/**
+ * A pane's only chrome: drag handle, title, "Needs you", split, the pane menu and close. Memoized:
+ * it renders again only when its own title, icon, focus or split limit changes.
+ */
+const PaneHeader = memo(function PaneHeader({
 	id,
-	info,
+	title,
+	icon,
+	needsYou,
 	focused,
 	onStartDrag,
 }: {
 	id: string
-	info: PaneInfo
+	title: string
+	icon: string
+	needsYou: boolean
 	focused: boolean
 	onStartDrag: (id: string, event: ReactPointerEvent<HTMLElement>) => void
-}) => {
+}) {
 	usePaneDebugRender("PaneHeader", id)
-	const panes = usePanesState()
-	const splittable = canSplit(panes)
+	const info = { title, icon, needsYou }
+	const splittable = usePanesSelector(canSplit)
 	const mod = modKeyLabel()
 	const split = (side: "right" | "bottom") => {
 		if (splittable) splitPaneAt(side, { id })
@@ -581,7 +696,7 @@ const PaneHeader = ({
 			/>
 		</div>
 	)
-}
+})
 
 const MOVES: { direction: MoveDirection; label: string; icon: string }[] = [
 	{ direction: "left", label: "Move left", icon: "arrow-left" },
@@ -593,9 +708,13 @@ const MOVES: { direction: MoveDirection; label: string; icon: string }[] = [
 /** The pane menu (⋯): Move left / right / up / down, the keyboard way to rearrange panes. */
 const PaneMenu = ({ id }: { id: string }) => {
 	const [open, setOpen] = useState(false)
-	const panes = usePanesState()
-	const entries: RowMenuEntry[] = MOVES.map(({ direction, label, icon }) => {
-		const reason = moveBlockedReason(id, direction, panes)
+	// Why each move can't happen, read only while the menu is open.
+	const reasons = usePanesSelector((current) =>
+		open ? MOVES.map(({ direction }) => moveBlockedReason(id, direction, current) ?? "").join("\n") : "",
+	)
+	const reasonList = reasons.split("\n")
+	const entries: RowMenuEntry[] = MOVES.map(({ direction, label, icon }, index) => {
+		const reason = open ? reasonList[index] || undefined : moveBlockedReason(id, direction)
 		return {
 			icon,
 			label,

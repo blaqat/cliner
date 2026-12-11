@@ -46,11 +46,12 @@ export function requestTurnFiles(taskId: string, key: string): void {
  * answer from before stays, and a new one is asked for once the turn settles.
  */
 export function useTurnFiles(taskId: string | undefined, settledKey: string | undefined): TurnFiles[] | undefined {
-	useSyncExternalStore(subscribe, () => version)
+	// Only this thread's answer: another thread's (another pane's) doesn't render this one again.
+	const turns = useSyncExternalStore(subscribe, () => (taskId ? results.get(taskId)?.result?.turns : undefined))
 	useEffect(() => {
 		if (taskId && settledKey !== undefined) requestTurnFiles(taskId, settledKey)
 	}, [taskId, settledKey])
-	return taskId ? results.get(taskId)?.result?.turns : undefined
+	return turns
 }
 
 /**

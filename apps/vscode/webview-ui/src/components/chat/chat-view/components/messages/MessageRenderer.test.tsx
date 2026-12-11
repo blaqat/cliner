@@ -2,17 +2,21 @@ import type { ClineMessage } from "@shared/ExtensionMessage"
 import type { TurnFilesResult } from "@shared/turn-files"
 import { cleanup, render, screen, waitFor, within } from "@testing-library/react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { resetTurnFiles } from "@/components/chat/editedFiles/turnFilesStore"
+import { resetTurnFiles, useTurnFiles } from "@/components/chat/editedFiles/turnFilesStore"
 import { createMessageRenderer } from "./MessageRenderer"
 
 const mocks = vi.hoisted(() => ({
 	state: {} as Record<string, unknown>,
 	getTurnFiles: vi.fn(),
+	rowRenders: {} as Record<number, number>,
 }))
 vi.mock("@/context/ExtensionStateContext", () => ({ useExtensionState: () => mocks.state }))
 vi.mock("@/services/grpc-client", () => ({ TaskServiceClient: { getTurnFiles: mocks.getTurnFiles } }))
 vi.mock("@/components/chat/ChatRow", () => ({
-	default: ({ message }: { message: ClineMessage }) => <div data-testid={`row-${message.ts}`}>{message.text}</div>,
+	default: ({ message }: { message: ClineMessage }) => {
+		mocks.rowRenders[message.ts] = (mocks.rowRenders[message.ts] ?? 0) + 1
+		return <div data-testid={`row-${message.ts}`}>{message.text}</div>
+	},
 }))
 vi.mock("@/components/chat/BrowserSessionRow", () => ({ default: () => null }))
 vi.mock("./ToolGroupRenderer", () => ({ ToolGroupRenderer: () => null }))
@@ -39,17 +43,35 @@ const result: TurnFilesResult = {
 	],
 }
 
-function renderList() {
-	const renderRow = createMessageRenderer(rows, rows, {}, vi.fn(), vi.fn(), vi.fn(), vi.fn(), "", {} as never, false)
-	return render(
+const handlers = {
+	onToggleExpand: vi.fn(),
+	onHeightChange: vi.fn(),
+	onLastRowContentChange: vi.fn(),
+	onSetQuote: vi.fn(),
+	onCancelCommand: vi.fn(),
+	retryFailedRequest: vi.fn(),
+	sendMessage: vi.fn(),
+}
+
+/** The list as MessagesArea builds it: the thread's files asked for once, each row given its own. */
+function List() {
+	const state = mocks.state as { currentTaskItem?: { id: string }; turnState?: { phase: string } }
+	const running = state.turnState?.phase === "streaming" || !!rows.at(-1)?.partial
+	const files = useTurnFiles(state.currentTaskItem?.id, running ? undefined : `${rows.length}:${rows.at(-1)?.ts}`)
+	const renderRow = createMessageRenderer(rows, rows, {}, handlers, "", false, { files, running })
+	return (
 		<div>
 			{rows.map((row, index) => (
 				<div data-testid={`item-${row.ts}`} key={row.ts}>
 					{renderRow(index, row)}
 				</div>
 			))}
-		</div>,
+		</div>
 	)
+}
+
+function renderList() {
+	return render(<List />)
 }
 
 beforeEach(() => {
@@ -82,5 +104,28 @@ describe("edited files at the end of a response", () => {
 		expect(within(screen.getByTestId("item-102")).getByTestId("edited-files-strip")).toBeInTheDocument()
 		expect(within(screen.getByTestId("item-202")).queryByTestId("edited-files-strip")).not.toBeInTheDocument()
 		expect(mocks.getTurnFiles).toHaveBeenCalledTimes(1)
+	})
+})
+
+describe("row renders", () => {
+	/** The list with these rows and composer text, its row factory built anew as MessagesArea does. */
+	const Rows = ({ list, inputValue }: { list: ClineMessage[]; inputValue: string }) => {
+		const renderRow = createMessageRenderer(list, list, {}, handlers, inputValue, false, { files: undefined, running: false })
+		return (
+			<div>
+				{list.map((row, index) => (
+					<div key={row.ts}>{renderRow(index, row)}</div>
+				))}
+			</div>
+		)
+	}
+
+	it("typing in the composer and a new message render no row but the new one and the one no longer last", () => {
+		const view = render(<Rows inputValue="" list={rows} />)
+		for (const key of Object.keys(mocks.rowRenders)) delete mocks.rowRenders[Number(key)]
+		view.rerender(<Rows inputValue="draft" list={rows} />)
+		expect(mocks.rowRenders).toEqual({})
+		view.rerender(<Rows inputValue="draft" list={[...rows, say(300, "text")]} />)
+		expect(mocks.rowRenders).toEqual({ 202: 1, 300: 1 })
 	})
 })

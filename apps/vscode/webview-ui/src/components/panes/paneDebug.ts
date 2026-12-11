@@ -21,6 +21,11 @@ function sink(): PaneDebug | undefined {
  */
 export const PaneIdContext = createContext<string | undefined>(undefined)
 
+/** Whether diagnostics are on (to skip work that only feeds them). */
+export function paneDebugOn(): boolean {
+	return !!sink()
+}
+
 /** Counts `event` for a pane: its id, or an element inside it. */
 export function paneDebug(event: string, pane: string | Element | null | undefined): void {
 	const debug = sink()

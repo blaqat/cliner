@@ -269,7 +269,8 @@ describe("ChatView first message", () => {
 			turnState: { phase: "streaming", seq: 2 },
 			clineMessages: [...messages, say(5, "text", { text: "Streaming reply", partial: true })],
 		}
-		rerender(<ChatView {...props} />)
+		// The chat is memoized and this test's state isn't a context: a new prop renders it with the new state.
+		rerender(<ChatView {...props} hideAnnouncement={vi.fn()} />)
 		expect(screen.getByText("Streaming reply")).toBeInTheDocument()
 		expect(mocks.virtuosoProps).toHaveBeenLastCalledWith(
 			expect.objectContaining({

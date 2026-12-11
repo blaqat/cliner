@@ -273,15 +273,20 @@ export const OneViewLayout = ({
 		</Popover>
 	) : undefined
 
-	const listToggle = side ? (
-		<HeaderIconButton
-			aria-pressed={!listHidden}
-			data-testid="one-view-list-toggle"
-			icon={listHidden ? `${DOCK_ICON[dock]}-off` : DOCK_ICON[dock]}
-			label={listHidden ? "Show the list" : "Hide the list"}
-			onClick={toggleList}
-		/>
-	) : null
+	// The same element until the button itself changes: it's in a context every pane's header reads.
+	const listToggle = useMemo(
+		() =>
+			side ? (
+				<HeaderIconButton
+					aria-pressed={!listHidden}
+					data-testid="one-view-list-toggle"
+					icon={listHidden ? `${DOCK_ICON[dock]}-off` : DOCK_ICON[dock]}
+					label={listHidden ? "Show the list" : "Hide the list"}
+					onClick={toggleList}
+				/>
+			) : null,
+		[side, listHidden, dock, toggleList],
+	)
 
 	const context = useMemo<OneViewState>(() => ({ enabled: true, listToggle }), [listToggle])
 

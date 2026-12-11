@@ -1,7 +1,8 @@
 import type { ClineMessage, ExtensionState, PaneThreadView } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
+import deepEqual from "fast-deep-equal"
 import type React from "react"
-import { type ReactNode, useEffect, useMemo } from "react"
+import { type ReactNode, useEffect, useMemo, useRef } from "react"
 import {
 	type NavigationHistory,
 	NavigationHistoryContext,
@@ -104,6 +105,51 @@ export function threadSnapshot(state: ExtensionStateContextType, threadId: strin
 	return view ? viewSnapshot(view) : lastLive.get(threadId)
 }
 
+const NO_MESSAGES: ClineMessage[] = []
+const NO_PROMPTS: NonNullable<ExtensionState["queuedPrompts"]> = []
+const NO_DECISIONS: NonNullable<ExtensionState["pendingSubagentDecisions"]> = []
+
+/** Whether two snapshots show the same thing (each part the same object), so a pane keeps the first. */
+export function sameSnapshot(a: ThreadSnapshot | undefined, b: ThreadSnapshot | undefined): boolean {
+	if (a === b) return true
+	if (!a || !b) return false
+	return (
+		a.threadId === b.threadId &&
+		a.clineMessages === b.clineMessages &&
+		a.transcriptWindow === b.transcriptWindow &&
+		a.turnState === b.turnState &&
+		a.queuedPrompts === b.queuedPrompts &&
+		a.subagentView === b.subagentView &&
+		a.pendingSubagentDecisions === b.pendingSubagentDecisions &&
+		shallowEqual(a.composer, b.composer)
+	)
+}
+
+/** The same rows in the same order. */
+export function sameRows(a: readonly ClineMessage[], b: readonly ClineMessage[]): boolean {
+	return a === b || (a.length === b.length && a.every((row, index) => row === b[index]))
+}
+
+function isPlainObject(value: unknown): value is Record<string, unknown> {
+	return !!value && typeof value === "object" && Object.getPrototypeOf(value) === Object.prototype
+}
+
+/** Same keys with the same values; plain objects (one level down) count as the same when their values are. */
+export function shallowEqual(a: unknown, b: unknown, depth = 1): boolean {
+	if (a === b) return true
+	if (!isPlainObject(a) || !isPlainObject(b)) return false
+	const keys = Object.keys(a)
+	if (keys.length !== Object.keys(b).length) return false
+	return keys.every((key) => a[key] === b[key] || (depth > 0 && shallowEqual(a[key], b[key], depth - 1)))
+}
+
+/** `next`, or `previous` when it holds the same values: a value that didn't change keeps its identity. */
+function useStable<T>(next: T, same: (a: T, b: T) => boolean): T {
+	const ref = useRef(next)
+	if (ref.current !== next && !same(ref.current, next)) ref.current = next
+	return ref.current
+}
+
 /** Whether a thread needs the user: a pending approval or question. */
 export function snapshotNeedsYou(snapshot: ThreadSnapshot | undefined): boolean {
 	const phase = snapshot?.turnState?.phase
@@ -123,19 +169,66 @@ export function paneState(
 	item: HistoryItem | undefined,
 	navigate: (location: NavLocation) => void,
 	focus: () => void,
+	actions: Partial<ExtensionStateContextType> = paneActions(real, location, navigate, focus),
 ): ExtensionStateContextType {
 	const common: Partial<ExtensionStateContextType> = {
 		// The epoch numbers the focused thread's transcript and changes on every focus switch: this pane's
-		// transcript isn't that one, so a switch elsewhere must not look like a new transcript here.
+		// transcript isn't that one, so a switch elsewhere must not look like a new transcript here. The
+		// same goes for the focused transcript's version and order and the other panes' views: nothing in a
+		// pane reads them, and a pane that isn't in the switch must not render again for it.
 		epoch: undefined,
+		stateVersion: undefined,
+		transcriptOrder: undefined,
+		paneThreadViews: undefined,
+		paneThreadIds: undefined,
 		showWalkthrough: false,
 		walkthroughAuthoredId: undefined,
 		checkpointRestoreInput: undefined,
 		openMessageTarget: undefined,
 		deletedOpenThread: undefined,
-		pendingSubagentDecisions: [],
+		pendingSubagentDecisions: NO_DECISIONS,
 		outsideEditsApproval: undefined,
 		currentCloudTask: undefined,
+		...actions,
+	}
+	if (location.kind === "thread") {
+		return {
+			...real,
+			...common,
+			currentTaskItem: item,
+			clineMessages: snapshot?.clineMessages ?? NO_MESSAGES,
+			transcriptWindow: snapshot?.transcriptWindow,
+			turnState: snapshot?.turnState,
+			queuedPrompts: snapshot?.queuedPrompts ?? NO_PROMPTS,
+			subagentView: snapshot?.subagentView ?? null,
+			taskGroupView: null,
+			// The thread's own mode and models, so its chip and Send check its own pick, not the focused thread's.
+			...threadComposer(snapshot?.composer),
+			// Its subagents' pending approvals and questions keep their inline controls.
+			pendingSubagentDecisions: snapshot?.pendingSubagentDecisions ?? NO_DECISIONS,
+		} as ExtensionStateContextType
+	}
+	return {
+		...real,
+		...common,
+		currentTaskItem: undefined,
+		clineMessages: NO_MESSAGES,
+		transcriptWindow: undefined,
+		turnState: undefined,
+		queuedPrompts: NO_PROMPTS,
+		subagentView: null,
+		taskGroupView: location.kind === "task" ? { id: location.id, page: location.page } : null,
+	} as ExtensionStateContextType
+}
+
+/** An unfocused pane's navigation: it moves this pane only (a walkthrough focuses it first). */
+export function paneActions(
+	real: Pick<ExtensionStateContextType, "navigateToWalkthrough">,
+	location: PaneLocation,
+	navigate: (location: NavLocation) => void,
+	focus: () => void,
+): Partial<ExtensionStateContextType> {
+	return {
 		navigateToTaskGroup: (id, page) => navigate({ kind: "task", id, page: page ?? "home" }),
 		hideTaskGroupView: () => {
 			if (location.kind === "task") navigate(HOME)
@@ -151,34 +244,6 @@ export function paneState(
 		hideWalkthrough: () => {},
 		clearOpenMessageTarget: () => {},
 	}
-	if (location.kind === "thread") {
-		return {
-			...real,
-			...common,
-			currentTaskItem: item,
-			clineMessages: snapshot?.clineMessages ?? [],
-			transcriptWindow: snapshot?.transcriptWindow,
-			turnState: snapshot?.turnState,
-			queuedPrompts: snapshot?.queuedPrompts ?? [],
-			subagentView: snapshot?.subagentView ?? null,
-			taskGroupView: null,
-			// The thread's own mode and models, so its chip and Send check its own pick, not the focused thread's.
-			...threadComposer(snapshot?.composer),
-			// Its subagents' pending approvals and questions keep their inline controls.
-			pendingSubagentDecisions: snapshot?.pendingSubagentDecisions ?? [],
-		} as ExtensionStateContextType
-	}
-	return {
-		...real,
-		...common,
-		currentTaskItem: undefined,
-		clineMessages: [],
-		transcriptWindow: undefined,
-		turnState: undefined,
-		queuedPrompts: [],
-		subagentView: null,
-		taskGroupView: location.kind === "task" ? { id: location.id, page: location.page } : null,
-	} as ExtensionStateContextType
 }
 
 /** A thread's composer state over the window's; without the host's view, the window's stays. */
@@ -198,7 +263,7 @@ function threadComposer(composer: ThreadSnapshot["composer"]): Partial<Extension
 function paneNavigation(
 	paneId: string,
 	stack: NavLocation[],
-	app: NavigationHistory | undefined,
+	app: Pick<NavigationHistory, "navigate"> | undefined,
 	describe: NavigationHistory["describe"],
 ): NavigationHistory {
 	const current = stack[stack.length - 1] ?? HOME
@@ -253,7 +318,8 @@ export const PaneStateScope = ({ paneId, children }: { paneId: string; children:
 	const location = paneLocation(record)
 	const threadId = location.kind === "thread" ? location.id : undefined
 	const stack = record?.stack
-	const snapshot = real && threadId && !live ? threadSnapshot(real, threadId) : undefined
+	// A snapshot or state built again with the same parts is the same: panes not in a focus switch keep theirs.
+	const snapshot = useStable(real && threadId && !live ? threadSnapshot(real, threadId) : undefined, sameSnapshot)
 	const item = threadId ? real?.taskHistory.find((entry) => entry.id === threadId) : undefined
 
 	const failed = focused && panes.focusSwitch?.paneId === paneId && !!panes.focusSwitch.failed
@@ -262,16 +328,56 @@ export const PaneStateScope = ({ paneId, children }: { paneId: string; children:
 		[paneId, focused, live, failed],
 	)
 	const locationKey = JSON.stringify(location)
+	// The pane's functions read its latest stack and the app's latest state and navigation, so they stay
+	// the same while those change (a focus switch elsewhere changes the app's).
+	const latest = useRef({ stack, real, app })
+	latest.current = { stack, real, app }
 	// biome-ignore lint/correctness/useExhaustiveDependencies: location is keyed by locationKey
-	const state = useMemo(() => {
-		if (!real || live) return real
-		const navigate = (next: NavLocation) => setPaneStack(paneId, pushLocation(stack ?? [HOME], next))
-		return paneState(real, location, snapshot, item, navigate, () => focusPane(paneId))
-	}, [real, live, locationKey, snapshot, item, paneId, stack])
-	const navigation = useMemo(
-		() => (live ? app : paneNavigation(paneId, stack ?? [HOME], app, app?.describe ?? fallbackDescribe)),
-		[live, app, paneId, stack],
+	const actions = useMemo(
+		() =>
+			paneActions(
+				{ navigateToWalkthrough: (authoredId) => latest.current.real?.navigateToWalkthrough(authoredId) },
+				location,
+				(next) => setPaneStack(paneId, pushLocation(latest.current.stack ?? [HOME], next)),
+				() => focusPane(paneId),
+			),
+		[paneId, locationKey],
 	)
+	// biome-ignore lint/correctness/useExhaustiveDependencies: location is keyed by locationKey
+	const built = useMemo(() => {
+		if (!real || live) return real
+		return paneState(
+			real,
+			location,
+			snapshot,
+			item,
+			() => {},
+			() => {},
+			actions,
+		)
+	}, [real, live, locationKey, snapshot, item, actions])
+	const stable = useStable(built, (a, b) => !!a && !!b && a !== real && b !== real && shallowEqual(a, b))
+	// A focus switch moves the pane between the focused view and its snapshot of the same thread: the
+	// same rows in a new array, the same window in a new object. Keep the ones it has, so nothing derived
+	// from them (its grouped rows, its list) is built again.
+	const messages = useStable(stable?.clineMessages ?? NO_MESSAGES, sameRows)
+	const window = useStable(stable?.transcriptWindow, deepEqual)
+	const state = useMemo(
+		() =>
+			stable && (messages !== stable.clineMessages || window !== stable.transcriptWindow)
+				? { ...stable, clineMessages: messages, transcriptWindow: window }
+				: stable,
+		[stable, messages, window],
+	)
+	const appProxy = useMemo<Pick<NavigationHistory, "navigate" | "describe">>(
+		() => ({
+			navigate: (location) => latest.current.app?.navigate(location),
+			describe: (location) => (latest.current.app?.describe ?? fallbackDescribe)(location),
+		}),
+		[],
+	)
+	const paneNav = useMemo(() => paneNavigation(paneId, stack ?? [HOME], appProxy, appProxy.describe), [paneId, stack, appProxy])
+	const navigation = live ? app : paneNav
 
 	const source = live ? "live" : snapshot ? "snapshot" : "none"
 	useEffect(() => {

@@ -271,8 +271,8 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		// writes `inputValue` (mentions, notes, paste, the highlight layer) works on that context.
 		// An automation thread: typing answers its Ask you or adds context for the steps to come, never a model
 		// turn; once the run has ended the composer says so and offers Run again.
-		const automationRuns = useAutomationRuns()
 		const automationThread = currentTaskItem?.automation
+		const automationRuns = useAutomationRuns(!!automationThread)
 		const automationThreadRun = automationThread ? runForAutomationThread(automationRuns, currentTaskItem) : undefined
 		const automationThreadState = automationThread
 			? automationComposerState(automationThreadRun, automationThread.name)

@@ -7,7 +7,7 @@ import { automationComposerState, runForAutomationThread } from "./automationRun
  * ended, or run by another window. Any other thread always does.
  */
 export function useAutomationAcceptsAnswers(item: HistoryItem | undefined): boolean {
-	const runs = useAutomationRuns()
+	const runs = useAutomationRuns(!!item?.automation)
 	if (!item?.automation) return true
 	return automationComposerState(runForAutomationThread(runs, item), item.automation.name).kind === "answer"
 }

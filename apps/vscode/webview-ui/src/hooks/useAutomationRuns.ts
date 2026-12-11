@@ -37,8 +37,15 @@ function startSubscription(): () => void {
 	})
 }
 
-/** Every run the host knows (live and recent), kept current by one shared subscription. */
-export function useAutomationRuns(): readonly AutomationRun[] {
+const NO_RUNS: readonly AutomationRun[] = []
+const noSubscription = () => () => {}
+
+/**
+ * Every run the host knows (live and recent), kept current by one shared subscription. With `enabled`
+ * false (a chat whose thread isn't an automation's), it's no runs and a run update doesn't render the
+ * caller again; the subscription stays open for the callers that show runs.
+ */
+export function useAutomationRuns(enabled = true): readonly AutomationRun[] {
 	useEffect(() => {
 		users++
 		if (users === 1) subscribe()
@@ -50,14 +57,15 @@ export function useAutomationRuns(): readonly AutomationRun[] {
 			}
 		}
 	}, [])
-	return useSyncExternalStore(
-		(listener) => {
-			listeners.add(listener)
-			return () => listeners.delete(listener)
-		},
-		() => runs,
-	)
+	return useSyncExternalStore(enabled ? subscribeRuns : noSubscription, enabled ? getRuns : getNoRuns)
 }
+
+function subscribeRuns(listener: () => void): () => void {
+	listeners.add(listener)
+	return () => listeners.delete(listener)
+}
+const getRuns = () => runs
+const getNoRuns = () => NO_RUNS
 
 /** Test helper: replaces the runs every hook sees. */
 export function setAutomationRunsForTest(next: readonly AutomationRun[]): void {

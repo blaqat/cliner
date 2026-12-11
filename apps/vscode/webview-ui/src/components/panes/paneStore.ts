@@ -1,4 +1,4 @@
-import { useSyncExternalStore } from "react"
+import { useRef, useSyncExternalStore } from "react"
 import { HOME, locationKey, type NavLocation, pushLocation, sameLocation } from "@/components/navigation/navHistory"
 import {
 	type DockZone,
@@ -144,6 +144,24 @@ export function subscribePanes(listener: () => void): () => void {
 
 export function usePanesState(): PanesState {
 	return useSyncExternalStore(subscribePanes, getPanesState)
+}
+
+/**
+ * A part of the panes' state: the caller renders again only when that part changes (by `equal`), not
+ * on every change to any pane (a focus switch elsewhere).
+ */
+export function usePanesSelector<T>(select: (current: PanesState) => T, equal: (a: T, b: T) => boolean = Object.is): T {
+	const cache = useRef<{ state: PanesState; select: (current: PanesState) => T; value: T }>()
+	const read = () => {
+		const current = getPanesState()
+		const cached = cache.current
+		if (cached && cached.state === current && cached.select === select) return cached.value
+		const value = select(current)
+		const kept = cached && equal(cached.value, value) ? cached.value : value
+		cache.current = { state: current, select, value: kept }
+		return kept
+	}
+	return useSyncExternalStore(subscribePanes, read)
 }
 
 // ---- Places ----

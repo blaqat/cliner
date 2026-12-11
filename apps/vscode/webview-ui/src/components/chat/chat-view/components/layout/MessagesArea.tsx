@@ -4,6 +4,7 @@ import type React from "react"
 import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Virtuoso } from "react-virtuoso"
 import ChatRow from "@/components/chat/ChatRow"
+import { useTurnFiles } from "@/components/chat/editedFiles/turnFilesStore"
 import { StickyUserMessage } from "@/components/chat/task-header/StickyUserMessage"
 import { paneDebug, usePaneDebugRender } from "@/components/panes/paneDebug"
 import { useExtensionState } from "@/context/ExtensionStateContext"
@@ -14,9 +15,10 @@ import { useThinkingLoaderRow } from "../../hooks/useThinkingLoaderRow"
 import type { ChatState, MessageHandlers, ScrollBehavior } from "../../types/chatTypes"
 import { isPendingResponseUnconfirmed } from "../../utils/pendingResponse"
 import { type ChatListPosition, LOAD_EARLIER_ROW, nextChatListPosition } from "../../utils/transcriptWindow"
-import { createMessageRenderer } from "../messages/MessageRenderer"
+import { createMessageRenderer, type RowHandlers } from "../messages/MessageRenderer"
 import { ChatList, ESTIMATED_CHAT_ROW_HEIGHT } from "./ChatList"
 import { MiniMap } from "./MiniMap"
+import { RowStateScope } from "./RowStateScope"
 
 // Sentinel ts for the synthetic "Thinking..." placeholder row. Not a real message; ignored when
 // deriving scroll triggers from the tail of the rendered list.
@@ -62,7 +64,8 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 	onJumpEarlier,
 }) => {
 	usePaneDebugRender("MessagesArea")
-	const { clineMessages, currentTaskItem, turnState, transcriptWindow, epoch } = useExtensionState()
+	const state = useExtensionState()
+	const { clineMessages, currentTaskItem, turnState, transcriptWindow, epoch } = state
 	const start = transcriptWindow?.start ?? 1
 	const earlierCount = start - 1
 	const nextCount = transcriptWindow?.nextCount ?? 0
@@ -286,33 +289,40 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 		return firstSeen > 0 && now - firstSeen < ROW_IN_WINDOW_MS
 	}, [])
 
+	// The files each response changed, asked for once per settled state of the thread.
+	const running = turnState?.phase === "streaming" || !!modifiedMessages.at(-1)?.partial
+	const settledKey = running ? undefined : `${modifiedMessages.length}:${modifiedMessages.at(-1)?.ts}`
+	const turnFiles = useTurnFiles(currentTaskItem?.id, settledKey)
+
+	// The rows' handlers call the latest ones, so a row never renders again just because they're new.
+	const latest = useRef({ toggleRowExpansion, handleRowHeightChange, handleLastRowContentChange, addQuote, messageHandlers })
+	latest.current = { toggleRowExpansion, handleRowHeightChange, handleLastRowContentChange, addQuote, messageHandlers }
+	const canPickOption = !!messageHandlers.handlePickOption
+	const rowHandlers = useMemo<RowHandlers>(
+		() => ({
+			onToggleExpand: (ts, options) => latest.current.toggleRowExpansion(ts, options),
+			onHeightChange: (isTaller) => latest.current.handleRowHeightChange(isTaller),
+			onLastRowContentChange: () => latest.current.handleLastRowContentChange(),
+			onSetQuote: (quote) => latest.current.addQuote(quote),
+			onCancelCommand: () => latest.current.messageHandlers.executeButtonAction({ type: "cancel" }),
+			pickOption: canPickOption
+				? (option, decisionId) =>
+						latest.current.messageHandlers.handlePickOption?.(option, decisionId) ?? Promise.resolve()
+				: undefined,
+			retryFailedRequest: () => latest.current.messageHandlers.retryFailedRequest(),
+			sendMessage: (text, images, files) => latest.current.messageHandlers.handleSendMessage(text, images, files),
+			isNewRow,
+		}),
+		[isNewRow, canPickOption],
+	)
+
 	const itemContent = useMemo(
 		() =>
-			createMessageRenderer(
-				displayedGroupedMessages,
-				modifiedMessages,
-				expandedRows,
-				toggleRowExpansion,
-				handleRowHeightChange,
-				handleLastRowContentChange,
-				addQuote,
-				inputValue,
-				messageHandlers,
-				false,
-				isNewRow,
-			),
-		[
-			displayedGroupedMessages,
-			modifiedMessages,
-			expandedRows,
-			toggleRowExpansion,
-			handleRowHeightChange,
-			handleLastRowContentChange,
-			addQuote,
-			inputValue,
-			messageHandlers,
-			isNewRow,
-		],
+			createMessageRenderer(displayedGroupedMessages, modifiedMessages, expandedRows, rowHandlers, inputValue, false, {
+				files: turnFiles,
+				running,
+			}),
+		[displayedGroupedMessages, modifiedMessages, expandedRows, rowHandlers, inputValue, turnFiles, running],
 	)
 
 	// Keep footer as a simple spacer. Thinking loading is rendered as an in-list row.
@@ -361,55 +371,57 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 							isLast={true}
 							lastModifiedMessage={modifiedMessages.at(-1)}
 							message={WAITING_ROW}
-							onCancelCommand={() => messageHandlers.executeButtonAction({ type: "cancel" })}
-							onHeightChange={handleRowHeightChange}
-							onLastRowContentChange={handleLastRowContentChange}
-							onSetQuote={addQuote}
-							onToggleExpand={toggleRowExpansion}
-							sendMessageFromChatRow={messageHandlers.handleSendMessage}
+							onCancelCommand={rowHandlers.onCancelCommand}
+							onHeightChange={rowHandlers.onHeightChange}
+							onLastRowContentChange={rowHandlers.onLastRowContentChange}
+							onSetQuote={rowHandlers.onSetQuote}
+							onToggleExpand={rowHandlers.onToggleExpand}
+							sendMessageFromChatRow={rowHandlers.sendMessage}
 						/>
 					</div>
 				)}
-				<Virtuoso
-					atBottomStateChange={handleAtBottomStateChange}
-					atBottomThreshold={10}
-					className="scrollable grow overflow-y-scroll"
-					components={virtuosoComponents}
-					context={virtuosoContext}
-					data={displayedGroupedMessages}
-					defaultItemHeight={ESTIMATED_CHAT_ROW_HEIGHT}
-					firstItemIndex={firstItemIndex}
-					itemContent={(index, row) =>
-						row === LOAD_EARLIER_ROW ? (
-							<div className="flex flex-col items-center gap-1 px-3 py-2" data-load-earlier>
-								<button
-									aria-busy={!!loading && !loading.error}
-									className="rounded border border-description/30 px-2 py-1 text-xs text-link hover:bg-toolbar-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder)"
-									onClick={loadEarlier}
-									type="button">
-									{loading && !loading.error
-										? "Loading earlier messages…"
-										: `Load ${nextCount} earlier ${nextCount === 1 ? "message" : "messages"} · ${earlierCount.toLocaleString()} left`}
-								</button>
-								{loading?.error && (
-									<span className="text-xs text-error" role="status">
-										Couldn’t load earlier messages. Try again.
-									</span>
-								)}
-							</div>
-						) : (
-							itemContent(index - firstItemIndex, row)
-						)
-					}
-					key={listInstance}
-					ref={virtuosoRef} // anything lower causes issues with followOutput
-					style={{
-						scrollbarWidth: "none", // Firefox
-						msOverflowStyle: "none", // IE/Edge
-						overflowAnchor: "none", // prevent scroll jump when content expands
-					}}
-					{...viewport}
-				/>
+				<RowStateScope state={state}>
+					<Virtuoso
+						atBottomStateChange={handleAtBottomStateChange}
+						atBottomThreshold={10}
+						className="scrollable grow overflow-y-scroll"
+						components={virtuosoComponents}
+						context={virtuosoContext}
+						data={displayedGroupedMessages}
+						defaultItemHeight={ESTIMATED_CHAT_ROW_HEIGHT}
+						firstItemIndex={firstItemIndex}
+						itemContent={(index, row) =>
+							row === LOAD_EARLIER_ROW ? (
+								<div className="flex flex-col items-center gap-1 px-3 py-2" data-load-earlier>
+									<button
+										aria-busy={!!loading && !loading.error}
+										className="rounded border border-description/30 px-2 py-1 text-xs text-link hover:bg-toolbar-hover focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder)"
+										onClick={loadEarlier}
+										type="button">
+										{loading && !loading.error
+											? "Loading earlier messages…"
+											: `Load ${nextCount} earlier ${nextCount === 1 ? "message" : "messages"} · ${earlierCount.toLocaleString()} left`}
+									</button>
+									{loading?.error && (
+										<span className="text-xs text-error" role="status">
+											Couldn’t load earlier messages. Try again.
+										</span>
+									)}
+								</div>
+							) : (
+								itemContent(index - firstItemIndex, row)
+							)
+						}
+						key={listInstance}
+						ref={virtuosoRef} // anything lower causes issues with followOutput
+						style={{
+							scrollbarWidth: "none", // Firefox
+							msOverflowStyle: "none", // IE/Edge
+							overflowAnchor: "none", // prevent scroll jump when content expands
+						}}
+						{...viewport}
+					/>
+				</RowStateScope>
 				{(!deferMinimap || readyMinimap === listKey) && (
 					<MiniMap
 						autoScrollDisabledRef={disableAutoScrollRef}
