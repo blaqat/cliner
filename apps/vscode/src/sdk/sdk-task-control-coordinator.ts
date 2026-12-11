@@ -3,6 +3,7 @@ import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { Logger } from "@/shared/services/Logger"
 import type { OpenTiming } from "./open-timings"
+import { openedTranscript } from "./opened-transcript"
 import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
 import { isAbortError, type SdkSessionLifecycle } from "./sdk-session-lifecycle"
@@ -294,14 +295,13 @@ export class SdkTaskControlCoordinator {
 				const { isLegacyTask, sessionStatus, rawMessages, taskMode } = data
 				this.options.sessions.assertTaskAvailable?.(taskId)
 				this.options.sessions.focusSession(taskId)
-				const messages = this.options.messages.finalizeMessagesForSave(rawMessages)
-				const cleanedMessages = isLegacyTask
-					? this.appendLegacyTaskWarningAndResumeMessage(messages)
-					: historyItem.isSubagent || historyItem.automation
-						? messages
-						: messages.length > 0
-							? this.appendFreshResumeMessage(messages, sessionStatus)
-							: []
+				const opened = openedTranscript({
+					rawMessages,
+					isLegacyTask,
+					sessionStatus,
+					historyItem,
+					finalize: (rows) => this.options.messages.finalizeMessagesForSave(rows),
+				})
 
 				const task = createTaskProxy(
 					taskId,
@@ -309,12 +309,7 @@ export class SdkTaskControlCoordinator {
 						this.options.onAskResponse(text, images, files, decisionId, provenance),
 					() => this.cancelTask(),
 				)
-				if (cleanedMessages.length > 0) {
-					// Keep the last row per id, as addMessages does, without scanning
-					// the growing list once per row.
-					const rows = new Map(cleanedMessages.map((row) => [row.ts, row]))
-					task.messageStateHandler.replaceMessages([...rows.values()])
-				}
+				if (opened.rows.length > 0) task.messageStateHandler.replaceMessages(opened.rows)
 				if (!historyItem.automation) {
 					if (taskMode) this.options.setTaskMode?.(taskMode)
 					this.options.applyTaskApiSelection?.(historyItem, taskMode)
@@ -322,21 +317,14 @@ export class SdkTaskControlCoordinator {
 				this.options.setTask(task)
 				timing?.step("install")
 
-				// Derive the turn phase from the appended resume ask. The webview
-				// renders footer buttons from the authoritative TurnState, so without
+				// The webview renders footer buttons from the authoritative TurnState, so without
 				// this the phase left over from the previous context (often "idle")
 				// hides the Resume button for interrupted/failed sessions.
-				const lastMessage = cleanedMessages.at(-1)
-				if (lastMessage?.type === "ask" && lastMessage.ask === "resume_completed_task") {
-					this.options.setTurnPhase("completed", lastMessage.ts)
-				} else if (lastMessage?.type === "ask" && lastMessage.ask === "resume_task") {
-					this.options.setTurnPhase("resumable", lastMessage.ts)
-				} else {
-					this.options.setTurnPhase("idle")
-				}
+				if (opened.anchorTs === undefined) this.options.setTurnPhase(opened.phase)
+				else this.options.setTurnPhase(opened.phase, opened.anchorTs)
 
-				if (cleanedMessages.length > 0) {
-					Logger.log(`[SdkController] Loaded ${cleanedMessages.length} messages for task: ${taskId}`)
+				if (opened.rows.length > 0) {
+					Logger.log(`[SdkController] Loaded ${opened.rows.length} messages for task: ${taskId}`)
 				} else {
 					Logger.log(`[SdkController] No messages found for task: ${taskId}`)
 				}
@@ -363,46 +351,5 @@ export class SdkTaskControlCoordinator {
 			return undefined
 		})
 		return historyItem
-	}
-
-	private appendFreshResumeMessage(messages: ClineMessage[], sessionStatus?: string): ClineMessage[] {
-		// The persisted session status is the only reliable completion signal:
-		// SDK conversations do not record a completion tool call in the
-		// transcript (a completed turn and a turn interrupted mid-stream both
-		// end with plain assistant text), and history rendering appends a
-		// synthetic trailing ask:"completion_result" either way, so the message
-		// tail cannot be used. When the status is unknown (e.g. a transient
-		// read failure), default to the Resume affordance: resuming a completed
-		// task is harmless, while hiding Resume on an interrupted one is the
-		// data-loss illusion this exists to prevent.
-		const resumeAsk = sessionStatus === "completed" ? "resume_completed_task" : "resume_task"
-		const cleanedMessages = messages.filter((m) => m.ask !== "resume_task" && m.ask !== "resume_completed_task")
-		cleanedMessages.push({
-			ts: Date.now(),
-			type: "ask",
-			ask: resumeAsk,
-			text: "",
-		})
-		return cleanedMessages
-	}
-
-	private appendLegacyTaskWarningAndResumeMessage(messages: ClineMessage[]): ClineMessage[] {
-		const cleanedMessages = messages.filter((m) => m.ask !== "resume_task" && m.ask !== "resume_completed_task")
-		const now = Date.now()
-		cleanedMessages.push(
-			{
-				ts: now,
-				type: "say",
-				say: "text",
-				text: "⚠️ This is a legacy task. It may not work as well because tool names may have changed.",
-			},
-			{
-				ts: now + 1,
-				type: "ask",
-				ask: "resume_task",
-				text: "",
-			},
-		)
-		return cleanedMessages
 	}
 }

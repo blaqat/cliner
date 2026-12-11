@@ -18,6 +18,7 @@ import { LocalRuntimeHost } from "../../../../sdk/packages/core/dist/index.js"
 import { AutomationsHost } from "./automations/automation-host"
 import type { StartThreadInput } from "./automations/automation-runner"
 import { MessageTranslatorState } from "./message-translator"
+import { openedTranscript } from "./opened-transcript"
 import { Controller as SdkController } from "./SdkController"
 import { SdkDiffEditCoordinator } from "./sdk-diff-edit-coordinator"
 import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
@@ -3284,6 +3285,21 @@ describe("focusing a live automation thread", () => {
 	})
 })
 
+/** A history double whose saved threads open from `getClineMessages`, as a completed thread. */
+function withOpenData(history: any) {
+	if (!history || history.getTaskOpenData || !history.getClineMessages) return history
+	return Object.assign(history, {
+		findHistoryItem: history.findHistoryItem ?? (async (id: string) => ({ id })),
+		getTaskOpenData: async (id: string, item: unknown) => ({
+			historyItem: item,
+			isLegacyTask: false,
+			sessionStatus: "completed",
+			rawMessages: await history.getClineMessages(id),
+			taskMode: undefined,
+		}),
+	})
+}
+
 describe("SdkController watched threads (side threads and panes)", () => {
 	const message = (ts: number, text: string, seq?: number): ClineMessage => ({ ts, type: "say", say: "text", text, seq })
 
@@ -3312,8 +3328,10 @@ describe("SdkController watched threads (side threads and panes)", () => {
 	})
 
 	function paneController(overrides: Record<string, unknown> = {}) {
+		withOpenData(overrides.taskHistory)
 		const controller = Object.create(SdkController.prototype)
 		Object.assign(controller, {
+			messages: { finalizeMessagesForSave: (rows: ClineMessage[]) => rows },
 			watchedPaneThreads: new Set<string>(),
 			paneWindows: new Map(),
 			savedPaneViews: new Map(),
@@ -3334,13 +3352,59 @@ describe("SdkController watched threads (side threads and panes)", () => {
 		const views = await controller.buildPaneThreadViews()
 		expect(views.map((view: { id: string }) => view.id)).toEqual(["plain"])
 		const [view] = views
-		// The same window the focused view would show, with Load earlier for the rest.
-		const focused = new TranscriptWindow().project("plain", long)
+		// The same window the focused view would show (with its Resume row), with Load earlier for the rest.
+		const resume = view.clineMessages.at(-1)
+		expect(resume).toMatchObject({ type: "ask", ask: "resume_completed_task" })
+		const focused = new TranscriptWindow().project("plain", [...long, resume])
 		expect(view.clineMessages).toEqual(focused.clineMessages)
 		expect(view.transcriptWindow).toEqual(focused.transcriptWindow)
 		expect(view.transcriptWindow.start).toBeGreaterThan(1)
 		expect(view.subagentView).toBeNull()
 		expect(view.key).toMatch(/^saved:1:/)
+	})
+
+	it("shows a saved pane thread as opening it would, so focusing the pane doesn't swap its rows", async () => {
+		// A thread's subagent status rows share one ts (history repeats it per spawn batch).
+		const status = (text: string): ClineMessage => ({ ts: 3, type: "say", say: "subagent", text })
+		const raw = [
+			message(1, "task"),
+			message(2, "first spawn"),
+			status("first batch"),
+			message(4, "second spawn"),
+			status("second batch"),
+			{ ...message(5, "cut off"), partial: true },
+		]
+		const finalize = vi.fn((rows: ClineMessage[]) => rows.map(({ partial: _partial, ...row }) => row as ClineMessage))
+		const controller = paneController({
+			messages: { finalizeMessagesForSave: finalize },
+			taskHistory: {
+				revision: 1,
+				findHistoryItem: async (id: string) => ({ id }),
+				getTaskOpenData: async (_id: string, item: unknown) => ({
+					historyItem: item,
+					isLegacyTask: false,
+					sessionStatus: "failed",
+					rawMessages: raw,
+					taskMode: undefined,
+				}),
+			},
+		})
+		controller.watchPaneThreads(["saved"])
+		const [view] = await controller.buildPaneThreadViews()
+		const opened = openedTranscript({
+			rawMessages: raw,
+			isLegacyTask: false,
+			sessionStatus: "failed",
+			historyItem: {},
+			finalize,
+		})
+		// The same rows the focused view loads: one status row (the latest), no partial row, Resume last.
+		expect(view.clineMessages.slice(0, -1)).toEqual(opened.rows.slice(0, -1))
+		expect(view.clineMessages.filter((row: ClineMessage) => row.say === "subagent")).toEqual([status("second batch")])
+		expect(view.clineMessages.some((row: ClineMessage) => row.partial)).toBe(false)
+		expect(view.clineMessages.at(-1)).toMatchObject({ type: "ask", ask: "resume_task" })
+		// And the same turn phase, so its Resume footer doesn't appear only once it's focused.
+		expect(view.turnState).toMatchObject({ phase: "resumable", anchorTs: view.clineMessages.at(-1).ts })
 	})
 
 	it("reads a saved pane thread once per history revision", async () => {
@@ -3460,8 +3524,10 @@ describe("SdkController pane thread views carry the thread's own composer and ch
 	const message = (ts: number, text: string, seq?: number): ClineMessage => ({ ts, type: "say", say: "text", text, seq })
 
 	function controllerWith(overrides: Record<string, unknown>) {
+		withOpenData(overrides.taskHistory)
 		const controller = Object.create(SdkController.prototype)
 		Object.assign(controller, {
+			messages: { finalizeMessagesForSave: (rows: ClineMessage[]) => rows },
 			watchedPaneThreads: new Set<string>(),
 			paneWindows: new Map(),
 			savedPaneViews: new Map(),

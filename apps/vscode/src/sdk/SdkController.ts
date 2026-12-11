@@ -185,6 +185,7 @@ import { parseProviderId } from "./model-catalog/provider-id"
 import { createProviderConfigStore } from "./model-catalog/store"
 import { readModelSettingsState } from "./model-settings/host-settings"
 import { activeOpenTiming, beginOpenTiming, timeOpenPart } from "./open-timings"
+import { type OpenedTranscript, openedTranscript } from "./opened-transcript"
 import {
 	PROVIDER_FAILURE_ERROR_TYPE,
 	PROVIDER_FAILURE_PHASE,
@@ -3113,6 +3114,21 @@ export class Controller {
 		}
 	}
 
+	/** A saved thread's transcript as opening it shows it (see {@link openedTranscript}). */
+	private async openedSavedThread(id: string): Promise<OpenedTranscript | undefined> {
+		const item = await this.taskHistory.findHistoryItem(id)
+		if (!item) return undefined
+		const data = await this.taskHistory.getTaskOpenData(id, item, () => false)
+		if (!data) return undefined
+		return openedTranscript({
+			rawMessages: data.rawMessages,
+			isLegacyTask: data.isLegacyTask,
+			sessionStatus: data.sessionStatus,
+			historyItem: data.historyItem,
+			finalize: (rows) => this.messages.finalizeMessagesForSave(rows),
+		})
+	}
+
 	/** A live pane thread's last view and the cheap key it was built for: unchanged, it isn't built again. */
 	private livePaneViews = new Map<string, { quickKey: string; view: PaneThreadView }>()
 
@@ -3158,7 +3174,13 @@ export class Controller {
 		const previous = live ? this.livePaneViews?.get(id) : undefined
 		// A running session's queue isn't in its rows: it's read again while the session runs.
 		if (previous && previous.quickKey === quickKey && !session?.isRunning) return previous.view
-		let rows = liveRows ?? (await this.taskHistory.getClineMessages(id))
+		let rows = liveRows
+		if (!rows) {
+			// The rows and phase opening it would show: focusing the pane then changes nothing on screen.
+			const saved = await this.openedSavedThread(id)
+			rows = saved?.rows
+			if (saved) turnState = { phase: saved.phase, anchorTs: saved.anchorTs, seq: 0 }
+		}
 		if (!rows?.length) return undefined
 		let subagentView: PaneThreadView["subagentView"] = null
 		if (child) {
