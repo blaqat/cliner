@@ -29,6 +29,7 @@ import { CHAT_CONSTANTS } from "@/components/chat/chat-view/constants"
 import SlashCommandMenu from "@/components/chat/SlashCommandMenu"
 import { StyledSourceLayer, useStyledSourceLayer } from "@/components/common/StyledTextarea"
 import Thumbnails from "@/components/common/Thumbnails"
+import { usePaneDebugRender } from "@/components/panes/paneDebug"
 import { useIsActivePane, usePaneScope } from "@/components/panes/paneScopeContext"
 import { getModeSpecificFields } from "@/components/settings/utils/providerUtils"
 import { getSideThreadSlots } from "@/components/sideThreads/sideThreadStore"
@@ -216,6 +217,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		},
 		ref,
 	) => {
+		usePaneDebugRender("ChatTextArea")
 		const {
 			mode,
 			apiConfiguration,

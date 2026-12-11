@@ -5,6 +5,7 @@ import BrowserSessionRow from "@/components/chat/BrowserSessionRow"
 import ChatRow from "@/components/chat/ChatRow"
 import { EditedFilesStrip } from "@/components/chat/editedFiles/EditedFilesStrip"
 import { responseEndedBy, useTurnFiles } from "@/components/chat/editedFiles/turnFilesStore"
+import { usePaneDebugRender } from "@/components/panes/paneDebug"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import type { MessageHandlers } from "../../types/chatTypes"
@@ -55,6 +56,7 @@ const MessageRenderer: React.FC<MessageRendererProps> = ({
 	footerActive,
 	isNewRow,
 }) => {
+	usePaneDebugRender("MessageRenderer")
 	const { mode, currentTaskItem, turnState } = useExtensionState()
 
 	const isLastMessage = useMemo(() => index === groupedMessages?.length - 1, [groupedMessages, index])

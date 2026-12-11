@@ -23,7 +23,7 @@ import { type ExtensionStateContextType, useExtensionState } from "@/context/Ext
 import { cn } from "@/lib/utils"
 import { modKeyLabel } from "@/utils/platformUtils"
 import { PaneStateScope, snapshotNeedsYou, threadSnapshot } from "./PaneScope"
-import { paneDebug } from "./paneDebug"
+import { PaneIdContext, paneDebug, usePaneDebugRender } from "./paneDebug"
 import {
 	DIVIDER_SIZE,
 	type DividerSpec,
@@ -295,6 +295,7 @@ const PaneFrame = ({
 	onStartDrag: (id: string, event: ReactPointerEvent<HTMLElement>) => void
 	children: ReactNode
 }) => {
+	usePaneDebugRender("PaneFrame", id)
 	const panes = usePanesState()
 	const state = useExtensionState()
 	const focused = panes.focusedId === id
@@ -454,9 +455,11 @@ const PaneFrame = ({
 				</div>
 			)}
 			<div className="relative flex min-h-0 flex-1 flex-col">
-				<OneViewContext.Provider value={paneOneView}>
-					<PaneStateScope paneId={id}>{children}</PaneStateScope>
-				</OneViewContext.Provider>
+				<PaneIdContext.Provider value={id}>
+					<OneViewContext.Provider value={paneOneView}>
+						<PaneStateScope paneId={id}>{children}</PaneStateScope>
+					</OneViewContext.Provider>
+				</PaneIdContext.Provider>
 				{waiting && (
 					<div
 						className="absolute inset-0 z-10 flex flex-col items-start gap-1.5 bg-(--vscode-sidebar-background) p-3 text-[12px] text-description"
@@ -509,6 +512,7 @@ const PaneHeader = ({
 	focused: boolean
 	onStartDrag: (id: string, event: ReactPointerEvent<HTMLElement>) => void
 }) => {
+	usePaneDebugRender("PaneHeader", id)
 	const panes = usePanesState()
 	const splittable = canSplit(panes)
 	const mod = modKeyLabel()

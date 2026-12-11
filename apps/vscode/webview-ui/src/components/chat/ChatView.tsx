@@ -21,6 +21,7 @@ import { useNavigationHistory } from "@/components/navigation/NavigationHistoryC
 import { NewChatHero, NewChatListToggle } from "@/components/oneView/NewChatHero"
 import { setFocusedPanelData } from "@/components/panes/focusedPanel"
 import { OneViewPanes } from "@/components/panes/OneViewPanes"
+import { usePaneDebugRender } from "@/components/panes/paneDebug"
 import { usePaneScope } from "@/components/panes/paneScopeContext"
 import { SearchView } from "@/components/search/SearchView"
 import { OwnViewWrapUpCard, SideQuestionCard, SideThreadBanner } from "@/components/sideThreads/SideThreadCards"
@@ -101,6 +102,7 @@ const NO_MESSAGES: never[] = []
 
 /** One chat: a thread, a task page, or home, with its composer. In a pane it reads that pane's state. */
 export const ChatPane = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryView }: ChatViewProps) => {
+	usePaneDebugRender("ChatPane")
 	const showNavbar = useShowNavbar()
 	// In a pane, only the focused one runs the effects that act on the window (focus, shortcuts,
 	// host subscriptions); the window-level ones (side threads, deleted thread) live in OneViewPanes.

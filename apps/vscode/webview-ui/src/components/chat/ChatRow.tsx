@@ -52,6 +52,7 @@ import { openTask } from "@/components/inbox/sessionActions"
 import McpResponseDisplay from "@/components/mcp/chat-display/McpResponseDisplay"
 import McpResourceRow from "@/components/mcp/configuration/tabs/installed/server-row/McpResourceRow"
 import McpToolRow from "@/components/mcp/configuration/tabs/installed/server-row/McpToolRow"
+import { usePaneDebugRender } from "@/components/panes/paneDebug"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import { FileServiceClient, UiServiceClient } from "@/services/grpc-client"
@@ -122,6 +123,7 @@ const InvisibleSpacer = () => <div aria-hidden className="h-px" />
 
 const ChatRow = memo(
 	(props: ChatRowProps) => {
+		usePaneDebugRender("ChatRow")
 		const { isLast, onHeightChange, message } = props
 		// Store the previous height to compare with the current height
 		// This allows us to detect changes without causing re-renders
@@ -198,6 +200,7 @@ export const ChatRowContent = memo(
 		responseStarted,
 		retryFailedRequest,
 	}: ChatRowContentProps) => {
+		usePaneDebugRender("ChatRowContent")
 		const {
 			currentTaskItem,
 			backgroundEditEnabled: backgroundEditSetting,

@@ -5,7 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Virtuoso } from "react-virtuoso"
 import ChatRow from "@/components/chat/ChatRow"
 import { StickyUserMessage } from "@/components/chat/task-header/StickyUserMessage"
-import { paneDebug } from "@/components/panes/paneDebug"
+import { paneDebug, usePaneDebugRender } from "@/components/panes/paneDebug"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import { TaskServiceClient } from "@/services/grpc-client"
@@ -61,6 +61,7 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 	onSetQuote,
 	onJumpEarlier,
 }) => {
+	usePaneDebugRender("MessagesArea")
 	const { clineMessages, currentTaskItem, turnState, transcriptWindow, epoch } = useExtensionState()
 	const start = transcriptWindow?.start ?? 1
 	const earlierCount = start - 1
