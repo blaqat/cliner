@@ -27,7 +27,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "test builds fork.64–86",
+		builds: "test builds fork.64–87",
 		date: "2026-12-10",
 		features: [
 			{
@@ -74,7 +74,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 				heading: "Chat",
 				notes: [
 					"Each response ends with the files it changed, with lines added and removed. Click one for its diff, or Open all",
-					"Panes: up to 4 side by side or stacked, each with its own thread, task or note page. The focused pane has a border; the others stay live, and clicking into one (or sending, or approving there) focuses it. Drag a pane's header to move it, or use its ⋯ menu",
+					"Panes: up to 4 side by side or stacked, each with its own thread, task or note page. The focused pane has a border; the others stay live, and clicking into one (or sending, or approving there) focuses it. Drag a pane's header to move it, or use its ⋯ menu. With panes, This thread floats over the focused pane, and only the top-left pane shows the thread-list button",
 					"Open in new pane is on the right-click menu of threads, tabs, tasks, subagents and notes. Settings › Layout can open /side in a new pane",
 					"The pinned prompt at the top is the prompt of the reply you're reading, shown with its markdown",
 				],
@@ -168,6 +168,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"Copying a reply that is just a code block copies the code without the ``` fences",
 					"The Preview / Edit switch's labels are centered",
 					"⌘S (stash) and ⌘K (search) work while the composer has focus",
+					"Switching panes no longer sends a task page Home or makes a thread's rows blank and jump",
 					"A prompt you send after switching Ask/Act no longer comes back into the composer, and quotes and message tags go along when the switch sends it",
 					"Azure keys reach the model list and connection test, and API Management keys can go in their own header",
 					"A reply that comes back as reasoning only is asked for its answer once, then explained instead of ending silently",
