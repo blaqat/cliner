@@ -104,6 +104,27 @@ describe("pane focus", () => {
 		expect(focusedPaneLocation()).toEqual({ kind: "thread", id: "c" })
 	})
 
+	it("a switch to a task page lands only once the host has let go of the last pane's thread (round 17)", () => {
+		const task: NavLocation = { kind: "task", id: "g", page: "home" }
+		syncFocusedPane([thread("a")], thread("a"), "a")
+		navStack = [thread("a")]
+		const taskPane = openInNewPane({ kind: "task", id: "g" })!
+		expect(swapStack).toHaveBeenLastCalledWith([task])
+		// The task page is on screen, but the host still shows thread a: not live yet, so the page
+		// never reads a as its own thread (which sent it Home).
+		syncFocusedPane(navStack, task, "a")
+		expect(isPaneLive(getPanesState(), taskPane)).toBe(false)
+		expect(getPanesState().focusSwitch?.paneId).toBe(taskPane)
+		// The host lets go of a: the switch lands and the pane stays on its task page.
+		syncFocusedPane(navStack, task, undefined)
+		expect(isPaneLive(getPanesState(), taskPane)).toBe(true)
+		expect(focusedPaneLocation()).toEqual({ kind: "task", id: "g", page: "home" })
+		// A thread switch still lands with its thread on screen.
+		focusPane("p1")
+		syncFocusedPane([thread("a")], thread("a"), "a")
+		expect(isPaneLive(getPanesState(), "p1")).toBe(true)
+	})
+
 	it("a switch that never lands fails: the pane stays not live, never takes the host's thread, and Retry asks again (finding 4)", () => {
 		syncFocusedPane([thread("a")], thread("a"))
 		openInNewPane({ kind: "thread", id: "b" })

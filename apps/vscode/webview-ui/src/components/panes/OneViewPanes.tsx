@@ -168,7 +168,7 @@ function usePaneFocusSync(): void {
 			restoreFocusedPane(currentTaskItem || taskGroupView ? current : undefined)
 			return
 		}
-		syncFocusedPane(entries, current)
+		syncFocusedPane(entries, current, currentTaskItem?.id)
 	}, [didHydrateState, entries, current, currentTaskItem, taskGroupView, taskHistory])
 
 	// A switch that never lands (the thread couldn't open) fails: the pane says so and offers Retry.

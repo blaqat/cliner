@@ -306,13 +306,17 @@ export function retargetFocusedPane(location: NavLocation): void {
  * nothing else: a pane never takes on another thread because the host happens to show it. Once the
  * place arrives (or, after a failure, the host goes somewhere new), the pane follows the view.
  */
-export function syncFocusedPane(stack: NavLocation[], current: NavLocation): void {
+export function syncFocusedPane(stack: NavLocation[], current: NavLocation, hostThreadId?: string): void {
 	ensureLoaded()
 	lastHostKey = locationKey(current)
 	const pending = state.focusSwitch
 	let landed = state.landed
 	if (pending) {
-		const arrived = sameLocation(pending.location, current) || samePane(pending.location, current)
+		const arrived =
+			(sameLocation(pending.location, current) || samePane(pending.location, current)) &&
+			// A task page shows at once, but the host lets go of the last pane's thread a moment later.
+			// Live before that, the page would see that thread as its own and leave for Home.
+			!(hostThreadId && paneLocationOf(pending.location)?.kind !== "thread")
 		if (arrived) {
 			landed = { paneId: pending.paneId, generation: pending.generation }
 		} else if (!pending.failed) {
