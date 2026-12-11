@@ -3,7 +3,7 @@ import os from "node:os"
 import path from "node:path"
 import { afterEach, beforeEach, describe, expect, it } from "vitest"
 import { readMmWorkspace } from "../worktrees/mm-discovery"
-import { mmPath } from "../worktrees/temp-project.test-support"
+import { writeFakeMmModulesScript } from "../worktrees/temp-project.test-support"
 import { globalScriptsDir, ScriptStore, workspaceScriptsDir } from "./script-store"
 
 const script = (name: string, extra = "") =>
@@ -13,19 +13,22 @@ describe("ScriptStore", () => {
 	let root: string
 	let globalDir: string
 	let workspace: string
+	let fakeMmPath: string
 	let toggles: { global: Record<string, boolean>; workspace: Record<string, boolean> }
 	const makeStore = () =>
 		new ScriptStore({
 			getGlobalDir: () => globalDir,
 			getWorkspaceRoot: () => workspace,
 			getToggles: () => toggles,
-			getMmModules: async (cwd) => (await readMmWorkspace(cwd, { mode: "mm", mmPath, nodePath: "node" }))?.modules,
+			getMmModules: async (cwd) =>
+				(await readMmWorkspace(cwd, { mode: "mm", mmPath: fakeMmPath, nodePath: "node" }))?.modules,
 		})
 
 	beforeEach(async () => {
 		root = await fs.mkdtemp(path.join(os.tmpdir(), "cline-scripts-"))
 		globalDir = path.join(root, "home", ".cline", "scripts")
 		workspace = path.join(root, "repo")
+		fakeMmPath = await writeFakeMmModulesScript(root)
 		toggles = { global: {}, workspace: {} }
 		await fs.mkdir(globalDir, { recursive: true })
 		await fs.mkdir(workspaceScriptsDir(workspace), { recursive: true })

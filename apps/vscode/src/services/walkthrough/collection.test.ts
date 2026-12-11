@@ -4,7 +4,7 @@ import { tmpdir } from "node:os"
 import path from "node:path"
 import type { Message } from "@cline/shared"
 import { readMmWorkspace } from "@/sdk/worktrees/mm-discovery"
-import { mmPath } from "@/sdk/worktrees/temp-project.test-support"
+import { writeFakeMmModulesScript } from "@/sdk/worktrees/temp-project.test-support"
 import {
 	changesBetween,
 	collect,
@@ -83,7 +83,13 @@ describe("walkthrough collection", () => {
 		await git(child, ["add", "a.ts"])
 		await writeFile(path.join(child, "new.ts"), "untracked nested file\n")
 		const config =
-			layout === "main mm workspace" ? await readMmWorkspace(base, { mode: "mm", mmPath, nodePath: "node" }) : undefined
+			layout === "main mm workspace"
+				? await readMmWorkspace(base, {
+						mode: "mm",
+						mmPath: await writeFakeMmModulesScript(directory),
+						nodePath: "node",
+					})
+				: undefined
 		const input = {
 			taskId: "task",
 			scope: "git" as const,

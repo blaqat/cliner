@@ -9,7 +9,7 @@ vi.mock("@/hosts/host-provider", () => ({ HostProvider: { window: { showMessage:
 
 import { ScriptsHost } from "@/sdk/scripts/script-host"
 import { readMmWorkspace } from "@/sdk/worktrees/mm-discovery"
-import { mmPath } from "@/sdk/worktrees/temp-project.test-support"
+import { writeFakeMmModulesScript } from "@/sdk/worktrees/temp-project.test-support"
 import { createScriptFile } from "./createScriptFile"
 import { refreshScripts } from "./refreshScripts"
 import { setScriptApproval } from "./setScriptApproval"
@@ -19,6 +19,7 @@ describe("script RPC handlers", () => {
 	let root: string
 	let workspace: string
 	let globalDir: string
+	let fakeMmPath: string
 	let globalToggles: Record<string, boolean>
 	let workspaceToggles: Record<string, boolean>
 	let controller: never
@@ -28,6 +29,7 @@ describe("script RPC handlers", () => {
 		root = await fs.mkdtemp(path.join(os.tmpdir(), "cline-script-rpc-"))
 		workspace = path.join(root, "repo")
 		globalDir = path.join(root, "cline", "scripts")
+		fakeMmPath = await writeFakeMmModulesScript(root)
 		process.env.CLINE_DIR = path.join(root, "cline")
 		await fs.mkdir(workspace, { recursive: true })
 		globalToggles = {}
@@ -36,7 +38,8 @@ describe("script RPC handlers", () => {
 		const scripts = new ScriptsHost({
 			getToggles: () => ({ global: globalToggles, workspace: workspaceToggles }),
 			getWorkspaceRoot: () => workspace,
-			getMmModules: async (cwd) => (await readMmWorkspace(cwd, { mode: "mm", mmPath, nodePath: "node" }))?.modules,
+			getMmModules: async (cwd) =>
+				(await readMmWorkspace(cwd, { mode: "mm", mmPath: fakeMmPath, nodePath: "node" }))?.modules,
 			getLogDir: () => path.join(root, "logs"),
 			resolveEnv: async () => ({}),
 		})
