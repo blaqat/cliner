@@ -14,7 +14,6 @@ const mocks = vi.hoisted(() => ({
 	listAutomations: vi.fn(),
 	startAutomationRun: vi.fn(),
 	trustAutomation: vi.fn(),
-	onScriptRun: vi.fn(),
 	onOpenTaskGroup: vi.fn(),
 	state: {} as Record<string, unknown>,
 }))
@@ -119,7 +118,6 @@ function Harness({ initial = "", onSend, images = [] }: { initial?: string; onSe
 			<ChatTextArea
 				inputValue={value}
 				onOpenTaskGroup={mocks.onOpenTaskGroup}
-				onScriptRun={mocks.onScriptRun}
 				onSelectFilesAndImages={vi.fn()}
 				onSend={onSend}
 				placeholderText="Type a message"
@@ -157,7 +155,6 @@ describe("ChatTextArea automations", () => {
 	beforeEach(() => {
 		resetAutomationsForTest()
 		mocks.state = {}
-		mocks.onScriptRun.mockReset()
 		mocks.onOpenTaskGroup.mockReset()
 		mocks.listAutomations.mockReset().mockResolvedValue(listResponse())
 		mocks.startAutomationRun.mockReset().mockResolvedValue({ runId: "run-1", taskGroupId: "group-1" })

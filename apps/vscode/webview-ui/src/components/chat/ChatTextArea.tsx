@@ -4,7 +4,6 @@ import { StartAutomationRunRequest, TrustAutomationRequest } from "@shared/proto
 import { StringRequest } from "@shared/proto/cline/common"
 import { FileSearchRequest, FileSearchType, RelativePathsRequest } from "@shared/proto/cline/file"
 import { PlanActMode, TogglePlanActModeRequest } from "@shared/proto/cline/state"
-import type { ScriptValues } from "@shared/scripts"
 import { type SlashCommand } from "@shared/slashCommands"
 import { TriangleAlertIcon } from "lucide-react"
 import type React from "react"
@@ -65,7 +64,7 @@ import {
 } from "@/utils/slash-commands"
 import { useResolvedComposerTaskGroup } from "../taskGroup/composerTaskGroup"
 import DetectedTicketChips from "../taskGroup/DetectedTicketChips"
-import { USE_SCRIPT_EVENT } from "../topbar/topBarPanels"
+import { SLASH_COMMAND_DRAFT_EVENT } from "../topbar/topBarPanels"
 import type { ModeSwitchDraft } from "./chat-textarea-mode-toggle"
 import { dismissSideQuestion } from "./chat-view/utils/asideUtils"
 import { type EnterSendsAs, resolveSubmitKey, type SendKind } from "./chat-view/utils/composerKeys"
@@ -126,8 +125,6 @@ export interface ChatTextAreaProps {
 	setInputValue: (value: string) => void
 	/** The user picked this thread from the `thread:` mention menu (its token was just inserted). */
 	onThreadPicked?: (threadId: string) => void
-	/** The script run the draft holds after a user edit: set when it starts with a runnable `/script options`. */
-	onScriptRun?: (scriptRun: { name: string; values: ScriptValues } | undefined) => void
 	sendingDisabled: boolean
 	placeholderText: string
 	selectedFiles: string[]
@@ -186,9 +183,8 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 	(
 		{
 			inputValue: draftValue,
-			setInputValue: setDraftInputValue,
+			setInputValue: setDraftText,
 			onThreadPicked,
-			onScriptRun,
 			sendingDisabled,
 			placeholderText,
 			selectedFiles,
@@ -253,16 +249,16 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		const [cursorPosition, setCursorPosition] = useState(0)
 		const [searchQuery, setSearchQuery] = useState("")
 		const textAreaRef = useRef<HTMLTextAreaElement | null>(null)
-		// Automations: offered by the slash menu (where scripts were) and the Rules overlay's Automations tab. A draft
+		// Automations: offered by the slash menu and the Rules overlay's Automations tab. A draft
 		// starting with `/automation-name ` shows the start form above the input, and Run starts it instead of sending.
 		const automationsSnapshot = useAutomations()
 		const runnable = useMemo(() => runnableAutomations(automationsSnapshot.automations), [automationsSnapshot])
-		const scriptCommands = useMemo<SlashCommand[]>(
+		const automationCommands = useMemo<SlashCommand[]>(
 			() =>
 				runnable.map((automation) => ({
 					name: automation.name,
 					description: automation.definition.description,
-					section: "script" as const,
+					section: "automation" as const,
 				})),
 			[runnable],
 		)
@@ -343,14 +339,6 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			!!automationValues &&
 			"values" in automationValues &&
 			runProblems(automationInput.automation.definition, modelSettings).length === 0
-		// The composer no longer starts scripts; a draft never carries a script-run marker.
-		const setDraftText = useCallback(
-			(value: string) => {
-				setDraftInputValue(value)
-				onScriptRun?.(undefined)
-			},
-			[setDraftInputValue, onScriptRun],
-		)
 		/** Sets the text box: the whole draft, or only the context of an automation draft. */
 		const setInputValue = useCallback(
 			(value: string) => {
@@ -416,19 +404,19 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 					? !automationReady || automationStarting
 					: sendingDisabled || !!sendBlock)
 		const modelChipRef = useRef<HTMLButtonElement>(null)
-		// A script runs only when the message starts with it, so `/` mid-message doesn't offer scripts.
+		// Automations are only offered at the start of a message.
 		const slashAtMessageStart = useMemo(() => {
 			const beforeCursor = inputValue.slice(0, cursorPosition)
 			const slashIndex = beforeCursor.lastIndexOf("/")
 			return slashIndex >= 0 && beforeCursor.slice(0, slashIndex).trim() === ""
 		}, [inputValue, cursorPosition])
-		const menuScriptCommands = slashAtMessageStart ? scriptCommands : []
+		const menuAutomationCommands = slashAtMessageStart ? automationCommands : []
 		// Re-read the automation folders whenever the slash menu opens, so one just saved shows up.
 		useEffect(() => {
 			if (showSlashCommandsMenu) void refreshAutomations()
 		}, [showSlashCommandsMenu])
 		/** Starts an automation draft from the rules panel's Automations tab (Run). */
-		const startScriptDraft = useCallback(
+		const startSlashCommandDraft = useCallback(
 			(name: string) => {
 				const prefix = `/${name} `
 				const existing = automationDraftRef.current ? automationDraftRef.current.context : draftValue
@@ -442,14 +430,14 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 			},
 			[draftValue, setDraftText],
 		)
-		// "Use" on a script in the title bar's Rules & workflows overlay: the focused pane's composer takes it.
+		// The focused pane handles slash command drafts requested outside the composer.
 		const activePane = useIsActivePane()
 		useEffect(() => {
 			if (!activePane) return
-			const onUseScript = (event: Event) => startScriptDraft((event as CustomEvent<string>).detail)
-			document.addEventListener(USE_SCRIPT_EVENT, onUseScript)
-			return () => document.removeEventListener(USE_SCRIPT_EVENT, onUseScript)
-		}, [startScriptDraft, activePane])
+			const onSlashCommandDraft = (event: Event) => startSlashCommandDraft((event as CustomEvent<string>).detail)
+			document.addEventListener(SLASH_COMMAND_DRAFT_EVENT, onSlashCommandDraft)
+			return () => document.removeEventListener(SLASH_COMMAND_DRAFT_EVENT, onSlashCommandDraft)
+		}, [startSlashCommandDraft, activePane])
 		const [isMouseDownOnMenu, setIsMouseDownOnMenu] = useState(false)
 		const highlightLayerRef = useRef<HTMLDivElement>(null)
 		const [selectedMenuIndex, setSelectedMenuIndex] = useState(-1)
@@ -870,7 +858,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 								remoteWorkflowToggles,
 								remoteConfigSettings?.remoteGlobalWorkflows,
 								mcpServers,
-								menuScriptCommands,
+								menuAutomationCommands,
 							)
 
 							if (allCommands.length === 0) {
@@ -896,7 +884,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 							remoteWorkflowToggles,
 							remoteConfigSettings?.remoteGlobalWorkflows,
 							mcpServers,
-							menuScriptCommands,
+							menuAutomationCommands,
 						)
 						if (commands.length > 0) {
 							handleSlashCommandsSelect(commands[selectedSlashCommandsIndex])
@@ -1113,7 +1101,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 				automationThread,
 				automationValues,
 				runAutomation,
-				menuScriptCommands,
+				menuAutomationCommands,
 				onStash,
 				hasQuotes,
 				currentTaskItem?.id,
@@ -1430,11 +1418,11 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 								remoteWorkflowToggles,
 								remoteConfigSettings?.remoteGlobalWorkflows,
 								undefined,
-								scriptCommands,
+								automationCommands,
 							),
 					),
 				),
-			[localWorkflowToggles, globalWorkflowToggles, remoteWorkflowToggles, remoteConfigSettings, scriptCommands],
+			[localWorkflowToggles, globalWorkflowToggles, remoteWorkflowToggles, remoteConfigSettings, automationCommands],
 		)
 
 		const {
@@ -1918,6 +1906,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 							{showSlashCommandsMenu && (
 								<div ref={slashCommandsMenuContainerRef}>
 									<SlashCommandMenu
+										automationCommands={menuAutomationCommands}
 										globalWorkflowToggles={globalWorkflowToggles}
 										localWorkflowToggles={localWorkflowToggles}
 										mcpServers={mcpServers}
@@ -1926,7 +1915,6 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 										query={slashCommandsQuery}
 										remoteWorkflows={remoteConfigSettings?.remoteGlobalWorkflows}
 										remoteWorkflowToggles={remoteWorkflowToggles}
-										scriptCommands={menuScriptCommands}
 										selectedIndex={selectedSlashCommandsIndex}
 										setSelectedIndex={setSelectedSlashCommandsIndex}
 									/>

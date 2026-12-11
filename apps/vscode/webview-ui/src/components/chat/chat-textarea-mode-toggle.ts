@@ -66,7 +66,7 @@ export function clearConsumedDraft(current: DraftSnapshot, submitted: DraftSnaps
 		messageTags: sent(current.messageTags, submitted.messageTags),
 		images: sent(current.images, submitted.images),
 		files: sent(current.files, submitted.files),
-		...(textSent ? { authorizedThreadIds: [], scriptRun: undefined } : {}),
+		...(textSent ? { authorizedThreadIds: [] } : {}),
 	}
 	const changed = (["text", "quotes", "messageTags", "images", "files"] as const).some((key) => next[key] !== current[key])
 	return changed ? { ...next, revision: current.revision + 1 } : current

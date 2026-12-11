@@ -1,7 +1,7 @@
 import { act, fireEvent, render, screen, waitFor } from "@testing-library/react"
 import { afterEach, describe, expect, it, vi } from "vitest"
 import { TopBarPanelOverlay } from "./TopBarPanelOverlay"
-import { getTopBarPanel, openTopBarPanel, toggleTopBarPanel, USE_SCRIPT_EVENT } from "./topBarPanels"
+import { getTopBarPanel, openTopBarPanel, SLASH_COMMAND_DRAFT_EVENT, toggleTopBarPanel } from "./topBarPanels"
 
 vi.mock("@/components/chat/composer/McpServersPanel", () => ({
 	default: ({ onOpenSettings }: { onOpenSettings: () => void }) => (
@@ -13,9 +13,9 @@ vi.mock("@/components/chat/composer/McpServersPanel", () => ({
 	),
 }))
 vi.mock("@/components/cline-rules/ClineRulesPanel", () => ({
-	default: ({ onUseScript }: { onUseScript: (name: string) => void }) => (
+	default: ({ onSlashCommandDraft }: { onSlashCommandDraft: (name: string) => void }) => (
 		<div data-testid="rules-panel">
-			<button onClick={() => onUseScript("deploy")} type="button">
+			<button onClick={() => onSlashCommandDraft("deploy")} type="button">
 				Use
 			</button>
 		</div>
@@ -79,8 +79,8 @@ describe("TopBarPanelOverlay", () => {
 	})
 
 	it("reaches the full MCP page and hands a script to the composer, closing as it goes", () => {
-		const onUseScript = vi.fn()
-		document.addEventListener(USE_SCRIPT_EVENT, onUseScript)
+		const onSlashCommandDraft = vi.fn()
+		document.addEventListener(SLASH_COMMAND_DRAFT_EVENT, onSlashCommandDraft)
 		render(<TopBarPanelOverlay />)
 		open("mcp")
 		fireEvent.click(screen.getByRole("button", { name: "MCP server settings…" }))
@@ -88,8 +88,8 @@ describe("TopBarPanelOverlay", () => {
 		open("rules")
 		fireEvent.click(screen.getByRole("button", { name: "Use" }))
 		expect(screen.queryByRole("dialog")).toBeNull()
-		expect((onUseScript.mock.calls[0][0] as CustomEvent<string>).detail).toBe("deploy")
-		document.removeEventListener(USE_SCRIPT_EVENT, onUseScript)
+		expect((onSlashCommandDraft.mock.calls[0][0] as CustomEvent<string>).detail).toBe("deploy")
+		document.removeEventListener(SLASH_COMMAND_DRAFT_EVENT, onSlashCommandDraft)
 	})
 
 	it("clicking the same title bar button again closes it; the other one switches the content", () => {

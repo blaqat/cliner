@@ -66,24 +66,12 @@ describe("useChatState explicit composer grants", () => {
 		expect(result.current.getDraftSnapshot().authorizedThreadIds).toEqual([])
 	})
 
-	it("clears picks and the script run when the draft is consumed", () => {
+	it("clears picks when the draft is consumed", () => {
 		const { result } = renderHook(() => useChatState([]))
-		act(() => result.current.setInputValue("/deploy env:prod thread:1_a"))
+		act(() => result.current.setInputValue("see thread:1_a"))
 		act(() => result.current.authorizeThread("1_a"))
-		act(() => result.current.setScriptRun({ name: "deploy", values: { env: "prod" } }))
 		act(() => result.current.consumeDraftSnapshot(result.current.getDraftSnapshot()))
 		expect(result.current.getDraftSnapshot().authorizedThreadIds).toEqual([])
-		expect(result.current.getDraftSnapshot().scriptRun).toBeUndefined()
-	})
-
-	it("drops the script run when the script prefix is edited away", () => {
-		const { result } = renderHook(() => useChatState([]))
-		act(() => result.current.setInputValue("/deploy env:prod"))
-		act(() => result.current.setScriptRun({ name: "deploy", values: { env: "prod" } }))
-		act(() => result.current.setInputValue("/deploy env:prod\nnote"))
-		expect(result.current.getDraftSnapshot().scriptRun).toBeDefined()
-		act(() => result.current.setInputValue("/deployx env:prod"))
-		expect(result.current.getDraftSnapshot().scriptRun).toBeUndefined()
 	})
 
 	it("restores the grants of a draft whose send failed", () => {

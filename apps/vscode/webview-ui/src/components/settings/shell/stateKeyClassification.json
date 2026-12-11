@@ -192,7 +192,6 @@
 	"globalClineRulesToggles": "row:tools.rules",
 	"globalWorkflowToggles": "row:tools.rules",
 	"globalSkillsToggles": "row:tools.rules",
-	"globalScriptToggles": "row:tools.rules",
 	"browserSettings": "row:tools.browser",
 	"telemetrySetting": "row:data.reporting",
 	"planActSeparateModelsSetting": "legacy-read-only:Models migration and downgrade compatibility",
@@ -303,7 +302,6 @@
 	"localAgentsRulesToggles": "state:workspace overlays",
 	"localSkillsToggles": "state:workspace overlays",
 	"workflowToggles": "state:workspace overlays",
-	"scriptToggles": "state:workspace overlays",
 	"tasksageApiUrl": "provider-adapter:ModelSettings schema alias for legacy asksageApiUrl",
 	"ocaUsePromptCache": "provider-adapter:ModelSettings OCA option, SDK owns runtime field"
 }

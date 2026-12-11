@@ -134,7 +134,7 @@ export function shortcutGlyphs(keys: string): string {
 
 export interface SendSplitButtonProps {
 	mode: Mode
-	/** Sending is blocked (empty draft, script options missing, ...); the mode toggle stays usable. */
+	/** Sending can be blocked, for example when the draft is empty. The mode toggle stays usable. */
 	disabled: boolean
 	/** Why, when it's worth saying: the send part's tooltip says this instead. */
 	disabledReason?: string

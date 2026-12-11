@@ -1,7 +1,7 @@
 export interface SlashCommand {
 	name: string
 	description?: string
-	section?: "default" | "custom" | "mcp" | "script"
+	section?: "default" | "custom" | "mcp" | "automation"
 	cliCompatible?: boolean
 }
 
@@ -58,3 +58,16 @@ export const VSCODE_ONLY_COMMANDS: SlashCommand[] = [
 		section: "default",
 	},
 ]
+
+/**
+ * Composer commands a skill or workflow can't be named after: typed as /name,
+ * it would shadow the command in the slash menu.
+ */
+export const RESERVED_COMMAND_NAMES: readonly string[] = ["side", "btw"]
+
+/** Why a skill or workflow can't use `name`, or undefined when it can. */
+export function reservedCommandNameError(name: string): string | undefined {
+	return RESERVED_COMMAND_NAMES.includes(name.trim().toLowerCase())
+		? `/${name.trim().toLowerCase()} is a composer command (side threads), so pick another name`
+		: undefined
+}

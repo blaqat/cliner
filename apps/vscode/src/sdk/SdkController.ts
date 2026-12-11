@@ -152,8 +152,6 @@ import { THREAD_NOT_FOCUSED } from "@/shared/thread-focus"
 import { isClineManagedProvider } from "@/shared/utils/cline"
 import { getCurrentBranch } from "@/utils/git-worktree"
 import { arePathsEqual, getDesktopDir } from "@/utils/path"
-import { resolveConfiguredTerminalEnv } from "@/utils/terminal-env"
-import { getTerminalEnvWorkspaceRoot } from "@/utils/terminal-env-root"
 import { worktreePath } from "@/utils/worktree-paths"
 import { ClineAccountService } from "./account-service"
 import { AuthService, LogoutReason } from "./auth-service"
@@ -193,7 +191,6 @@ import {
 	ProviderFailureTelemetryTurnGate,
 } from "./provider-failure-telemetry"
 import { RemoteConfigRefreshCoordinator } from "./remote-config-refresh-coordinator"
-import { ScriptsHost } from "./scripts/script-host"
 import { buildAsideConversation } from "./sdk-aside-conversation"
 import {
 	findVisibleCheckpointUserMessageByRun,
@@ -647,27 +644,6 @@ export class Controller {
 	// installs share. The watcher refreshes webview state when notes/groups
 	// change on disk (hand edits, or another install writing to ~/.cline).
 	private readonly taskGroupStore = new TaskGroupStore()
-	/** Saved scripts: the `script` tool, per-script approvals and `/script` composer runs. */
-	readonly scripts = new ScriptsHost({
-		getToggles: () => ({
-			global: StateManager.get().getGlobalSettingsKey("globalScriptToggles") ?? {},
-			workspace: StateManager.get().getWorkspaceStateKey("scriptToggles") ?? {},
-		}),
-		getWorkspaceRoot: () => this.lastKnownWorkspaceRoot,
-		getMmModules: async (workspace) =>
-			(await this.threadWorktrees.mmWorkspace(workspace, { required: true, refresh: true }))?.modules,
-		getLogDir: () => path.join(HostProvider.get().globalStorageFsPath, "script-logs"),
-		getTrustFile: () => path.join(HostProvider.get().globalStorageFsPath, "script-trust.json"),
-		// The same environment every other command Cline runs gets (settings + .env + PATH).
-		// Same .env base as commands and the settings preview (the workspace root, not the script's cwd).
-		resolveEnv: async (cwd) =>
-			(
-				await resolveConfiguredTerminalEnv(StateManager.get(), {
-					cwd,
-					workspaceRoot: await getTerminalEnvWorkspaceRoot(cwd),
-				})
-			).env,
-	})
 	/**
 	 * Automations: recipes the user starts with `/name` in the composer. Each step's threads are normal
 	 * background threads in the run's task. Nothing here is reachable from an agent tool.
@@ -1065,7 +1041,6 @@ export class Controller {
 			resolveAboutYou: (input) => this.resolveAboutYou(input.config.sessionId, input.sessionMetadata),
 			resolveSideThread: (input) => this.resolveSideThreadContext(input),
 			resolveThreadTranscript: (input) => this.resolveThreadTranscriptContext(input),
-			resolveScripts: (input) => this.scripts.toolContext(input.config.cwd),
 			requestToolApproval: async (request) =>
 				this.getTaskSessionContext(
 					this.sessions.getSession(request.sessionId)
@@ -2461,7 +2436,6 @@ export class Controller {
 				}
 			},
 			getSessionId: () => id,
-			getMode: () => context.mode,
 			getMinter: () => translator.getMinter(),
 			postStateToWebview: () => this.postStateToWebview(),
 			setTurnPhase: setPhase,
@@ -2491,14 +2465,6 @@ export class Controller {
 			},
 			shouldAutoApproveTool: (request) => this.approvesWithoutAsking(id, request),
 			getOutsideEditApproval: (request) => this.getOutsideEditApproval(id, request),
-			prepareScriptApproval: (request, scriptMode) =>
-				this.scripts.prepareApproval(
-					request,
-					scriptMode,
-					id,
-					this.sessions.getSession(request.sessionId ?? id)?.startConfig?.cwd ?? this.lastKnownWorkspaceRoot,
-				),
-			completeScriptApproval: (request, approved, trust) => this.scripts.completeApproval(request, approved, trust),
 		})
 		const events = new SdkSessionEventCoordinator({
 			onRuntimeActivity: (event) => {
@@ -2678,20 +2644,11 @@ export class Controller {
 	 * and honors the user's workflow enable/disable toggles. Returns the input
 	 * unchanged if no known command matches or expansion fails.
 	 */
-	private async resolveSlashCommands(text: string, threadId?: string, provenance?: ComposerProvenance): Promise<string> {
+	private async resolveSlashCommands(text: string): Promise<string> {
 		if (this.isDisposed) {
 			return text
 		}
 		try {
-			// `/script-name option:value` runs a saved script; it wins over a workflow of the same name.
-			// Only the composer's script marker grants a one-run approval; the same text from anywhere
-			// else still expands but goes through normal approval.
-			const scriptRun = threadId
-				? await this.scripts.expandInvocation(text, threadId, provenance?.scriptInvocation)
-				: undefined
-			if (scriptRun) {
-				return scriptRun
-			}
 			const workspaceRoot = await this.getWorkspaceRoot()
 			const service = await this.ensureUserInstructionService(workspaceRoot)
 			const remoteWorkflows = this.stateManager.getRemoteConfigSettings()?.remoteGlobalWorkflows ?? []
@@ -2752,7 +2709,7 @@ export class Controller {
 		provenance?: ComposerProvenance,
 	): Promise<string> {
 		// Only what the user explicitly did in the composer (`provenance`) authorizes
-		// transcript access or a one-run script grant. `text` also holds quote chips,
+		// transcript access. `text` also holds quote chips,
 		// walkthrough hunks, "Add to Cline" insertions and expanded notes/files/workflows,
 		// so nothing is inferred from it; callers without provenance (host-built
 		// prompts, task-creation URIs) authorize nothing.
@@ -2763,7 +2720,7 @@ export class Controller {
 			messageLinks.length === 0
 				? resolved
 				: prependMessageReferences(resolved, await this.resolveMessageReferenceBlocks(messageLinks))
-		const withCommands = await this.resolveSlashCommands(text, threadId, provenance)
+		const withCommands = await this.resolveSlashCommands(text)
 		let resolved = withCommands
 
 		// Quick check: skip mention parsing if there are no @ mentions

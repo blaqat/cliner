@@ -1,6 +1,5 @@
 import {
 	type AutomationDefinition,
-	automationArgsAsOptions,
 	blankStep,
 	fillPlaceholders,
 	placeholderRefs,
@@ -9,7 +8,6 @@ import {
 	uniqueStepId,
 	validateAutomation,
 } from "@shared/automations"
-import { parseTypedOptions } from "@shared/scripts"
 import { describe, expect, it } from "vitest"
 import { formatIssues, parseAutomationFile, serializeAutomation } from "./automation-file"
 import { ticketToPr } from "./automation-fixtures"
@@ -194,14 +192,6 @@ describe("builder helpers", () => {
 		expect(uniqueStepId("thread", steps)).toBe("thread-2")
 		const together = blankStep("together", steps)
 		expect(together.kind === "together" && together.threads.map((thread) => thread.id)).toEqual(["together-a", "together-b"])
-	})
-
-	it("turns arguments into typed options the composer parser understands", () => {
-		const options = automationArgsAsOptions(ticketToPr().arguments)
-		const parsed = parseTypedOptions("ticket:PROJ-142 ", options, { final: true })
-		expect(parsed.values).toEqual({ ticket: "PROJ-142" })
-		expect(parsed.missing).toEqual([])
-		expect(parseTypedOptions("", options, { final: true }).missing.map((option) => option.name)).toEqual(["ticket"])
 	})
 })
 

@@ -967,6 +967,7 @@ function sdkToolToClineSayTool(toolName: string, input?: unknown): ClineSayTool 
 			}
 		}
 
+		// Saved SDK sessions may still replay legacy Script tool calls.
 		case "script": {
 			const options = parsedInput?.options
 			return {

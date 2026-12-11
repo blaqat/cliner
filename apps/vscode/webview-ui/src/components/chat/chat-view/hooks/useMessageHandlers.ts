@@ -92,13 +92,13 @@ export function useMessageHandlers(
 		},
 		[currentTaskItem?.id, displayedAsk, restoredSessionId],
 	)
-	// The composer's explicit grants (thread picks, a typed script run) and its message tags
+	// The composer's explicit grants (thread picks) and its message tags
 	// apply only to the composer's own text. A send of other text, such as a chat row's option button, carries none.
 	const composerGrants = useCallback(
 		(text: string, snapshot = chatState.getDraftSnapshot()) => {
 			const applies = snapshot.text === text
 			const auth: DraftAuthorization | undefined = applies
-				? { authorizedThreadIds: snapshot.authorizedThreadIds ?? [], scriptRun: snapshot.scriptRun }
+				? { authorizedThreadIds: snapshot.authorizedThreadIds ?? [] }
 				: undefined
 			return { auth, provenance: auth ? toComposerProvenance(snapshot.text, auth, snapshot.messageTags) : undefined }
 		},

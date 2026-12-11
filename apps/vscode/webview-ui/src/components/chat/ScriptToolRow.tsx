@@ -1,17 +1,12 @@
-import type { ClineMessage } from "@shared/ExtensionMessage"
 import { StringRequest } from "@shared/proto/cline/common"
-import { AskResponseRequest } from "@shared/proto/cline/task"
 import { useState } from "react"
 import { InlineNotice } from "@/components/common/InlineNotice"
 import { LinkButton } from "@/components/common/LinkButton"
-import { Button } from "@/components/ui/button"
-import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
-import { FileServiceClient, TaskServiceClient } from "@/services/grpc-client"
+import { FileServiceClient } from "@/services/grpc-client"
 
 /**
- * Row for the `script` tool: the script's name and the option values it runs with, then the outcome
- * once it has run. Unreviewed definitions show the saved command and cwd before the user approves.
+ * Displays saved Script tool calls and their results in old conversations.
  */
 export interface ScriptToolInfo {
 	action: "load" | "run"
@@ -66,32 +61,7 @@ export function parseScriptOutcome(text: string): ScriptOutcome {
 	return { ok: status.startsWith("succeeded"), status, output: body.join("\n"), logPath }
 }
 
-export function ScriptToolRow({ info, asking, message }: { info: ScriptToolInfo; asking: boolean; message?: ClineMessage }) {
-	const { currentTaskItem, pendingSubagentDecisions, turnState } = useExtensionState()
-	const [sending, setSending] = useState(false)
-	const [error, setError] = useState("")
-	const active =
-		!!message?.decisionId &&
-		(turnState?.anchorTs === message.ts ||
-			pendingSubagentDecisions?.some((item) => item.message.decisionId === message.decisionId))
-	const respond = async (trust: boolean) => {
-		if (!currentTaskItem || !message?.decisionId) return
-		setSending(true)
-		try {
-			await TaskServiceClient.askResponse(
-				AskResponseRequest.create({
-					taskId: currentTaskItem.id,
-					decisionId: message.decisionId,
-					responseType: "yesButtonClicked",
-					text: trust ? "trust-script-version" : undefined,
-				}),
-			)
-		} catch {
-			setError("Couldn't send approval. Try again.")
-		} finally {
-			setSending(false)
-		}
-	}
+export function ScriptToolRow({ info, asking }: { info: ScriptToolInfo; asking: boolean }) {
 	const [showOutput, setShowOutput] = useState(false)
 	const outcome = info.outcome ? parseScriptOutcome(info.outcome) : undefined
 	const verb =
@@ -125,21 +95,6 @@ export function ScriptToolRow({ info, asking, message }: { info: ScriptToolInfo;
 						<div className="font-medium">Unreviewed script</div>
 						<pre className="ph-no-capture m-0 my-1 whitespace-pre-wrap font-mono text-[11px]">{info.command}</pre>
 						<div className="text-description">Runs in: {info.cwd}</div>
-						{active && (
-							<div className="mt-2 flex gap-1.5">
-								<Button disabled={sending} onClick={() => void respond(false)} size="xs" variant="secondary">
-									Run once
-								</Button>
-								<Button disabled={sending} onClick={() => void respond(true)} size="xs" variant="secondary">
-									Trust this version
-								</Button>
-							</div>
-						)}
-						{error && (
-							<div className="mt-1 text-error" role="alert">
-								{error}
-							</div>
-						)}
 					</InlineNotice>
 				)}
 				{outcome && (

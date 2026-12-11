@@ -129,8 +129,8 @@ export function resetTopBarPanelsForTest(): void {
  * Run on an automation in the rules overlay: the composer listens and starts `/name `. An event,
  * because the overlay lives above every view rather than inside the composer.
  */
-export const USE_SCRIPT_EVENT = "cline:use-script"
+export const SLASH_COMMAND_DRAFT_EVENT = "cline:slash-command-draft"
 
-export function requestScriptDraft(name: string): void {
-	document.dispatchEvent(new CustomEvent<string>(USE_SCRIPT_EVENT, { detail: name }))
+export function requestSlashCommandDraft(name: string): void {
+	document.dispatchEvent(new CustomEvent<string>(SLASH_COMMAND_DRAFT_EVENT, { detail: name }))
 }

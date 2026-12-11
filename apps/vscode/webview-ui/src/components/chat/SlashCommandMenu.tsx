@@ -17,7 +17,7 @@ interface SlashCommandMenuProps {
 	remoteWorkflows?: any[]
 	mcpServers?: McpServer[]
 	/** Automations, listed after the workflows. Only passed when the slash is at the start of the message. */
-	scriptCommands?: SlashCommand[]
+	automationCommands?: SlashCommand[]
 }
 
 const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
@@ -31,7 +31,7 @@ const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
 	remoteWorkflowToggles,
 	remoteWorkflows,
 	mcpServers = [],
-	scriptCommands = [],
+	automationCommands = [],
 }) => {
 	const menuRef = useRef<HTMLDivElement>(null)
 
@@ -43,11 +43,11 @@ const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
 		remoteWorkflowToggles,
 		remoteWorkflows,
 		mcpServers,
-		scriptCommands,
+		automationCommands,
 	)
 	const defaultCommands = filteredCommands.filter((cmd) => cmd.section === "default" || !cmd.section)
 	const workflowCommands = filteredCommands.filter((cmd) => cmd.section === "custom")
-	const scriptMenuCommands = filteredCommands.filter((cmd) => cmd.section === "script")
+	const automationMenuCommands = filteredCommands.filter((cmd) => cmd.section === "automation")
 	const mcpCommands = filteredCommands.filter((cmd) => cmd.section === "mcp")
 
 	// Screen reader announcements
@@ -151,7 +151,7 @@ const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
 						{renderCommandSection(defaultCommands, "Default Commands", 0, true)}
 						{renderCommandSection(workflowCommands, "Workflow Commands", defaultCommands.length, false)}
 						{renderCommandSection(
-							scriptMenuCommands,
+							automationMenuCommands,
 							"Automations",
 							defaultCommands.length + workflowCommands.length,
 							true,
@@ -159,7 +159,7 @@ const SlashCommandMenu: React.FC<SlashCommandMenuProps> = ({
 						{renderCommandSection(
 							mcpCommands,
 							"MCP Prompts",
-							defaultCommands.length + workflowCommands.length + scriptMenuCommands.length,
+							defaultCommands.length + workflowCommands.length + automationMenuCommands.length,
 							true,
 						)}
 					</>

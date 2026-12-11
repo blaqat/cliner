@@ -1,8 +1,4 @@
-import { promises as fs } from "node:fs"
-import os from "node:os"
-import path from "node:path"
-import type { ComposerProvenance } from "@shared/composer-provenance"
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
+import { beforeEach, describe, expect, it, vi } from "vitest"
 
 vi.mock("@/core/storage/StateManager", () => {
 	const stub: unknown = new Proxy({}, { get: (_target, key) => (key === "then" ? undefined : vi.fn(() => undefined)) })
@@ -27,7 +23,6 @@ vi.mock("@/services/auth/AuthService", () => ({ AuthService: { getInstance: () =
 vi.mock("@/services/auth/oca/OcaAuthService", () => ({ OcaAuthService: { initialize: () => ({}) } }))
 
 import { Controller } from "./SdkController"
-import { ScriptsHost } from "./scripts/script-host"
 import { createTaskProxy } from "./task-proxy"
 
 // The real Controller wires its coordinators in the constructor; these tests drive a
@@ -142,67 +137,5 @@ describe("message tags attach one message as context", () => {
 		controller.taskHistory.readSessionMessages = vi.fn(async () => [])
 		await controller.askResponse("just text", undefined, undefined, undefined, { messageLinks: [tag] })
 		expect(send.mock.calls[0][2]).toBe("just text")
-	})
-})
-
-describe("one-run script grants come only from the composer's script marker", () => {
-	let root: string
-	beforeEach(async () => {
-		root = await fs.mkdtemp(path.join(os.tmpdir(), "cline-script-provenance-"))
-		await fs.writeFile(
-			path.join(root, "deploy.md"),
-			"---\ndescription: Deploy\ncommand: deploy.sh --to {{env}}\napproval: always_ask\noptions:\n  - {name: env, kind: choice, required: true, choices: [dev, prod]}\n---\n",
-		)
-	})
-	afterEach(async () => {
-		await fs.rm(root, { recursive: true, force: true })
-	})
-
-	async function scriptController() {
-		const { controller } = followUpController()
-		// Use the real slash-command resolution, which is where script text expands.
-		delete controller.resolveSlashCommands
-		controller.scripts = new ScriptsHost({
-			getGlobalDir: () => root,
-			getWorkspaceRoot: () => undefined,
-			getToggles: () => ({ global: {}, workspace: {} }),
-			getLogDir: () => path.join(root, "logs"),
-			getTrustFile: () => path.join(root, "trust.json"),
-			resolveEnv: async () => ({}),
-		})
-		await controller.scripts.store.trust.trust(await controller.scripts.store.find("deploy"))
-		return controller
-	}
-	const run = { action: "run", name: "deploy", options: { env: "prod" } }
-	const resolve = (controller: any, text: string, provenance?: ComposerProvenance) =>
-		controller.resolveContextMentions(text, "current", provenance) as Promise<string>
-
-	it("does not grant a run for /script text in a task-creation URI prompt", async () => {
-		const controller = await scriptController()
-		controller.initTask = vi.fn(async () => {})
-		// vscode://.../task?prompt=/deploy env:prod ends in handleTaskCreation, which has no composer.
-		await controller.handleTaskCreation("/deploy env:prod")
-		expect(controller.initTask).toHaveBeenCalledWith("/deploy env:prod")
-
-		const expanded = await resolve(controller, "/deploy env:prod")
-		expect(expanded).toContain('"options":{"env":"prod"}')
-		expect(expanded).not.toContain("needs no further approval")
-		expect(await controller.scripts.decideApproval(run, "act", "current")).toBe("ask")
-	})
-
-	it("grants exactly one run when the composer marks the message as a script run", async () => {
-		const controller = await scriptController()
-		const expanded = await resolve(controller, "/deploy env:prod", {
-			scriptInvocation: { name: "deploy", values: { env: "prod" } },
-		})
-		expect(expanded).toContain("needs no further approval")
-		expect(await controller.scripts.decideApproval(run, "act", "current")).toBe("allow")
-		expect(await controller.scripts.decideApproval(run, "act", "current")).toBe("ask")
-	})
-
-	it("ignores a marker whose values differ from the text", async () => {
-		const controller = await scriptController()
-		await resolve(controller, "/deploy env:prod", { scriptInvocation: { name: "deploy", values: { env: "dev" } } })
-		expect(await controller.scripts.decideApproval(run, "act", "current")).toBe("ask")
 	})
 })

@@ -36,8 +36,6 @@ export interface SdkSessionLifecycleOptions {
 	resolveAboutYou?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveAboutYou"]
 	/** Adds the grep_threads/read_thread transcript tools, gated by the conversation's mentioned-thread allow-list. */
 	resolveThreadTranscript?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveThreadTranscript"]
-	/** Adds the `script` tool for saved scripts. */
-	resolveScripts?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveScripts"]
 	mcpHub: McpHub
 	requestToolApproval: RequestToolApprovalHandler
 	askQuestion: AskQuestionHandler
@@ -970,7 +968,6 @@ export class SdkSessionLifecycle {
 			resolveAboutYou: this.options.resolveAboutYou,
 			resolveSideThread: this.options.resolveSideThread,
 			resolveThreadTranscript: this.options.resolveThreadTranscript,
-			resolveScripts: this.options.resolveScripts,
 			mcpHub: this.options.mcpHub,
 			requestToolApproval: this.options.requestToolApproval,
 			askQuestion: this.options.askQuestion,

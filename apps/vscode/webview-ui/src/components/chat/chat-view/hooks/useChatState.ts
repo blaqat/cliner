@@ -75,13 +75,7 @@ export function useChatState(messages: ClineMessage[]): ChatState {
 			),
 		[updateDraft],
 	)
-	const setScriptRun = useCallback(
-		(scriptRun: DraftAuthorization["scriptRun"]) =>
-			updateDraft((current) =>
-				JSON.stringify(current.scriptRun) === JSON.stringify(scriptRun) ? current : { ...current, scriptRun },
-			),
-		[updateDraft],
-	)
+
 	const restoreAuthorization = useCallback(
 		(auth: DraftAuthorization) =>
 			updateDraft((current) => ({ ...current, ...pruneAuthorization(current.text, { ...current, ...auth }) })),
@@ -163,7 +157,6 @@ export function useChatState(messages: ClineMessage[]): ChatState {
 		setSelectedFiles,
 		getDraftSnapshot,
 		authorizeThread,
-		setScriptRun,
 		restoreAuthorization,
 		consumeDraftSnapshot,
 		settleModeSwitchDraft,

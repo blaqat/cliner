@@ -6,7 +6,6 @@
  * stay free of Node and DOM imports.
  */
 
-import { SCRIPT_NAME_REGEX, type ScriptOption } from "./scripts"
 import { BASE_SLASH_COMMANDS, VSCODE_ONLY_COMMANDS } from "./slashCommands"
 import type { ThreadWorkspaceChoice } from "./thread-worktrees"
 
@@ -167,20 +166,10 @@ export const ITEM_PLACEHOLDER = "item"
 /** Placeholder names an argument can't take. */
 const RESERVED_ARG_NAMES = new Set(["steps", CONTEXT_PLACEHOLDER, ITEM_PLACEHOLDER])
 
+const AUTOMATION_NAME_REGEX = /^[a-z0-9][a-z0-9_-]{0,63}$/
+
 export function automationDisplayName(definition: Pick<AutomationDefinition, "name" | "title">): string {
 	return definition.title.trim() || definition.name
-}
-
-/** Arguments as script options, so the composer's typed-options parser, Tab completion and helper strip apply. */
-export function automationArgsAsOptions(args: readonly AutomationArgument[]): ScriptOption[] {
-	return args.map((arg) => ({
-		name: arg.name,
-		kind: arg.kind === "choice" ? "choice" : "text",
-		required: arg.required,
-		description: arg.description,
-		...(arg.kind === "choice" ? { choices: arg.choices ?? [] } : {}),
-		...(arg.default !== undefined && arg.default !== "" ? { default: arg.default } : {}),
-	}))
 }
 
 /** Values with defaults applied, for every declared argument. */
@@ -392,7 +381,7 @@ export function validateAutomation(definition: AutomationDefinition): Automation
 	const issues: AutomationIssue[] = []
 	if (definition.costLimit !== undefined && !(definition.costLimit > 0))
 		issues.push({ message: "The cost limit must be more than $0, or leave it empty" })
-	if (!SCRIPT_NAME_REGEX.test(definition.name))
+	if (!AUTOMATION_NAME_REGEX.test(definition.name))
 		issues.push({ message: 'Name must be lowercase letters, digits, "-" or "_" (it is typed as /name)' })
 	else if ([...BASE_SLASH_COMMANDS, ...VSCODE_ONLY_COMMANDS].some((command) => command.name === definition.name))
 		issues.push({ message: `/${definition.name} is already a Cline command; pick another name` })

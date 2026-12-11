@@ -8,7 +8,7 @@ export const PANEL_TITLES: Record<TopBarPanel, { title: string; icon: string; de
 	rules: {
 		title: "Rules & workflows",
 		icon: "book",
-		description: "Rules, workflows, skills, hooks and saved scripts for every chat.",
+		description: "Rules, workflows, skills, hooks and automations for every chat.",
 	},
 }
 

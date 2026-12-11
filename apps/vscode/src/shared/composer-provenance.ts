@@ -1,5 +1,3 @@
-import type { ScriptValues } from "./scripts"
-
 /**
  * What the user explicitly did in the composer for one message. The host
  * authorizes only what is listed here; it never infers authorization from
@@ -23,12 +21,6 @@ export interface MessageLinkRef {
 export interface ComposerProvenance {
 	/** Thread ids picked from the `thread:` mention menu whose token is still in the text. */
 	authorizedThreadIds?: readonly string[]
-	/** The saved script the user typed or picked and sent through the script helper. */
-	scriptInvocation?: {
-		name: string
-		values?: Readonly<Record<string, string>>
-		flags?: Readonly<Record<string, boolean>>
-	}
 	/** Message tags in the composer. Context only: they never authorize a thread's transcript tools. */
 	messageLinks?: readonly MessageLinkRef[]
 }
@@ -70,16 +62,10 @@ export function authorizedThreadIds(provenance: ComposerProvenance | undefined):
 	return new Set(ids.slice(0, MAX_AUTHORIZED_THREADS))
 }
 
-/** The option values of the marker's script run, text values and flags merged. */
-export function scriptInvocationValues(marker: NonNullable<ComposerProvenance["scriptInvocation"]>): ScriptValues {
-	return { ...marker.values, ...marker.flags }
-}
-
 /** Drops empty protobuf defaults: undefined when the message carries no explicit authorization. */
 export function normalizeProvenance(provenance: ComposerProvenance | undefined): ComposerProvenance | undefined {
 	const ids = [...authorizedThreadIds(provenance)]
-	const marker = provenance?.scriptInvocation?.name ? provenance.scriptInvocation : undefined
 	const messageLinks = messageLinkRefs(provenance)
-	if (ids.length === 0 && !marker && messageLinks.length === 0) return undefined
-	return { authorizedThreadIds: ids, scriptInvocation: marker, ...(messageLinks.length > 0 ? { messageLinks } : {}) }
+	if (ids.length === 0 && messageLinks.length === 0) return undefined
+	return { authorizedThreadIds: ids, ...(messageLinks.length > 0 ? { messageLinks } : {}) }
 }

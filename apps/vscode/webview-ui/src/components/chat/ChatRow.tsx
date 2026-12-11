@@ -483,7 +483,7 @@ export const ChatRowContent = memo(
 			}
 			const scriptTool = parseScriptTool(tool)
 			if (scriptTool) {
-				return <ScriptToolRow asking={message.type === "ask"} info={scriptTool} message={message} />
+				return <ScriptToolRow asking={message.type === "ask"} info={scriptTool} />
 			}
 
 			switch (tool.tool) {

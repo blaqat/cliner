@@ -300,7 +300,6 @@ message Settings {
   optional bool subagents_allow_web = 1194;
   optional bool thread_toasts_enabled = 1195;
   optional int32 thread_toast_seconds = 1196;
-  optional string global_script_toggles = 1197;
   optional bool continue_answer_on_act_switch = 1198;
   optional bool one_view_enabled = 1199;
   optional string top_bar_hidden_buttons = 1200;

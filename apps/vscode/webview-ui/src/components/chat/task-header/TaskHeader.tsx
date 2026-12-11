@@ -13,7 +13,7 @@ import { countBackgroundRunning } from "@/components/inbox/inboxUtils"
 import { openTask, renameTask, toggleTaskSettled } from "@/components/inbox/sessionActions"
 import { useOneView } from "@/components/oneView/OneViewContext"
 import { ThreadPanelToggle } from "@/components/threadPanel/ThreadPanelHost"
-import { requestScriptDraft } from "@/components/topbar/topBarPanels"
+import { requestSlashCommandDraft } from "@/components/topbar/topBarPanels"
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
@@ -244,7 +244,7 @@ const TaskHeader: React.FC<TaskHeaderProps> = ({ task, onClose, onOpenTaskGroup 
 											composerTakesFocus.current = true
 											setMenuOpen(false)
 											// Fills /skill into the composer; it runs as a normal turn when sent.
-											requestScriptDraft("skill")
+											requestSlashCommandDraft("skill")
 										}}
 										reason="Send a message first."
 									/>

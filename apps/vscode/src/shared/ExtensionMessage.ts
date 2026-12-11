@@ -501,7 +501,6 @@ export interface ClineSayTool {
 	/** `script` tool: what is being asked and the option values; unreviewed definitions include the command template and cwd. */
 	scriptCommand?: string
 	scriptCwd?: string
-	scriptFingerprint?: string
 	scriptAction?: "load" | "run"
 	scriptOptions?: Record<string, string | boolean>
 	path?: string

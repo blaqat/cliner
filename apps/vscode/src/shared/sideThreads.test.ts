@@ -1,7 +1,7 @@
 import { describe, expect, it } from "vitest"
 import type { ClineMessage } from "./ExtensionMessage"
-import { reservedCommandNameError } from "./scripts"
 import { sideThreadAnswer, sideThreadAnswerText, sideThreadOwnMessages, sideThreadTitle } from "./sideThreads"
+import { reservedCommandNameError } from "./slashCommands"
 
 const row = (ts: number, fields: Partial<ClineMessage> = {}): ClineMessage => ({ ts, type: "say", say: "text", ...fields })
 

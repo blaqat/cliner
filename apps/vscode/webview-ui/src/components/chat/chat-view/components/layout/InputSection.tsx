@@ -256,7 +256,6 @@ export const InputSection: React.FC<InputSectionProps> = ({
 			onOpenTaskGroup={onOpenTaskGroup}
 			onPasteMessageLink={handlePasteMessageLink}
 			onRestoreStash={handleRestoreStash}
-			onScriptRun={chatState.setScriptRun}
 			onSelectFilesAndImages={selectFilesAndImages}
 			onSend={() => messageHandlers.handleSendMessage(inputValue, selectedImages, selectedFiles)}
 			onSendAs={handleSendAs}

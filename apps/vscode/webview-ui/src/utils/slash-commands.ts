@@ -1,5 +1,5 @@
 import type { McpServer } from "@shared/mcp"
-import { RESERVED_COMMAND_NAMES } from "@shared/scripts"
+import { RESERVED_COMMAND_NAMES } from "@shared/slashCommands"
 import { PLATFORM_CONFIG, PlatformType } from "@/config/platform.config"
 import { BASE_SLASH_COMMANDS, type SlashCommand, VSCODE_ONLY_COMMANDS } from "../../../src/shared/slashCommands.ts"
 
@@ -220,7 +220,7 @@ export function getMatchingSlashCommands(
 	remoteWorkflowToggles?: Record<string, boolean>,
 	remoteWorkflows?: any[],
 	mcpServers: McpServer[] = [],
-	scriptCommands: SlashCommand[] = [],
+	automationCommands: SlashCommand[] = [],
 ): SlashCommand[] {
 	const workflowCommands = getWorkflowCommands(
 		localWorkflowToggles,
@@ -231,7 +231,7 @@ export function getMatchingSlashCommands(
 	const mcpPromptCommands = getMcpPromptCommands(mcpServers)
 	const allCommands = [
 		...DEFAULT_SLASH_COMMANDS,
-		...withoutReservedNames([...workflowCommands, ...scriptCommands, ...mcpPromptCommands]),
+		...withoutReservedNames([...workflowCommands, ...automationCommands, ...mcpPromptCommands]),
 	]
 
 	if (!query) {
@@ -276,7 +276,7 @@ export function validateSlashCommand(
 	remoteWorkflowToggles?: Record<string, boolean>,
 	remoteWorkflows?: any[],
 	mcpServers: McpServer[] = [],
-	scriptCommands: SlashCommand[] = [],
+	automationCommands: SlashCommand[] = [],
 ): "full" | "partial" | null {
 	if (!command) {
 		return null
@@ -291,7 +291,7 @@ export function validateSlashCommand(
 	const mcpPromptCommands = getMcpPromptCommands(mcpServers)
 	const allCommands = [
 		...DEFAULT_SLASH_COMMANDS,
-		...withoutReservedNames([...workflowCommands, ...scriptCommands, ...mcpPromptCommands]),
+		...withoutReservedNames([...workflowCommands, ...automationCommands, ...mcpPromptCommands]),
 	]
 
 	// case insensitive matching

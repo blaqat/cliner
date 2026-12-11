@@ -11,7 +11,7 @@ import {
 	closeTopBarPage,
 	openTopBarPage,
 	openTopBarPanel,
-	requestScriptDraft,
+	requestSlashCommandDraft,
 	type TopBarPanel,
 	useRulesPanelItem,
 	useTopBarPage,
@@ -34,9 +34,9 @@ function PanelContent({ panel, presentation }: { panel: TopBarPanel; presentatio
 	return (
 		<ClineRulesPanel
 			onOpenFullPage={presentation === "overlay" ? () => openTopBarPage("rules") : undefined}
-			onUseScript={(name) => {
+			onSlashCommandDraft={(name) => {
 				closePanels()
-				requestScriptDraft(name)
+				requestSlashCommandDraft(name)
 			}}
 			presentation={presentation}
 		/>

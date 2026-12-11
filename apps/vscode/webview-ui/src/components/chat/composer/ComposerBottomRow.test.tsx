@@ -4,7 +4,7 @@ import { act, fireEvent, render, screen, within } from "@testing-library/react"
 import type React from "react"
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { modelSettingsFixture } from "@/components/models/modelSelector.fixture"
-import { USE_SCRIPT_EVENT } from "../../topbar/topBarPanels"
+import { SLASH_COMMAND_DRAFT_EVENT } from "../../topbar/topBarPanels"
 import ChatTextArea, { type ChatTextAreaProps } from "../ChatTextArea"
 import { type ComposerRowLayout, composerRowLayout, FULL_COMPOSER_ROW } from "./composerRowLayout"
 
@@ -362,7 +362,7 @@ describe("composer bottom row", () => {
 	it("starts a script draft when the rules overlay asks for one", () => {
 		const props = renderComposer()
 		act(() => {
-			document.dispatchEvent(new CustomEvent(USE_SCRIPT_EVENT, { detail: "deploy" }))
+			document.dispatchEvent(new CustomEvent(SLASH_COMMAND_DRAFT_EVENT, { detail: "deploy" }))
 		})
 		expect(props.setInputValue).toHaveBeenCalledWith("/deploy ")
 	})

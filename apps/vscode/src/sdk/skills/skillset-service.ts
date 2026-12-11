@@ -3,7 +3,6 @@ import {
 	updateUserInstructionMarkdownDisabledState,
 } from "@core/context/instructions/user-instructions/frontmatter"
 import { hookFileName, hookStatePath, hookTypeForName, setManagedHookEnabled } from "@core/hooks/utils"
-import { reservedCommandNameError } from "@shared/scripts"
 import {
 	type AdditionalSkillItem,
 	type AdditionalSkillItemKind,
@@ -20,7 +19,7 @@ import {
 	type SkillsetManifest,
 	slugifySkillName,
 } from "@shared/skillsets"
-import { BASE_SLASH_COMMANDS, VSCODE_ONLY_COMMANDS } from "@shared/slashCommands"
+import { BASE_SLASH_COMMANDS, reservedCommandNameError, VSCODE_ONLY_COMMANDS } from "@shared/slashCommands"
 import { randomUUID } from "crypto"
 import * as fs from "fs/promises"
 import os from "os"

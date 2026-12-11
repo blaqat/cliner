@@ -43,15 +43,15 @@ const closeRulesItem = () => setRulesPanelItem(undefined)
 /**
  * Rules, hooks, skills, workflows and automations. Shown in the overlay the view title bar's Rules &
  * workflows button opens, or as a full page; it refreshes from disk while mounted, so it should only
- * be rendered while shown. `onUseScript` is the Automations tab's Run (starts `/name` in the
+ * be rendered while shown. `onSlashCommandDraft` is the Automations tab's Run (starts `/name` in the
  * composer). An automation opens in the builder in place of the list, like a rule or a workflow.
  * `onOpenFullPage` (overlay only) opens the panel, with its open item, as a full page.
  */
 const ClineRulesPanel: React.FC<{
-	onUseScript?: (name: string) => void
+	onSlashCommandDraft?: (name: string) => void
 	presentation?: "overlay" | "page"
 	onOpenFullPage?: () => void
-}> = ({ onUseScript, presentation = "overlay", onOpenFullPage }) => {
+}> = ({ onSlashCommandDraft, presentation = "overlay", onOpenFullPage }) => {
 	const {
 		globalClineRulesToggles = {},
 		localClineRulesToggles = {},
@@ -917,7 +917,7 @@ const ClineRulesPanel: React.FC<{
 								</div>
 							</>
 						) : currentView === "automations" ? (
-							<AutomationsPanel onEdit={openAutomation} onRun={onUseScript} />
+							<AutomationsPanel onEdit={openAutomation} onRun={onSlashCommandDraft} />
 						) : null}
 					</div>
 				</div>

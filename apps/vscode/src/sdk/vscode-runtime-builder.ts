@@ -7,7 +7,6 @@ import { createPresentWalkthroughTool } from "@/services/walkthrough/authored-to
 import { createUpdateWalkthroughTool } from "@/services/walkthrough/update-tool"
 import { Logger } from "@/shared/services/Logger"
 import { type AutomationOutputContext, createAutomationOutputTool } from "./automations/automation-output-tool"
-import { createScriptTool, type ScriptToolContext } from "./scripts/script-tool"
 import type { SdkForegroundCommandCoordinator } from "./sdk-foreground-command-coordinator"
 import { createSideThreadTools, type SideThreadContext } from "./side-thread-tools"
 import { createSkillDraftTool } from "./skills/skill-drafts"
@@ -74,8 +73,6 @@ export interface VscodeExtraToolsOptions {
 	sideThread?: SideThreadContext
 	/** Mentioned-thread transcript access (grep_threads/read_thread), allow-listed per conversation. */
 	threadTranscript?: ThreadTranscriptToolsContext
-	/** The user's saved scripts (the `script` tool); approval is decided per script by the host. */
-	scripts?: ScriptToolContext
 	cwd?: string
 	/**
 	 * Lazy factory for the VscodeTerminalManager.
@@ -134,7 +131,6 @@ export async function createVscodeExtraTools(mcpHub: McpHub, options?: VscodeExt
 		)
 	}
 	if (options?.threadTranscript) tools.push(...(await createThreadTranscriptTools(options.threadTranscript)))
-	if (options?.scripts) tools.push(createScriptTool(options.scripts))
 	if (options?.automationOutput) tools.push(createAutomationOutputTool(options.automationOutput) as AgentTool)
 
 	// Add the custom run_commands tool when a terminal manager is available.

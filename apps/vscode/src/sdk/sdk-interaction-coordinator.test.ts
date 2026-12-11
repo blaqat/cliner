@@ -27,7 +27,6 @@ describe("SdkInteractionCoordinator", () => {
 		const coordinator = new SdkInteractionCoordinator({
 			messages: new SdkMessageCoordinator({ getTask: () => task }),
 			getSessionId: () => "root",
-			getMode: () => "plan",
 			postStateToWebview,
 		})
 		for (const action of ["read", "write", "delete"]) {
@@ -899,7 +898,6 @@ describe("SdkInteractionCoordinator", () => {
 		const coordinator = new SdkInteractionCoordinator({
 			messages: new SdkMessageCoordinator({ getTask: () => task }),
 			getSessionId: () => "background-ask",
-			getMode: () => "plan",
 			postStateToWebview: vi.fn().mockResolvedValue(undefined),
 			shouldAutoApproveTool: () => autoApprove,
 		})

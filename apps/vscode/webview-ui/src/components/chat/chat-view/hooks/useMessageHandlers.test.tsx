@@ -75,7 +75,6 @@ vi.mock("@shared/proto/cline/common", () => ({
 	EmptyRequest: { create: (x: unknown) => x },
 	StringRequest: { create: (x: unknown) => x },
 	ComposerProvenance: { create: (x: unknown) => x },
-	ScriptInvocation: { create: (x: unknown) => x },
 	MessageLinkRef: { create: (x: unknown) => x },
 }))
 
@@ -124,7 +123,6 @@ function makeChatState(messages: ClineMessage[], overrides: Partial<ChatState> =
 		setSelectedFiles: vi.fn(),
 		getDraftSnapshot: vi.fn(() => ({ revision: 0, text: "", quotes: [], images: [], files: [], authorizedThreadIds: [] })),
 		authorizeThread: vi.fn(),
-		setScriptRun: vi.fn(),
 		restoreAuthorization: vi.fn(),
 		consumeDraftSnapshot: vi.fn(),
 		settleModeSwitchDraft: vi.fn(),
@@ -1785,7 +1783,6 @@ describe("useMessageHandlers — explicit composer provenance", () => {
 		expect(request.text).toContain("thread:9_secret")
 		expect(request.provenance).toMatchObject(PICKED)
 		expect(request.provenance?.messageLinks ?? []).toEqual([])
-		expect(request.provenance?.scriptInvocation).toBeUndefined()
 	})
 
 	it("sends no provenance for thread text that was typed or inserted without picking it", async () => {
@@ -1907,33 +1904,6 @@ describe("useMessageHandlers — explicit composer provenance", () => {
 		expect(view.result.current.chatState.inputValue).toBe("what about thread:1_picked?")
 		await send(view)
 		expect(askResponse.mock.calls[1][0].provenance).toMatchObject(PICKED)
-	})
-
-	it("sends the script marker only when the composer recorded a script run for the draft", async () => {
-		const view = composer([])
-		act(() => view.result.current.chatState.setInputValue("/deploy env:prod"))
-		act(() => view.result.current.chatState.setScriptRun({ name: "deploy", values: { env: "prod", dry: true } }))
-		await send(view)
-		expect(newTask.mock.calls[0][0].provenance).toMatchObject({
-			authorizedThreadIds: [],
-			scriptInvocation: { name: "deploy", values: { env: "prod" }, flags: { dry: true } },
-		})
-	})
-
-	it("sends no script marker for script text that arrived without the composer recording a run", async () => {
-		const view = composer([])
-		act(() => view.result.current.chatState.setInputValue("/deploy env:prod"))
-		await send(view)
-		expect(newTask.mock.calls[0][0].provenance).toBeUndefined()
-	})
-
-	it("drops the script marker once the draft no longer starts with the script", async () => {
-		const view = composer([])
-		act(() => view.result.current.chatState.setInputValue("/deploy env:prod"))
-		act(() => view.result.current.chatState.setScriptRun({ name: "deploy", values: { env: "prod" } }))
-		act(() => view.result.current.chatState.setInputValue("please /deploy env:prod"))
-		await send(view)
-		expect(newTask.mock.calls[0][0].provenance).toBeUndefined()
 	})
 
 	describe("message tags", () => {

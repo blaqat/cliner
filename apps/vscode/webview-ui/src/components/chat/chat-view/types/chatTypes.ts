@@ -84,7 +84,6 @@ export interface ChatState {
 	/** Records a thread the user picked from the `thread:` mention menu; ignored unless its token is in the text. */
 	authorizeThread: (threadId: string) => void
 	/** Records the script run the user typed or picked in the composer (undefined when none). */
-	setScriptRun: (scriptRun: DraftAuthorization["scriptRun"]) => void
 	/** Puts back the explicit grants of a draft whose send failed and was restored. */
 	restoreAuthorization: (auth: DraftAuthorization) => void
 	consumeDraftSnapshot: (draft: DraftSnapshot) => void

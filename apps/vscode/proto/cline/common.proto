@@ -96,17 +96,6 @@ enum DiagnosticSeverity {
   DIAGNOSTIC_HINT = 3;
 }
 
-// A saved script the user explicitly ran from the composer (typed `/name options`
-// or picked it from a menu). Only this marker lets a message grant a one-run
-// approval; prompt text alone never does.
-message ScriptInvocation {
-  string name = 1;
-  // Text and choice option values, by option name.
-  map<string, string> values = 2;
-  // Flag options the user turned on.
-  map<string, bool> flags = 3;
-}
-
 // A message the user attached as context by pasting its link into the composer.
 // The host resolves the text from the link; it never authorizes the thread's
 // transcript tools (only thread: picks do).
@@ -129,7 +118,8 @@ message MessageLinkRef {
 message ComposerProvenance {
   // Thread ids picked from the thread: mention menu whose token is still in the text.
   repeated string authorized_thread_ids = 1;
-  optional ScriptInvocation script_invocation = 2;
+  reserved 2;
+  reserved "script_invocation";
   // Message tags in the composer: context only, no authorization.
   repeated MessageLinkRef message_links = 3;
 }

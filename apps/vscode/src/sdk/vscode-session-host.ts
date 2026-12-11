@@ -51,7 +51,6 @@ import { Logger } from "@/shared/services/Logger"
 import { type AutomationOutputContext, automationOutputPrompt } from "./automations/automation-output-tool"
 import { appendTaskNotebookPrompt } from "./cline-session-factory"
 import { type VscodeGitTelemetry, VscodeGitTelemetryManager } from "./git-telemetry"
-import type { ScriptToolContext } from "./scripts/script-tool"
 import type { SdkForegroundCommandCoordinator } from "./sdk-foreground-command-coordinator"
 import type { SdkSessionHost } from "./session-host"
 import { type SideThreadContext, withSideThreadNotes } from "./side-thread-tools"
@@ -100,8 +99,6 @@ export interface VscodeSessionHostOptions {
 	resolveAboutYou?: (input: ClineCoreStartInput) => Promise<(AboutYouContext & { prompt?: string }) | undefined>
 	/** Adds the grep_threads/read_thread transcript tools, gated by the conversation's user-mentioned thread ids. */
 	resolveThreadTranscript?: (input: ClineCoreStartInput) => Promise<ThreadTranscriptToolsContext | undefined>
-	/** Adds the `script` tool (saved scripts); its approvals are decided per script by the interaction coordinator. */
-	resolveScripts?: (input: ClineCoreStartInput) => ScriptToolContext | undefined
 	/** Shared SDK telemetry service owned by SdkController. */
 	telemetry?: ITelemetryService
 	/** Resolves once the applicable remote config is ready for a new SDK session. */
@@ -179,14 +176,12 @@ export class VscodeSessionHost implements SdkSessionHost {
 			const notebook = await options.resolveNotebook?.(inputWithRemoteConfig)
 			const aboutYou = await options.resolveAboutYou?.(inputWithRemoteConfig)
 			const threadTranscript = await options.resolveThreadTranscript?.(inputWithRemoteConfig)
-			const scripts = options.resolveScripts?.(inputWithRemoteConfig)
 			const automationOutput = options.resolveAutomationOutput?.(inputWithRemoteConfig)
 			const extraTools = await createVscodeExtraTools(options.mcpHub, {
 				notebook,
 				aboutYou,
 				sideThread,
 				threadTranscript,
-				scripts,
 				automationOutput,
 				cwd: inputWithRemoteConfig.config.cwd,
 				getTerminalManager: options.getTerminalManager,
@@ -281,9 +276,6 @@ export class VscodeSessionHost implements SdkSessionHost {
 					update_walkthrough: { enabled: true, autoApprove: true },
 					read_main_thread: { enabled: true, autoApprove: true },
 					send_to_main_thread: { enabled: true, autoApprove: true },
-					// Always routed through requestToolApproval: the interaction coordinator applies the
-					// script's own approval level (and Ask/Act mode) instead of the global toggles.
-					...(scripts ? { script: { enabled: true, autoApprove: false } } : {}),
 				},
 				source: inputWithRemoteConfig.source ?? "vscode",
 				// The extension runs file hooks through its own hooks adapter

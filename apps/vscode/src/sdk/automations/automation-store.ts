@@ -12,7 +12,7 @@ import {
 	serializeAutomation,
 } from "./automation-file"
 
-/** Workspace automations sit next to the workspace workflows and scripts (`.clinerules/…`). */
+/** Workspace automations sit next to the workspace workflows (`.clinerules/…`). */
 export const WORKSPACE_AUTOMATIONS_DIR = path.join(".clinerules", "automations")
 
 const STALE_PROPOSAL = "This automation changed in another window. Propose again from disk."
