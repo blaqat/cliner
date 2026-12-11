@@ -35,7 +35,7 @@ import {
 import type { MessageIdMinter } from "./message-id-minter"
 import { activeOpenTiming, timeOpenPart } from "./open-timings"
 import { sdkMessagesToDisplayClineMessages } from "./sdk-display-transcript"
-import { lastTurnCompleted } from "./sdk-restored-status"
+import { lastTurnCompleted, restoredThreadStatus } from "./sdk-restored-status"
 import type { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { readCurrentMessages } from "./session-host"
 import { mergeSideThreadNotes, sideThreadNotes } from "./side-thread-notes"
@@ -853,6 +853,12 @@ export class SdkTaskHistory {
 		)
 		const result = (fetchSubagents ? view(mergedHistory) : mergedHistory).slice(offset, offset + limit)
 		return result
+	}
+
+	/** A saved thread's status as the thread list shows it (see {@link restoredThreadStatus}). */
+	async restoredStatus(taskId: string): Promise<ExtensionState["sessionStatuses"][string] | undefined> {
+		const record = await this.getSdkRecord(taskId)
+		return record ? restoredThreadStatus(record) : undefined
 	}
 
 	private async getSdkRecord(taskId: string): Promise<SessionHistoryRecord | undefined> {

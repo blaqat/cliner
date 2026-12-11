@@ -3114,6 +3114,12 @@ export class Controller {
 		}
 	}
 
+	/** A saved thread's history item when it's a subagent's thread. */
+	private async savedSubagentItem(id: string): Promise<HistoryItem | undefined> {
+		const item = await this.taskHistory.findHistoryItem?.(id).catch(() => undefined)
+		return item?.isSubagent ? item : undefined
+	}
+
 	/** A saved thread's transcript as opening it shows it (see {@link openedTranscript}). */
 	private async openedSavedThread(id: string): Promise<OpenedTranscript | undefined> {
 		const item = await this.taskHistory.findHistoryItem(id)
@@ -3183,6 +3189,19 @@ export class Controller {
 		}
 		if (!rows?.length) return undefined
 		let subagentView: PaneThreadView["subagentView"] = null
+		// A saved subagent thread becomes a child when it's first focused: show it as one before that, so
+		// focusing its pane doesn't swap its header and composer for the read-only child view.
+		const savedChild = live ? undefined : await this.savedSubagentItem(id)
+		if (savedChild) {
+			subagentView = {
+				parentTaskId: savedChild.parentTaskId ?? "",
+				agentId: savedChild.agentId ?? "",
+				status:
+					this.sessions.sessionStatuses?.[id] ??
+					(await this.taskHistory.restoredStatus?.(id).catch(() => undefined)) ??
+					"done",
+			}
+		}
 		if (child) {
 			if (decision) {
 				rows = [...rows.filter((message) => message.ts !== decision.message.ts), decision.message]

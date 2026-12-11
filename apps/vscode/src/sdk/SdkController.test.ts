@@ -3407,6 +3407,31 @@ describe("SdkController watched threads (side threads and panes)", () => {
 		expect(view.turnState).toMatchObject({ phase: "resumable", anchorTs: view.clineMessages.at(-1).ts })
 	})
 
+	it("shows a saved subagent thread as a child before it's ever focused, so focusing its pane changes nothing (round 18)", async () => {
+		const child = { id: "child", isSubagent: true, parentTaskId: "parent", agentId: "agent-1" }
+		const restoredStatus = vi.fn(async () => "error" as const)
+		const controller = paneController({
+			taskHistory: {
+				revision: 1,
+				findHistoryItem: async (id: string) => (id === "child" ? child : { id }),
+				getClineMessages: async () => [message(1, "task"), message(2, "report")],
+				restoredStatus,
+			},
+		})
+		controller.watchPaneThreads(["child", "plain"])
+		const views = await controller.buildPaneThreadViews()
+		const byId = Object.fromEntries(views.map((view: { id: string }) => [view.id, view]))
+		// The header, status and read-only footer the focused view shows for it.
+		expect(byId.child.subagentView).toEqual({ parentTaskId: "parent", agentId: "agent-1", status: "error" })
+		expect(restoredStatus).toHaveBeenCalledWith("child")
+		expect(byId.plain.subagentView).toBeNull()
+		// A live status wins over the saved one.
+		controller.sessions.sessionStatuses = { child: "running" }
+		controller.taskHistory.revision = 2
+		const [again] = await controller.buildPaneThreadViews()
+		expect(again.subagentView).toMatchObject({ status: "running" })
+	})
+
 	it("reads a saved pane thread once per history revision", async () => {
 		const getClineMessages = vi.fn(async (_id: string) => [message(1, "saved row")])
 		const history = { revision: 1, getClineMessages }
