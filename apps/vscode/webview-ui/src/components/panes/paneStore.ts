@@ -205,11 +205,10 @@ export function itemLocation(item: PaneItem): NavLocation {
 	return { kind: "task", id: item.taskGroupId, page: "notebook" }
 }
 
-/** The threads shown in panes other than the focused one: the host keeps their views coming. */
-export function unfocusedThreadIds(current: PanesState = getPanesState()): string[] {
+/** The threads shown in visible panes. */
+export function visiblePaneThreadIds(current: PanesState = getPanesState()): string[] {
 	const ids = new Set<string>()
 	for (const id of paneIds(current.root)) {
-		if (id === current.focusedId && !current.focusSwitch) continue
 		// Without room only the focused pane shows; the others needn't be watched.
 		if (!current.room && id !== current.focusedId) continue
 		const location = paneLocation(current.panes[id])

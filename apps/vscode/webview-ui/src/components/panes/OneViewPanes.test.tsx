@@ -1,6 +1,6 @@
 import { renderHook } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
-import { availablePaneCommands, usePaneCommandAvailability, useUnfocusedPaneWatch } from "./OneViewPanes"
+import { availablePaneCommands, usePaneCommandAvailability, usePaneThreadWatch } from "./OneViewPanes"
 import { getPanesState, openInNewPane, splitPaneAt } from "./paneStore"
 import { setUpPanes } from "./paneTestUtils"
 
@@ -17,6 +17,7 @@ vi.mock("@/services/grpc-client", () => ({
 
 beforeEach(() => {
 	setUpPanes()
+	mocks.state.currentTaskItem = { id: "a" }
 	mocks.watchPaneThreads.mockClear()
 	mocks.setPaneCommandsAvailable.mockClear()
 })
@@ -24,14 +25,15 @@ beforeEach(() => {
 describe("One view panes and the host", () => {
 	it("leaving the panes (Classic) stops the host watching their threads (finding 9)", () => {
 		openInNewPane({ kind: "thread", id: "b" }, { focus: false })
-		const { unmount } = renderHook(() => useUnfocusedPaneWatch())
-		expect(mocks.watchPaneThreads).toHaveBeenLastCalledWith({ value: ["b"] })
+		const { unmount } = renderHook(() => usePaneThreadWatch())
+		expect(mocks.watchPaneThreads).toHaveBeenLastCalledWith({ value: ["a", "b"] })
 		unmount()
 		expect(mocks.watchPaneThreads).toHaveBeenLastCalledWith({ value: [] })
 	})
 
 	it("nothing watched, nothing to stop", () => {
-		const { unmount } = renderHook(() => useUnfocusedPaneWatch())
+		mocks.state.currentTaskItem = undefined
+		const { unmount } = renderHook(() => usePaneThreadWatch())
 		unmount()
 		expect(mocks.watchPaneThreads).not.toHaveBeenCalled()
 	})

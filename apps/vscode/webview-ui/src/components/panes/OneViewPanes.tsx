@@ -13,7 +13,6 @@ import { useExtensionState } from "@/context/ExtensionStateContext"
 import { SideThreadServiceClient, UiServiceClient } from "@/services/grpc-client"
 import { useFocusedPanelData } from "./focusedPanel"
 import { PaneArea } from "./PaneArea"
-import { rememberLiveThread } from "./PaneScope"
 import { paneIds } from "./paneLayout"
 import {
 	canSplit,
@@ -31,8 +30,8 @@ import {
 	setSideInNewPane,
 	splitPaneAt,
 	syncFocusedPane,
-	unfocusedThreadIds,
 	usePanesState,
+	visiblePaneThreadIds,
 } from "./paneStore"
 
 /** Runs a pane command from the command palette or its keybinding. */
@@ -67,11 +66,9 @@ export const OneViewPanes = ({ isHidden, renderPane }: { isHidden: boolean; rend
 	const panelData = useFocusedPanelData()
 	// With more than one pane, "This thread" floats over the focused pane instead of a column beside all of them.
 	const multiPane = paneIds(usePanesState().root).length > 1
-	// A pane that loses focus shows its thread's last live state until the host's view arrives.
-	rememberLiveThread(real)
 
 	usePaneFocusSync()
-	useUnfocusedPaneWatch()
+	usePaneThreadWatch()
 	usePaneCommands()
 	usePaneCommandAvailability()
 	useEffect(() => setSideInNewPane(!!real.sideInNewPane), [real.sideInNewPane])
@@ -183,17 +180,14 @@ function usePaneFocusSync(): void {
 }
 
 /**
- * Keeps the host posting views of the threads in unfocused panes (not the one the focused view
- * shows). Leaving the panes (Classic) stops it, so the host stops building them.
+ * Subscribe before focus changes so the host's next post already includes the pane losing focus.
  */
-export function useUnfocusedPaneWatch(): void {
+export function usePaneThreadWatch(): void {
 	const panes = usePanesState()
 	const { currentTaskItem } = useExtensionState()
-	const live = currentTaskItem?.id
-	const key = unfocusedThreadIds(panes)
-		.filter((id) => id !== live)
-		.sort()
-		.join("\n")
+	const ids = new Set(visiblePaneThreadIds(panes))
+	if (currentTaskItem?.id) ids.add(currentTaskItem.id)
+	const key = [...ids].sort().join("\n")
 	const watched = useRef<string>()
 	useEffect(() => {
 		if (watched.current === key) return

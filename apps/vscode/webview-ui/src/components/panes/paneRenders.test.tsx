@@ -9,7 +9,6 @@ import type { NavLocation } from "@/components/navigation/navHistory"
 import { OneViewContext } from "@/components/oneView/OneViewContext"
 import { ExtensionStateContext, type ExtensionStateContextType, useExtensionState } from "@/context/ExtensionStateContext"
 import { PaneArea } from "./PaneArea"
-import { forgetLiveThreads, rememberLiveThread } from "./PaneScope"
 import { usePaneDebugRender } from "./paneDebug"
 import { focusPane, getPanesState, registerPaneNavigator, splitPaneAt, syncFocusedPane } from "./paneStore"
 import { setUpPanes } from "./paneTestUtils"
@@ -152,7 +151,6 @@ const Chat = memo(() => {
 const ONE_VIEW = { enabled: true, listToggle: null }
 
 const Harness = () => {
-	rememberLiveThread(real)
 	return (
 		<ExtensionStateContext.Provider value={real}>
 			<NavigationHistoryContext.Provider value={navigation()}>
@@ -175,7 +173,6 @@ beforeEach(() => {
 		},
 	)
 	setUpPanes()
-	forgetLiveThreads()
 	views.clear()
 	navStack = [{ kind: "thread", id: "a" }]
 	registerPaneNavigator({

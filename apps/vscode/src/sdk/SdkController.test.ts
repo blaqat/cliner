@@ -27,7 +27,6 @@ import type { SdkSessionEventCoordinator } from "./sdk-session-event-coordinator
 import { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { SdkTaskControlCoordinator } from "./sdk-task-control-coordinator"
 import { createTaskProxy, type TaskProxy } from "./task-proxy"
-import { TranscriptWindow } from "./transcript-window"
 import { resolveWorkspaceManagerPaths, resolveWorkspaceRootPath } from "./workspace-root"
 import { worktreeProject } from "./worktrees/temp-project.test-support"
 import { taskWorktreeKey } from "./worktrees/thread-worktree-manager"
@@ -3334,7 +3333,7 @@ describe("SdkController watched threads (side threads and panes)", () => {
 			messages: { finalizeMessagesForSave: (rows: ClineMessage[]) => rows },
 			watchedPaneThreads: new Set<string>(),
 			paneWindows: new Map(),
-			savedPaneViews: new Map(),
+			paneViews: new Map(),
 			taskSessions: new Map(),
 			sessions: { getSession: () => undefined, sessionStatuses: {} },
 			postStateToWebview: vi.fn(async () => {}),
@@ -3348,6 +3347,9 @@ describe("SdkController watched threads (side threads and panes)", () => {
 		const controller = paneController({
 			taskHistory: { revision: 1, getClineMessages: async (id: string) => (id === "plain" ? long : []) },
 		})
+		const window = controller.windowForThread("plain")
+		const initial = window.project("plain", long)
+		window.load("plain", long, { beforeTs: initial.transcriptWindow.beforeTs })
 		controller.watchPaneThreads(["plain", "gone"])
 		const views = await controller.buildPaneThreadViews()
 		expect(views.map((view: { id: string }) => view.id)).toEqual(["plain"])
@@ -3355,10 +3357,11 @@ describe("SdkController watched threads (side threads and panes)", () => {
 		// The same window the focused view would show (with its Resume row), with Load earlier for the rest.
 		const resume = view.clineMessages.at(-1)
 		expect(resume).toMatchObject({ type: "ask", ask: "resume_completed_task" })
-		const focused = new TranscriptWindow().project("plain", [...long, resume])
+		expect(controller.windowForThread("plain")).toBe(window)
+		const focused = window.project("plain", [...long, resume])
 		expect(view.clineMessages).toEqual(focused.clineMessages)
 		expect(view.transcriptWindow).toEqual(focused.transcriptWindow)
-		expect(view.transcriptWindow.start).toBeGreaterThan(1)
+		expect(view.transcriptWindow.start).toBeLessThan(initial.transcriptWindow.start)
 		expect(view.subagentView).toBeNull()
 		expect(view.key).toMatch(/^saved:1:/)
 	})
@@ -3448,7 +3451,7 @@ describe("SdkController watched threads (side threads and panes)", () => {
 		// Unwatching forgets its window and cache.
 		controller.watchPaneThreads([])
 		expect(controller.paneWindows.size).toBe(0)
-		expect(controller.savedPaneViews.size).toBe(0)
+		expect(controller.paneViews.size).toBe(0)
 	})
 
 	it("shows a live subagent's pending question with its turn state, and keys change with its rows", async () => {
@@ -3555,8 +3558,7 @@ describe("SdkController pane thread views carry the thread's own composer and ch
 			messages: { finalizeMessagesForSave: (rows: ClineMessage[]) => rows },
 			watchedPaneThreads: new Set<string>(),
 			paneWindows: new Map(),
-			savedPaneViews: new Map(),
-			livePaneViews: new Map(),
+			paneViews: new Map(),
 			taskSessions: new Map(),
 			sessions: { getSession: () => undefined, sessionStatuses: {} },
 			postStateToWebview: vi.fn(async () => {}),
@@ -3626,7 +3628,7 @@ describe("SdkController pane thread views carry the thread's own composer and ch
 		const [after] = await controller.buildPaneThreadViews()
 		expect(after).not.toBe(first)
 		controller.watchPaneThreads([])
-		expect(controller.livePaneViews.size).toBe(0)
+		expect(controller.paneViews.size).toBe(0)
 		expect(controller.paneWindows.size).toBe(0)
 	})
 

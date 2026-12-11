@@ -142,14 +142,8 @@ export class TranscriptWindow {
 	private focus?: { threadId: string; beforeTs?: number }
 	private prefix?: { rows: ClineMessage[]; projection: ReturnType<typeof earlierProjection>; nextCount: number }
 
-	clear(): void {
-		this.focus = undefined
-		this.prefix = undefined
-	}
-
-	/** The pages loaded so far, to carry a thread's window between the focused view and a pane. */
-	exportFocus(): { threadId: string; beforeTs?: number } | undefined {
-		return this.focus && { ...this.focus }
+	get beforeTs(): number | undefined {
+		return this.focus?.beforeTs
 	}
 
 	/**
@@ -157,12 +151,6 @@ export class TranscriptWindow {
 	 * rows are read again whenever its history changes, so keeping them only holds memory.
 	 */
 	forgetRows(): void {
-		this.prefix = undefined
-	}
-
-	/** Starts from pages another window loaded (see {@link exportFocus}). */
-	importFocus(focus: { threadId: string; beforeTs?: number } | undefined): void {
-		this.focus = focus && { ...focus }
 		this.prefix = undefined
 	}
 

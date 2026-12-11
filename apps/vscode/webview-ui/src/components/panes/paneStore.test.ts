@@ -28,7 +28,7 @@ import {
 	setPaneStack,
 	splitPaneAt,
 	syncFocusedPane,
-	unfocusedThreadIds,
+	visiblePaneThreadIds,
 } from "./paneStore"
 import { focusedPaneLocation, paneLocations } from "./paneTestUtils"
 
@@ -215,13 +215,13 @@ describe("pane focus", () => {
 		expect(getPanesState().focusedId).toBe(ids[2])
 	})
 
-	it("watches the threads in unfocused panes, plus the focused one while its switch lands", () => {
+	it("keeps watching the visible threads after a focus switch lands", () => {
 		openInNewPane({ kind: "thread", id: "a" })
 		arrive()
 		openInNewPane({ kind: "thread", id: "b" })
-		expect(unfocusedThreadIds().sort()).toEqual(["a", "b"])
+		expect(visiblePaneThreadIds().sort()).toEqual(["a", "b"])
 		arrive()
-		expect(unfocusedThreadIds()).toEqual(["a"])
+		expect(visiblePaneThreadIds().sort()).toEqual(["a", "b"])
 	})
 
 	it("after a reload with nothing on screen, the focused pane's place opens again", () => {
@@ -340,10 +340,10 @@ describe("narrow views", () => {
 		expect(getPanesState().room).toBe(false)
 		// Hidden panes needn't be watched.
 		openInNewPane({ kind: "thread", id: "x" }, { focus: false })
-		expect(unfocusedThreadIds()).toEqual([])
+		expect(visiblePaneThreadIds()).toEqual([])
 		setPaneRoom(1400, 900)
 		expect(getPanesState().room).toBe(true)
-		expect(unfocusedThreadIds()).toEqual(["x"])
+		expect(visiblePaneThreadIds()).toEqual(["x"])
 	})
 
 	it("a divider can't squeeze a pane under its minimum, and a squeezed saved ratio gets its room back (finding 14)", () => {

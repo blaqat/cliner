@@ -12,7 +12,7 @@ import type { NavLocation } from "@/components/navigation/navHistory"
 import { OneViewContext, useOneView } from "@/components/oneView/OneViewContext"
 import { ExtensionStateContext, type ExtensionStateContextType, useExtensionState } from "@/context/ExtensionStateContext"
 import { HELD_FAILED, HELD_SUPERSEDED, PaneArea } from "./PaneArea"
-import { forgetLiveThreads, paneState, rememberLiveThread, threadSnapshot } from "./PaneScope"
+import { paneState, threadSnapshot } from "./PaneScope"
 import { useIsActivePane, usePaneScope } from "./paneScopeContext"
 import {
 	dropPane,
@@ -126,7 +126,6 @@ const navigation = (): NavigationHistory => ({
 
 /** As OneViewPanes does: the live state is remembered for the pane that loses focus. */
 const Harness = () => {
-	rememberLiveThread(real)
 	return <HarnessBody />
 }
 
@@ -148,10 +147,14 @@ function renderPanes() {
 
 /** The host switched to `threadId` and the view shows it. */
 function hostShows(threadId: string, rerender: (ui: ReactNode) => void) {
+	const outgoing = real.currentTaskItem?.id
 	real = makeState({
 		currentTaskItem: item(threadId),
 		clineMessages: [row(1, `live ${threadId}`)],
-		paneThreadViews: real.paneThreadViews,
+		paneThreadViews: [
+			...(real.paneThreadViews ?? []).filter(({ id }) => id !== threadId && id !== outgoing),
+			...(outgoing && outgoing !== threadId ? [view(outgoing, `live ${outgoing}`)] : []),
+		],
 	})
 	navStack = [{ kind: "thread", id: threadId }]
 	act(() => {
@@ -173,7 +176,6 @@ beforeEach(() => {
 		},
 	)
 	setUpPanes()
-	forgetLiveThreads()
 	acted = []
 	sent = []
 	navStack = [{ kind: "thread", id: "a" }]
@@ -258,7 +260,7 @@ describe("panes: focus", () => {
 		})
 		expect(acted).toEqual(["b"])
 		expect(within(paneEl("p2")).getByTestId("probe-rows")).toHaveTextContent("live b")
-		// The pane that lost focus shows its thread's last live state.
+		// The state post includes the thread that lost focus.
 		expect(within(paneEl("p1")).getByTestId("probe-rows")).toHaveTextContent("live a")
 	})
 
@@ -382,12 +384,9 @@ describe("pane-scoped state", () => {
 		expect(navigate).toHaveBeenLastCalledWith({ kind: "home" })
 	})
 
-	it("a thread's snapshot: the live state when focused there, else the host's view, else its last live state", () => {
+	it("a thread's snapshot: keeps showing the outgoing thread from the same state post", () => {
 		const live = makeState()
 		expect(threadSnapshot(live, "a")?.clineMessages[0].text).toBe("live a")
-		rememberLiveThread(live)
-		const elsewhere = makeState({ currentTaskItem: item("b") })
-		expect(threadSnapshot(elsewhere, "a")?.clineMessages[0].text).toBe("live a")
 		const withView = makeState({ currentTaskItem: item("b"), paneThreadViews: [view("a", "from host")] })
 		expect(threadSnapshot(withView, "a")?.clineMessages[0].text).toBe("from host")
 	})

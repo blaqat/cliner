@@ -9,7 +9,6 @@ import type { NavLocation } from "@/components/navigation/navHistory"
 import { OneViewContext } from "@/components/oneView/OneViewContext"
 import { ExtensionStateContext, type ExtensionStateContextType, useExtensionState } from "@/context/ExtensionStateContext"
 import { PaneArea } from "./PaneArea"
-import { forgetLiveThreads, rememberLiveThread } from "./PaneScope"
 import { focusPane, getPanesState, registerPaneNavigator, splitPaneAt, syncFocusedPane } from "./paneStore"
 import { setUpPanes } from "./paneTestUtils"
 
@@ -114,7 +113,6 @@ const navigation = (): NavigationHistory => ({
 })
 
 const Harness = () => {
-	rememberLiveThread(real)
 	return (
 		<ExtensionStateContext.Provider value={real}>
 			<NavigationHistoryContext.Provider value={navigation()}>
@@ -149,7 +147,6 @@ beforeEach(() => {
 		},
 	)
 	setUpPanes()
-	forgetLiveThreads()
 	for (const key of Object.keys(mounts)) delete mounts[key]
 	navStack = [{ kind: "thread", id: "a" }]
 	registerPaneNavigator({

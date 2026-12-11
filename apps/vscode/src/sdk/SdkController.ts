@@ -293,7 +293,7 @@ import {
  * Log a stub warning and return undefined.
  */
 /** Transcript windows kept for threads that left focus, at most (4 panes, with room to spare). */
-const MAX_PANE_WINDOWS = 8
+const MAX_PANE_WINDOWS = 4
 
 function stubWarn(name: string): void {
 	Logger.warn(`[SdkController] STUB: ${name} not yet implemented`)
@@ -521,7 +521,6 @@ export class Controller {
 	// Debounces/coalesces postStateToWebview() calls — see StatePostDebouncer.
 	private static readonly STATE_POST_DEBOUNCE_MS = 50
 	private readonly statePostDebouncer: StatePostDebouncer
-	private readonly transcriptWindow = new TranscriptWindow()
 
 	// Bridges SDK events to the webview's gRPC streams.
 	private grpcBridge: WebviewGrpcBridge
@@ -551,19 +550,6 @@ export class Controller {
 			this.taskSessions.delete(previous.taskId)
 		}
 		if (previous?.taskId !== task?.taskId) {
-			// A thread moving between the focused view and a pane keeps the earlier pages it loaded.
-			const outgoing = this.transcriptWindow?.exportFocus()
-			if (previous && outgoing?.threadId === previous.taskId && this.paneWindows) {
-				const window = new TranscriptWindow()
-				window.importFocus(outgoing)
-				this.paneWindows.delete(previous.taskId)
-				this.paneWindows.set(previous.taskId, window)
-				// Kept for threads that go to a pane; watchPaneThreads drops the rest, this bounds them meanwhile.
-				while (this.paneWindows.size > MAX_PANE_WINDOWS) this.paneWindows.delete(this.paneWindows.keys().next().value!)
-			}
-			this.transcriptWindow?.clear()
-			const incoming = task ? this.paneWindows?.get(task.taskId)?.exportFocus() : undefined
-			if (incoming) this.transcriptWindow?.importFocus(incoming)
 			this.checkpointRestoreInput = undefined
 			this.diffEdits?.onFocusChanged()
 		}
@@ -2997,18 +2983,38 @@ export class Controller {
 
 	// ---- Panes: threads shown in panes other than the focused one ----
 
-	/** Threads the webview shows in unfocused panes; each gets the view the focused thread would. */
+	/** Threads in visible panes, including the focused pane. */
 	private watchedPaneThreads = new Set<string>()
-	/** Each pane thread's own transcript window (the focused thread's is {@link transcriptWindow}). */
-	private paneWindows = new Map<string, TranscriptWindow>()
-	/** A pane thread that isn't running, read from disk once per history revision. */
-	private savedPaneViews = new Map<string, { revision: number; view: PaneThreadView }>()
+	private readonly paneWindows = new Map<string, TranscriptWindow>()
+	private readonly paneViews = new Map<
+		string,
+		{ view: PaneThreadView } & ({ revision: number } | { quickKey: string; apiSnapshot?: unknown; nextMessagePick?: string })
+	>()
+
+	/** The same window follows a thread between its pane and the focused chat. */
+	private windowForThread(id: string): TranscriptWindow {
+		let window = this.paneWindows.get(id)
+		if (!window) {
+			window = new TranscriptWindow()
+			this.paneWindows.set(id, window)
+			if (this.paneWindows.size > MAX_PANE_WINDOWS) {
+				const unused = [...this.paneWindows.keys()].find((key) => key !== id && !this.watchedPaneThreads.has(key))
+				const evicted = unused ?? this.paneWindows.keys().next().value
+				if (evicted) {
+					this.paneWindows.delete(evicted)
+					this.paneViews.delete(evicted)
+				}
+			}
+		}
+		return window
+	}
 
 	watchPaneThreads(ids: string[]): void {
 		this.watchedPaneThreads = new Set(ids.filter(Boolean))
-		for (const id of this.paneWindows.keys()) if (!this.watchedPaneThreads.has(id)) this.paneWindows.delete(id)
-		for (const id of this.savedPaneViews.keys()) if (!this.watchedPaneThreads.has(id)) this.savedPaneViews.delete(id)
-		for (const id of this.livePaneViews?.keys() ?? []) if (!this.watchedPaneThreads.has(id)) this.livePaneViews.delete(id)
+		for (const id of this.paneWindows.keys()) {
+			if (id !== this.task?.taskId && !this.watchedPaneThreads.has(id)) this.paneWindows.delete(id)
+		}
+		for (const id of this.paneViews.keys()) if (!this.watchedPaneThreads.has(id)) this.paneViews.delete(id)
 		void this.postStateToWebview()
 	}
 
@@ -3091,18 +3097,12 @@ export class Controller {
 		})
 	}
 
-	/** A live pane thread's last view and the cheap key it was built for: unchanged, it isn't built again. */
-	private livePaneViews = new Map<
-		string,
-		{ quickKey: string; view: PaneThreadView; apiSnapshot?: unknown; nextMessagePick?: string }
-	>()
-
 	private async buildPaneThreadView(id: string, revision: number | undefined): Promise<PaneThreadView | undefined> {
 		const context = this.taskSessions.get(id)
 		const child = this.subagentThreads?.get(id)
 		const live = !!context || !!child
-		const saved = live ? undefined : this.savedPaneViews.get(id)
-		if (saved && saved.revision === revision) return saved.view
+		const cached = this.paneViews.get(id)
+		if (!live && cached && "revision" in cached && cached.revision === revision) return cached.view
 		const liveRows = context?.task.messageStateHandler.getClineMessages()
 		let turnState: TurnState | undefined = context?.turn.get()
 		// A subagent's pending approval or question lives with its parent's run, as in the focused view.
@@ -3126,7 +3126,7 @@ export class Controller {
 					turnState?.phase,
 					turnState?.seq,
 					turnState?.anchorTs,
-					window?.exportFocus()?.beforeTs,
+					window?.beforeTs,
 					decision ? `${decision.id}:${decision.kind}` : "",
 					child ? (this.sessions.sessionStatuses[id] ?? "") : "",
 					pendingSubagentDecisions.map((entry) => `${entry.taskId}:${entry.kind}:${entry.message.ts}`).join(","),
@@ -3136,7 +3136,7 @@ export class Controller {
 					context?.pendingApiSelection ? JSON.stringify(context.pendingApiSelection) : "",
 				].join(":")
 			: ""
-		const previous = live ? this.livePaneViews?.get(id) : undefined
+		const previous = live && cached && "quickKey" in cached ? cached : undefined
 		// A running session's queue isn't in its rows: it's read again while the session runs, and the view
 		// is built again only when the queue, the session's models or the next-message pick changed.
 		const readQueue = (): Promise<QueuedPrompt[]> =>
@@ -3197,13 +3197,8 @@ export class Controller {
 				pendingDecision: decision?.kind,
 			}
 		}
-		let paneWindow = window
-		if (!paneWindow) {
-			paneWindow = new TranscriptWindow()
-			this.paneWindows.set(id, paneWindow)
-		}
+		const paneWindow = this.windowForThread(id)
 		const projected = paneWindow.project(id, rows)
-		// A saved thread's rows are read again on the next history change: keep only the window.
 		if (!live) paneWindow.forgetRows()
 		const queuedPrompts: QueuedPrompt[] = queued ?? (await readQueue())
 		// Best effort: without it the pane shows the window's composer.
@@ -3231,13 +3226,8 @@ export class Controller {
 			composer,
 			pendingSubagentDecisions,
 		}
-		if (live) {
-			this.savedPaneViews.delete(id)
-			this.livePaneViews?.set(id, { quickKey, view, apiSnapshot: session?.apiSnapshot, nextMessagePick })
-		} else {
-			this.livePaneViews?.delete(id)
-			if (revision !== undefined) this.savedPaneViews.set(id, { revision, view })
-		}
+		if (live) this.paneViews.set(id, { quickKey, view, apiSnapshot: session?.apiSnapshot, nextMessagePick })
+		else if (revision !== undefined) this.paneViews.set(id, { revision, view })
 		return view
 	}
 
@@ -7155,7 +7145,7 @@ export class Controller {
 			await this.postStateToWebview(true)
 			return {}
 		}
-		const target = this.transcriptWindow.load(threadId, task.messageStateHandler.getClineMessages(), {
+		const target = this.windowForThread(threadId).load(threadId, task.messageStateHandler.getClineMessages(), {
 			beforeTs,
 			targetTs,
 			link: link && { messageIndex: link.messageIndex, toolCallId: link.toolCallId, block: link.block, text },
@@ -7502,11 +7492,13 @@ export class Controller {
 				child && decision
 					? [...currentRows.filter((message) => message.ts !== decision.message.ts), decision.message]
 					: currentRows
-			return {
+			const next: ExtensionState = {
 				...state,
 				clineMessages: rows,
 				// Optional for unit tests that supply a partial controller.
-				...(snapshotTask && this.transcriptWindow?.project(snapshotTask.taskId, rows)),
+				...(snapshotTask &&
+					this.paneWindows &&
+					this.windowForThread(snapshotTask.taskId).project(snapshotTask.taskId, rows)),
 				...(child
 					? {
 							subagentView: {
@@ -7582,6 +7574,30 @@ export class Controller {
 				stateVersion: minter.nextSeq(),
 				epoch: minter.epoch,
 			}
+			if (focusId && !snapshotSession && !child && revision !== undefined && this.watchedPaneThreads?.has(focusId)) {
+				// A saved thread keeps the projection it already showed when it loses focus.
+				this.paneViews.set(focusId, {
+					revision,
+					view: {
+						id: focusId,
+						key: `focus:${next.stateVersion}`,
+						clineMessages: next.clineMessages,
+						transcriptWindow: next.transcriptWindow,
+						turnState: next.turnState,
+						queuedPrompts: next.queuedPrompts,
+						subagentView: next.subagentView,
+						composer: {
+							mode: next.mode,
+							composerApiSelection: next.composerApiSelection,
+							composerApiConfiguration: next.composerApiConfiguration,
+							composerNextMessageOnly: next.composerNextMessageOnly,
+							focusedSessionModels: next.focusedSessionModels,
+						},
+						pendingSubagentDecisions: next.pendingSubagentDecisions,
+					},
+				})
+			}
+			return next
 		} catch (error) {
 			Logger.error("[SdkController] Failed to get state for webview:", error)
 			throw error

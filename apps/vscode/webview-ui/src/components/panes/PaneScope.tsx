@@ -25,47 +25,11 @@ import {
 
 export { PaneScopeContext, type PaneScopeValue, useIsActivePane, usePaneScope } from "./paneScopeContext"
 
-/** The transcript part of a thread's state: what a pane needs to render the thread's chat. */
-export interface ThreadSnapshot {
-	threadId: string
-	clineMessages: ClineMessage[]
-	transcriptWindow?: ExtensionState["transcriptWindow"]
-	turnState?: ExtensionState["turnState"]
-	queuedPrompts?: ExtensionState["queuedPrompts"]
-	subagentView?: ExtensionState["subagentView"]
-	/**
-	 * The thread's own composer and decision state (its mode, model pick, running models and child
-	 * decisions), from the host's view. Missing: the pane shows the window's.
-	 */
-	composer?: PaneThreadView["composer"]
-	pendingSubagentDecisions?: ExtensionState["pendingSubagentDecisions"]
-}
+type ThreadSnapshot = Omit<PaneThreadView, "key">
 
-/**
- * The last real state seen for each thread. A pane that just lost focus shows this until the
- * host's view of its thread arrives (one state post), so it never flashes empty.
- */
-const lastLive = new Map<string, ThreadSnapshot>()
-const LAST_LIVE_LIMIT = 8
-
-export function rememberLiveThread(state: ExtensionStateContextType): void {
-	const id = state.currentTaskItem?.id
-	if (!id) return
-	const previous = lastLive.get(id)
-	if (previous?.clineMessages === state.clineMessages && previous.turnState === state.turnState) return
-	lastLive.delete(id)
-	lastLive.set(id, liveSnapshot(state, id))
-	while (lastLive.size > LAST_LIVE_LIMIT) lastLive.delete(lastLive.keys().next().value as string)
-}
-
-/** Tests only. */
-export function forgetLiveThreads(): void {
-	lastLive.clear()
-}
-
-function liveSnapshot(state: ExtensionStateContextType, threadId: string): ThreadSnapshot {
+function liveSnapshot(state: ExtensionStateContextType, id: string): ThreadSnapshot {
 	return {
-		threadId,
+		id,
 		clineMessages: state.clineMessages,
 		transcriptWindow: state.transcriptWindow,
 		turnState: state.turnState,
@@ -82,27 +46,11 @@ function liveSnapshot(state: ExtensionStateContextType, threadId: string): Threa
 	}
 }
 
-function viewSnapshot(view: PaneThreadView): ThreadSnapshot {
-	return {
-		threadId: view.id,
-		clineMessages: view.clineMessages,
-		transcriptWindow: view.transcriptWindow,
-		turnState: view.turnState,
-		queuedPrompts: view.queuedPrompts,
-		subagentView: view.subagentView,
-		composer: view.composer,
-		pendingSubagentDecisions: view.pendingSubagentDecisions,
-	}
-}
-
-/**
- * A thread's transcript for a pane that doesn't show the live state: the live state itself when
- * the focused view has the same thread, else the host's view of it, else the last live state.
- */
+/** The thread displayed in a pane, taken from the current state post. */
 export function threadSnapshot(state: ExtensionStateContextType, threadId: string): ThreadSnapshot | undefined {
-	if (state.currentTaskItem?.id === threadId) return liveSnapshot(state, threadId)
-	const view = state.paneThreadViews?.find((entry) => entry.id === threadId)
-	return view ? viewSnapshot(view) : lastLive.get(threadId)
+	return state.currentTaskItem?.id === threadId
+		? liveSnapshot(state, threadId)
+		: state.paneThreadViews?.find((view) => view.id === threadId)
 }
 
 const NO_MESSAGES: ClineMessage[] = []
@@ -114,7 +62,7 @@ export function sameSnapshot(a: ThreadSnapshot | undefined, b: ThreadSnapshot | 
 	if (a === b) return true
 	if (!a || !b) return false
 	return (
-		a.threadId === b.threadId &&
+		a.id === b.id &&
 		a.clineMessages === b.clineMessages &&
 		a.transcriptWindow === b.transcriptWindow &&
 		a.turnState === b.turnState &&
