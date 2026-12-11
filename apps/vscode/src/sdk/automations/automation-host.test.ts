@@ -74,7 +74,9 @@ describe("AutomationsHost across windows", () => {
 	let root: string
 	const hosts: AutomationsHost[] = []
 	const stoppedThreads: string[] = []
-	const makeWindow = (options: { leaseStaleMs?: number; leaseConfirmMs?: number } = {}): AutomationsHost => {
+	const makeWindow = (
+		options: { leaseStaleMs?: number; leaseConfirmMs?: number; now?: () => number; monotonic?: () => number } = {},
+	): AutomationsHost => {
 		let n = 0
 		const window = hosts.length
 		const host: AutomationsHost = new AutomationsHost({
@@ -223,8 +225,8 @@ describe("AutomationsHost across windows", () => {
 		const saved = await a.store.save(ticketToPr(), "workspace")
 		const run = await a.start("ticket-to-pr", { ticket: "A-3" }, { fingerprint: saved.fingerprint })
 		await settle(a)
-		const b = makeWindow({ leaseStaleMs: 1, leaseConfirmMs: 0 })
-		await new Promise((resolve) => setTimeout(resolve, 20))
+		await ageLeases()
+		const b = makeWindow({ leaseConfirmMs: 0 })
 		await b.runner.load()
 		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("stopped")
 	})
@@ -236,21 +238,22 @@ describe("AutomationsHost across windows", () => {
 		await settle(a)
 		// The machine slept: the wall clock moved on, A's next beat hasn't come yet.
 		await ageLeases()
-		const b = makeWindow({ leaseConfirmMs: 80 })
+		let mono = 1_000
+		const b = makeWindow({ leaseConfirmMs: 80, monotonic: () => mono })
 		await b.runner.load()
 		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("running")
 		// A beats again within the wait: still A's.
 		const lease = path.join(root, "storage", "automation-runs", ".owners")
 		const [owner] = await fs.readdir(lease)
 		await fs.writeFile(path.join(lease, owner), String(Date.now()))
-		await new Promise((resolve) => setTimeout(resolve, 100))
+		mono += 100
 		await b.refresh()
 		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("running")
 		// A never beats again: B takes over once the lease stayed stale for the wait.
 		await ageLeases()
 		await b.refresh()
 		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("running")
-		await new Promise((resolve) => setTimeout(resolve, 100))
+		mono += 100
 		await b.refresh()
 		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("stopped")
 	})
@@ -265,6 +268,7 @@ describe("AutomationsHost across windows", () => {
 		await ageLeases()
 		const b = makeWindow({ leaseConfirmMs: 0 })
 		await b.runner.load()
+		await settle(b)
 		expect(b.runner.list().find((entry) => entry.id === run.id)?.status).toBe("stopped")
 		// A wakes and writes: it finds the run taken and stops it here instead of writing over B's.
 		await a.runner.markSeen(run.id)

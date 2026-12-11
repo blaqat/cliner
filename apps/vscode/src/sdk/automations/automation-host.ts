@@ -20,6 +20,10 @@ export interface AutomationsHostDeps
 	leaseStaleMs?: number
 	/** How long a stale lease must stay stale before a takeover; tests shorten it. */
 	leaseConfirmMs?: number
+	/** Optional wall clock for deterministic lease tests. */
+	now?: () => number
+	/** Optional monotonic clock for deterministic lease confirmation tests. */
+	monotonic?: () => number
 }
 
 /** The automation store and runner for one extension. */
@@ -32,6 +36,8 @@ export class AutomationsHost {
 		const files = new AutomationRunFiles(deps.getStorageDir, randomUUID(), {
 			leaseStaleMs: deps.leaseStaleMs,
 			leaseConfirmMs: deps.leaseConfirmMs,
+			now: deps.now,
+			monotonic: deps.monotonic,
 		})
 		this.files = files
 		this.store = new AutomationStore({

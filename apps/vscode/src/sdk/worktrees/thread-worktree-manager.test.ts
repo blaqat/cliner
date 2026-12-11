@@ -726,14 +726,15 @@ it("serializes separate processes and recovers dead lock owners", async () => {
 	await release()
 }, 60_000)
 it("refreshes a session lease and recovers a dead owner", async () => {
-	const release = await manager.acquireSessionLease("heartbeat")
+	const fastManager = new ThreadWorktreeManager(storage, () => [], 50)
+	const release = await fastManager.acquireSessionLease("heartbeat")
 	const files = await fs.readdir(path.join(storage, "leases"))
 	const file = path.join(storage, "leases", files[0])
 	const before = JSON.parse(await fs.readFile(file, "utf8"))
 	try {
 		await vi.waitFor(
 			async () => expect(JSON.parse(await fs.readFile(file, "utf8")).timestamp).toBeGreaterThan(before.timestamp),
-			{ timeout: 10_000, interval: 100 },
+			{ timeout: 5_000, interval: 20 },
 		)
 	} finally {
 		await release()
@@ -763,14 +764,15 @@ for (const mode of ["git", "mm"] as const) {
 }
 
 it("renews and releases leases while a long mutation holds the global lock", async () => {
-	const release = await manager.acquireSessionLease("renewal")
+	const fastManager = new ThreadWorktreeManager(storage, () => [], 50)
+	const release = await fastManager.acquireSessionLease("renewal")
 	const file = path.join(storage, "leases", (await fs.readdir(path.join(storage, "leases")))[0])
 	const before = JSON.parse(await fs.readFile(file, "utf8"))
 	const unlock = await storageLock(storage)
 	try {
 		await vi.waitFor(
 			async () => expect(JSON.parse(await fs.readFile(file, "utf8")).timestamp).toBeGreaterThan(before.timestamp),
-			{ timeout: 10_000 },
+			{ timeout: 5_000, interval: 20 },
 		)
 		await release()
 		expect(await fs.readdir(path.join(storage, "leases"))).toEqual([])
