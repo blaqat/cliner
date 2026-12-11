@@ -74,7 +74,6 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 				heading: "Chat",
 				notes: [
 					"Each response ends with the files it changed, with lines added and removed. Click one for its diff, or Open all",
-					"Prompts sent in Ask are yellow; Act prompts stay blue",
 					"Panes: up to 4 side by side or stacked, each with its own thread, task or note page. The focused pane has a border; the others stay live, and clicking into one (or sending, or approving there) focuses it. Drag a pane's header to move it, or use its ⋯ menu",
 					"Open in new pane is on the right-click menu of threads, tabs, tasks, subagents and notes. Settings › Layout can open /side in a new pane",
 					"The pinned prompt at the top is the prompt of the reply you're reading, shown with its markdown",

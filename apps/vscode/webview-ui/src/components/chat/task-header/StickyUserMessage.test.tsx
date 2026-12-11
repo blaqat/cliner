@@ -44,16 +44,10 @@ describe("StickyUserMessage", () => {
 		expect([...chips].map((chip) => chip.textContent)).toEqual(["/newtask", "@/src/a.ts"])
 	})
 
-	it("is yellow for a prompt sent in Ask and the badge blue otherwise", () => {
+	it("is the badge blue whatever mode the prompt was sent in", () => {
 		const { rerender } = render(<StickyUserMessage isVisible lastUserMessage={message({ sentMode: "plan" })} />)
-		const pin = screen.getByTestId("sticky-user-message")
-		expect(pin.dataset.sentMode).toBe("plan")
-		expect(pin.style.backgroundColor).toBe("var(--vscode-activityWarningBadge-background)")
-		expect(pin.style.getPropertyValue("--color-badge-foreground")).toBe("var(--vscode-activityWarningBadge-foreground)")
-
-		rerender(<StickyUserMessage isVisible lastUserMessage={message({ ts: 2, sentMode: "act" })} />)
 		expect(screen.getByTestId("sticky-user-message").style.backgroundColor).toBe("var(--vscode-badge-background)")
-		rerender(<StickyUserMessage isVisible lastUserMessage={message({ ts: 3 })} />)
+		rerender(<StickyUserMessage isVisible lastUserMessage={message({ ts: 2, sentMode: "act" })} />)
 		expect(screen.getByTestId("sticky-user-message").style.backgroundColor).toBe("var(--vscode-badge-background)")
 	})
 
