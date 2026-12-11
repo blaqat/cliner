@@ -12,7 +12,7 @@ import {
 	ToggleWorkflowRequest,
 } from "@shared/proto/cline/file"
 import { VSCodeLink } from "@vscode/webview-ui-toolkit/react"
-import React, { useCallback, useEffect, useLayoutEffect, useMemo, useState } from "react"
+import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react"
 import styled from "styled-components"
 import { AutomationBuilder } from "@/components/automations/AutomationBuilder"
 import AutomationsPanel from "@/components/automations/AutomationsPanel"
@@ -176,7 +176,10 @@ const ClineRulesPanel: React.FC<{
 		setLocalWorkflowToggles,
 		setLocalAgentsRulesToggles,
 	])
-	useEffect(() => refreshRulesFromDisk(), [refreshRulesFromDisk])
+	// Once per opening. Its answer sets state, so a refresh that ran whenever the callback changed
+	// started the next one: a request loop that re-rendered every pane while the panel stayed open.
+	const refreshOnOpen = useRef(refreshRulesFromDisk)
+	useEffect(() => refreshOnOpen.current(), [])
 
 	// Refresh hooks when hooks tab becomes visible
 	useEffect(() => {

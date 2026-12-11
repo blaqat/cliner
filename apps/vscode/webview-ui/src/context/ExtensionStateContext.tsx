@@ -1109,6 +1109,30 @@ export const ExtensionStateContextProvider: React.FC<{
 		refreshLiteLlmModels,
 	])
 
+	// Stable setters: effects that list one in their dependencies (the Rules panel's refresh) must not
+	// run again on every render, or each refresh's answer starts the next one.
+	const toggleSetters = useMemo(() => {
+		const toggles =
+			<K extends keyof ExtensionState>(key: K) =>
+			(value: ExtensionState[K]) =>
+				setState((prevState) => ({ ...prevState, [key]: value }))
+		return {
+			setGlobalClineRulesToggles: toggles("globalClineRulesToggles"),
+			setLocalClineRulesToggles: toggles("localClineRulesToggles"),
+			setLocalCursorRulesToggles: toggles("localCursorRulesToggles"),
+			setLocalWindsurfRulesToggles: toggles("localWindsurfRulesToggles"),
+			setLocalAgentsRulesToggles: toggles("localAgentsRulesToggles"),
+			setLocalWorkflowToggles: toggles("localWorkflowToggles"),
+			setGlobalWorkflowToggles: toggles("globalWorkflowToggles"),
+			setGlobalSkillsToggles: toggles("globalSkillsToggles"),
+			setLocalSkillsToggles: toggles("localSkillsToggles"),
+			setRemoteRulesToggles: toggles("remoteRulesToggles"),
+			setRemoteWorkflowToggles: toggles("remoteWorkflowToggles"),
+			setShouldShowAnnouncement: toggles("shouldShowAnnouncement"),
+			setUserInfo: (userInfo?: UserInfo) => setState((prevState) => ({ ...prevState, userInfo })),
+		}
+	}, [])
+
 	const contextValue: ExtensionStateContextType = {
 		...state,
 		taskHistory: optimisticHistory,
@@ -1187,11 +1211,6 @@ export const ExtensionStateContextProvider: React.FC<{
 		setOnboardingModels,
 		startProviderModelsRequest,
 		applyProviderModelsResponse,
-		setShouldShowAnnouncement: (value) =>
-			setState((prevState) => ({
-				...prevState,
-				shouldShowAnnouncement: value,
-			})),
 		setMcpServers,
 		setRequestyModels,
 		setGroqModels,
@@ -1200,68 +1219,13 @@ export const ExtensionStateContextProvider: React.FC<{
 		setShowMarketplace,
 		setShowMcp,
 		closeMcpView,
-		setGlobalClineRulesToggles: (toggles) =>
-			setState((prevState) => ({
-				...prevState,
-				globalClineRulesToggles: toggles,
-			})),
-		setLocalClineRulesToggles: (toggles) =>
-			setState((prevState) => ({
-				...prevState,
-				localClineRulesToggles: toggles,
-			})),
-		setLocalCursorRulesToggles: (toggles) =>
-			setState((prevState) => ({
-				...prevState,
-				localCursorRulesToggles: toggles,
-			})),
-		setLocalWindsurfRulesToggles: (toggles) =>
-			setState((prevState) => ({
-				...prevState,
-				localWindsurfRulesToggles: toggles,
-			})),
-		setLocalAgentsRulesToggles: (toggles) =>
-			setState((prevState) => ({
-				...prevState,
-				localAgentsRulesToggles: toggles,
-			})),
-		setLocalWorkflowToggles: (toggles) =>
-			setState((prevState) => ({
-				...prevState,
-				localWorkflowToggles: toggles,
-			})),
-		setGlobalWorkflowToggles: (toggles) =>
-			setState((prevState) => ({
-				...prevState,
-				globalWorkflowToggles: toggles,
-			})),
-		setGlobalSkillsToggles: (toggles) =>
-			setState((prevState) => ({
-				...prevState,
-				globalSkillsToggles: toggles,
-			})),
-		setLocalSkillsToggles: (toggles) =>
-			setState((prevState) => ({
-				...prevState,
-				localSkillsToggles: toggles,
-			})),
-		setRemoteRulesToggles: (toggles) =>
-			setState((prevState) => ({
-				...prevState,
-				remoteRulesToggles: toggles,
-			})),
-		setRemoteWorkflowToggles: (toggles) =>
-			setState((prevState) => ({
-				...prevState,
-				remoteWorkflowToggles: toggles,
-			})),
+		...toggleSetters,
 		setMcpTab,
 		setTotalTasksSize,
 		refreshOpenRouterModels,
 		refreshVercelAiGatewayModels,
 		refreshHicapModels,
 		refreshLiteLlmModels,
-		setUserInfo: (userInfo?: UserInfo) => setState((prevState) => ({ ...prevState, userInfo })),
 		expandTaskHeader,
 		setExpandTaskHeader,
 	}

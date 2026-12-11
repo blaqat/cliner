@@ -198,3 +198,41 @@ it("applies everything but the transcript from a post whose epoch is behind", as
 	expect(state.epoch).toBe(6)
 	cleanup()
 })
+
+it("keeps the rules and workflow toggle setters across renders, so effects that use them don't run again (round 18)", async () => {
+	let state: any
+	const Probe = () => {
+		state = useExtensionState()
+		return null
+	}
+	const view = render(
+		<ExtensionStateContextProvider>
+			<Probe />
+		</ExtensionStateContextProvider>,
+	)
+	try {
+		const setters = [
+			"setGlobalClineRulesToggles",
+			"setLocalClineRulesToggles",
+			"setLocalCursorRulesToggles",
+			"setLocalWindsurfRulesToggles",
+			"setLocalAgentsRulesToggles",
+			"setLocalWorkflowToggles",
+			"setGlobalWorkflowToggles",
+			"setGlobalSkillsToggles",
+			"setLocalSkillsToggles",
+			"setRemoteRulesToggles",
+			"setRemoteWorkflowToggles",
+			"setShouldShowAnnouncement",
+			"setUserInfo",
+		]
+		const before = Object.fromEntries(setters.map((name) => [name, state[name]]))
+		act(() => state.setGlobalClineRulesToggles({ "/rules/a.md": true }))
+		expect(state.globalClineRulesToggles).toEqual({ "/rules/a.md": true })
+		await act(async () => h.receive({ stateJson: JSON.stringify({ ...state, version: "test", welcomeViewCompleted: true }) }))
+		for (const name of setters) expect(state[name], name).toBe(before[name])
+	} finally {
+		view.unmount()
+		cleanup()
+	}
+})
