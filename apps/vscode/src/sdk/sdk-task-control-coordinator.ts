@@ -2,7 +2,6 @@ import type { ComposerProvenance } from "@shared/composer-provenance"
 import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { Logger } from "@/shared/services/Logger"
-import type { OpenTiming } from "./open-timings"
 import { openedTranscript } from "./opened-transcript"
 import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
@@ -220,16 +219,16 @@ export class SdkTaskControlCoordinator {
 	 * A superseded call still returns the item (the lookup succeeded); it just
 	 * skips mutating the task view.
 	 */
-	async showTaskWithId(taskId: string, timing?: OpenTiming): Promise<HistoryItem | undefined> {
+	async showTaskWithId(taskId: string): Promise<HistoryItem | undefined> {
 		this.openingTasks++
 		try {
-			return await this.openTask(taskId, timing)
+			return await this.openTask(taskId)
 		} finally {
 			this.openingTasks--
 		}
 	}
 
-	private async openTask(taskId: string, timing?: OpenTiming): Promise<HistoryItem | undefined> {
+	private async openTask(taskId: string): Promise<HistoryItem | undefined> {
 		this.options.sessions.assertTaskAvailable?.(taskId)
 		const generation = ++this.taskViewGeneration
 		const isSuperseded = (): boolean => {
@@ -261,7 +260,6 @@ export class SdkTaskControlCoordinator {
 		}
 
 		// A superseded request must not change the focus selected by a newer request.
-		timing?.step("lookup")
 		if (isSuperseded()) {
 			return historyItem
 		}
@@ -269,23 +267,18 @@ export class SdkTaskControlCoordinator {
 		const initialItem = historyItem
 		await this.options.rebuilds.runTaskTransition(async () => {
 			try {
-				timing?.step("wait")
 				if (isSuperseded()) return historyItem
 				await this.options.clearTaskSettings()
-				timing?.step("settings")
 				if (isSuperseded()) return historyItem
 				if (this.options.focusLiveTask?.(taskId, initialItem)) {
 					await this.options.refreshLiveTask?.(taskId)
-					timing?.step("live")
 					if (isSuperseded()) return historyItem
 					await this.options.postStateToWebview(!(initialItem.isStashed || initialItem.stashedAt))
-					timing?.step("post")
 					return historyItem
 				}
 				// Load messages before installing the new task proxy so any concurrent
 				// postStateToWebview() caller never sees the new id with empty messages.
 				const data = await this.options.taskHistory.getTaskOpenData(taskId, initialItem, isSuperseded)
-				timing?.step("read", data ? `${data.rawMessages.length} rows` : undefined)
 				if (isSuperseded()) return historyItem
 				if (!data) {
 					historyItem = undefined
@@ -315,7 +308,6 @@ export class SdkTaskControlCoordinator {
 					this.options.applyTaskApiSelection?.(historyItem, taskMode)
 				}
 				this.options.setTask(task)
-				timing?.step("install")
 
 				// The webview renders footer buttons from the authoritative TurnState, so without
 				// this the phase left over from the previous context (often "idle")
@@ -332,7 +324,6 @@ export class SdkTaskControlCoordinator {
 				// A newer selection is waiting to run and will post its own state; sending this one would
 				// only delay it.
 				if (isSuperseded()) {
-					timing?.step("superseded")
 					return undefined
 				}
 
@@ -340,7 +331,6 @@ export class SdkTaskControlCoordinator {
 				// each historical message through the partial-message stream one-by-one; for
 				// long tasks that serial loop can dominate history-open latency.
 				await this.options.postStateToWebview(!(historyItem.isStashed || historyItem.stashedAt))
-				timing?.step("post")
 				Logger.log(`[SdkController] Showing task: ${taskId}`)
 			} catch (error) {
 				if (!isSuperseded()) {

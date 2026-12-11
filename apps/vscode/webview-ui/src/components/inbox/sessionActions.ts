@@ -1,12 +1,10 @@
 import { StringRequest } from "@shared/proto/cline/common"
 import { RenameTaskRequest, StopSubagentRequest, TaskSettledRequest } from "@shared/proto/cline/task"
 import { TaskServiceClient } from "@/services/grpc-client"
-import { noteOpenClicked } from "@/utils/openTimings"
 import { beginHistoryPatch } from "./optimisticHistory"
 
 /** Focuses a task (history or live session) without stopping the one that was focused. */
 export function openTask(taskId: string): Promise<void> {
-	noteOpenClicked(taskId)
 	document.dispatchEvent(new CustomEvent("cline:open-thread", { detail: taskId }))
 	return TaskServiceClient.showTaskWithId(StringRequest.create({ value: taskId })).then(
 		() => undefined,

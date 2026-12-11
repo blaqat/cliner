@@ -21,7 +21,6 @@ import {
 } from "@/components/inbox/optimisticHistory"
 import { openTopBarPanel } from "@/components/topbar/topBarPanels"
 import { dismissMenus } from "@/utils/dismissMenus"
-import { noteStateArrived } from "@/utils/openTimings"
 import {
 	type ModelInfo,
 	openRouterDefaultModelId,
@@ -613,13 +612,7 @@ export const ExtensionStateContextProvider: React.FC<{
 			apply: (response, fresh) => {
 				if (!response.stateJson) return
 				try {
-					const parseStart = performance.now()
 					const stateData = parseWebviewState(response)
-					noteStateArrived(
-						stateData.currentTaskItem?.id,
-						typeof response.stateJson === "string" ? response.stateJson.length : response.stateJson.byteLength,
-						performance.now() - parseStart,
-					)
 					applyPost(stateData, fresh)
 				} catch (error) {
 					console.error("Error parsing state JSON:", error)

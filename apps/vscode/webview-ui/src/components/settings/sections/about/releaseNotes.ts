@@ -67,7 +67,6 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"Switching threads no longer re-reads your whole history or waits for git, which was slow on Windows",
 					"Long threads open at their latest messages with Load earlier messages at the top. Costs, the minimap and jumps still cover the whole thread",
 					"Settling or stashing a whole task is instant, and ＋ always takes you home at once",
-					"Settings › About › Copy open timings copies how long recent thread switches took, for a bug report",
 				],
 			},
 			{
