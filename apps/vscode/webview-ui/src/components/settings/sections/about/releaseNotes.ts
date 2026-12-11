@@ -27,7 +27,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "test builds fork.64–89",
+		builds: "test builds fork.64–90",
 		date: "2026-12-10",
 		features: [
 			{
@@ -170,6 +170,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"⌘S (stash) and ⌘K (search) work while the composer has focus",
 					"Switching panes no longer sends a task page Home, blanks a pane, or swaps a subagent pane's look; an open Rules & workflows panel no longer keeps every pane re-rendering",
 					"Switching panes sends only what changed (about 6 KB instead of 1.8 MB) and redraws only the two panes involved",
+					"Panes on task threads that proposed or wrote notes no longer flash when you click between them",
 					"A prompt you send after switching Ask/Act no longer comes back into the composer, and quotes and message tags go along when the switch sends it",
 					"Azure keys reach the model list and connection test, and API Management keys can go in their own header",
 					"A reply that comes back as reasoning only is asked for its answer once, then explained instead of ending silently",
