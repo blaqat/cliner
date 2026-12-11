@@ -276,9 +276,7 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 		// Mode doesn't apply in an automation thread (it never talks to a model), so the composer isn't tinted by it.
 		const tintMode = automationThread ? "act" : mode
 		const automationThreadClosed =
-			automationThreadState?.kind === "ended" ||
-			automationThreadState?.kind === "unknown" ||
-			automationThreadState?.kind === "elsewhere"
+			automationThreadState?.kind === "ended" || automationThreadState?.kind === "unknown"
 				? automationThreadState.reason
 				: undefined
 		const automationSendError = useAutomationSendError(automationThread ? currentTaskItem?.id : undefined)
@@ -2014,13 +2012,11 @@ const ChatTextArea = forwardRef<HTMLTextAreaElement, ChatTextAreaProps>(
 										? "Add context for this run (optional): notes, @files, images"
 										: automationThreadState && "placeholder" in automationThreadState
 											? automationThreadState.placeholder
-											: automationThreadState?.kind === "elsewhere"
-												? "Running in another VS Code window"
-												: automationThreadState?.kind === "unknown"
-													? "This automation's run isn't loaded"
-													: automationThreadClosed
-														? "This automation has ended"
-														: placeholderText
+											: automationThreadState?.kind === "unknown"
+												? "This automation's run isn't loaded"
+												: automationThreadClosed
+													? "This automation has ended"
+													: placeholderText
 							}
 							ref={(el) => {
 								if (typeof ref === "function") {

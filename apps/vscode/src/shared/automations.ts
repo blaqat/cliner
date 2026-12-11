@@ -731,16 +731,7 @@ export interface AutomationRun {
 	output?: string
 	/** When the user last opened the automation thread; a failure after this is unseen. */
 	seenAt?: number
-	/**
-	 * Wire only: another open VS Code window is running (or holds paused) this run, so this window can only
-	 * watch it. Never saved.
-	 */
-	elsewhere?: boolean
 }
-
-/** Why a run's controls are off in a window that doesn't own it. */
-export const RUN_ELSEWHERE_REASON =
-	"Running in another VS Code window. Answer, pause or stop it there; if that window closed, it's yours again within a minute."
 
 export interface AutomationRunContext {
 	text: string

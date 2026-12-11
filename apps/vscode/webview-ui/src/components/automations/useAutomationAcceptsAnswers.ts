@@ -3,8 +3,7 @@ import { useAutomationRuns } from "@/hooks/useAutomationRuns"
 import { automationComposerState, runForAutomationThread } from "./automationRunView"
 
 /**
- * Whether an automation thread takes an answer to its question now: not while it's paused (Resume first),
- * ended, or run by another window. Any other thread always does.
+ * Automation threads accept answers while waiting on a question. Other threads use their usual controls.
  */
 export function useAutomationAcceptsAnswers(item: HistoryItem | undefined): boolean {
 	const runs = useAutomationRuns(!!item?.automation)

@@ -216,7 +216,7 @@ export const ChatRowContent = memo(
 		} = useExtensionState()
 		// Cloud tasks edit files inside the sandbox: there is no local editor to
 		// preview in, so diffs render inline, and no local workspace to checkpoint.
-		// An automation thread's question can't be answered while its run is paused, ended or in another window.
+		// An automation thread's question can't be answered while its run is paused or after it ends.
 		const automationAcceptsAnswers = useAutomationAcceptsAnswers(currentTaskItem)
 		const backgroundEditEnabled = backgroundEditSetting || !!currentCloudTask
 		const enableCheckpointsSetting = checkpointsSetting && !currentCloudTask

@@ -1,6 +1,5 @@
-import { randomUUID } from "node:crypto"
 import path from "node:path"
-import { type AutomationProblem, type AutomationRun, isActiveRun, stepsForRun } from "@shared/automations"
+import { type AutomationProblem, type AutomationRun, stepsForRun } from "@shared/automations"
 import { AutomationRunFiles } from "./automation-run-files"
 import {
 	AutomationRunner,
@@ -10,16 +9,11 @@ import {
 } from "./automation-runner"
 import { AutomationStore } from "./automation-store"
 
-export interface AutomationsHostDeps
-	extends Omit<AutomationRunnerDeps, "load" | "save" | "onChange" | "claim" | "ownedElsewhere"> {
+export interface AutomationsHostDeps extends Omit<AutomationRunnerDeps, "load" | "save" | "onChange"> {
 	getWorkspaceRoot: () => string | undefined
-	/** Extension storage: trust fingerprints and run history live here, never in the repo. Every window shares it. */
+	/** Extension storage holds trust fingerprints and run history. */
 	getStorageDir: () => string
 	onRunsChanged: (runs: readonly AutomationRun[]) => void
-	/** How long another window's lease lasts without a beat; tests shorten it. */
-	leaseStaleMs?: number
-	/** How long a stale lease must stay stale before a takeover; tests shorten it. */
-	leaseConfirmMs?: number
 }
 
 /** The automation store and runner for one extension. */
@@ -29,30 +23,15 @@ export class AutomationsHost {
 
 	constructor(deps: AutomationsHostDeps) {
 		this.precheck = deps.precheck
-		const files = new AutomationRunFiles(deps.getStorageDir, randomUUID(), {
-			leaseStaleMs: deps.leaseStaleMs,
-			leaseConfirmMs: deps.leaseConfirmMs,
-		})
-		this.files = files
+		const files = new AutomationRunFiles(deps.getStorageDir)
 		this.store = new AutomationStore({
 			getWorkspaceRoot: deps.getWorkspaceRoot,
 			getTrustFile: () => path.join(deps.getStorageDir(), "automation-trust.json"),
 		})
-		this.onRunsChanged = deps.onRunsChanged
 		this.runner = new AutomationRunner({
 			...deps,
-			onChange: (runs) => {
-				deps.onRunsChanged(this.marked(runs))
-				this.checkOwnership()
-			},
-			load: async () => {
-				const runs = await files.readAll()
-				// From now on, follow what other windows write.
-				files.watch(() => void this.refresh())
-				// Once the runner holds these runs, find the ones another window owns.
-				setTimeout(() => this.checkOwnership(), 0)
-				return runs
-			},
+			onChange: deps.onRunsChanged,
+			load: () => files.readAll(),
 			save: (runs) => {
 				// One write at a time, and only the newest runs: changes come in bursts while threads stream.
 				// Every caller whose runs a write takes gets that write's result.
@@ -63,66 +42,16 @@ export class AutomationsHost {
 						const next = this.pendingRuns
 						this.pendingRuns = undefined
 						if (!next) return
-						const { merged, removed, lost } = await files.save(next, (id) => this.runner.isLocal(id))
-						if (lost.length) await this.runner.lose(lost)
-						if (merged.length || removed.length) await this.runner.absorb(merged, removed)
+						await files.save(next)
 					})
 					this.pendingWrite = write
 					this.writing = write.catch(() => {})
 				}
 				return this.pendingWrite
 			},
-			ownedElsewhere: (runId, options) => files.ownedElsewhere(runId, options),
-			claim: (runId) => files.claim(runId),
 		})
 	}
 
-	private readonly files: AutomationRunFiles
-	private readonly onRunsChanged: (runs: readonly AutomationRun[]) => void
-	/** Active runs another open window owns, as last checked. */
-	private elsewhere = new Set<string>()
-	private ownershipCheck: Promise<void> | undefined
-	private ownershipAgain = false
-
-	/** The runs as the webview sees them: ones another open window owns are marked, so their controls are off. */
-	runsForWebview(): readonly AutomationRun[] {
-		return this.marked(this.runner.list())
-	}
-
-	private marked(runs: readonly AutomationRun[]): readonly AutomationRun[] {
-		if (!this.elsewhere.size) return runs
-		return runs.map((run) =>
-			this.elsewhere.has(run.id) && isActiveRun(run) && !this.runner.isLocal(run.id) ? { ...run, elsewhere: true } : run,
-		)
-	}
-
-	/** Re-checks which active runs another window owns (file reads), and republishes when that changed. */
-	private checkOwnership(): void {
-		if (this.ownershipCheck) {
-			this.ownershipAgain = true
-			return
-		}
-		this.ownershipCheck = (async () => {
-			do {
-				this.ownershipAgain = false
-				const next = new Set<string>()
-				for (const run of this.runner.list()) {
-					if (!isActiveRun(run) || this.runner.isLocal(run.id)) continue
-					if (await this.files.ownedElsewhere(run.id, { includePaused: true }).catch(() => false)) next.add(run.id)
-				}
-				const changed = next.size !== this.elsewhere.size || [...next].some((id) => !this.elsewhere.has(id))
-				this.elsewhere = next
-				if (changed) this.onRunsChanged(this.marked(this.runner.list()))
-			} while (this.ownershipAgain)
-		})().finally(() => {
-			this.ownershipCheck = undefined
-		})
-	}
-
-	/** Resolves once the latest ownership check is done (tests). */
-	async ownershipChecked(): Promise<void> {
-		while (this.ownershipCheck) await this.ownershipCheck
-	}
 	private writing: Promise<void> = Promise.resolve()
 	private pendingWrite: Promise<void> | undefined
 	private pendingRuns: readonly StoredAutomationRun[] | undefined
@@ -131,27 +60,6 @@ export class AutomationsHost {
 	/** Resolves once the newest runs are on disk. */
 	flushed(): Promise<void> {
 		return this.writing
-	}
-
-	/** Takes in what other windows changed. Queued with this window's writes, so neither sees half of the other. */
-	refresh(): Promise<void> {
-		const read = this.writing.then(async () => {
-			const { changed, removed, lost } = await this.files.refresh((id) => this.runner.isLocal(id))
-			if (lost.length) await this.runner.lose(lost)
-			if (changed.length || removed.length) await this.runner.absorb(changed, removed)
-			else await this.runner.recover()
-			// An owner can go away without any run file changing (its window crashed while a run was paused):
-			// check again on every refresh, so a run another window no longer holds stops looking held.
-			this.checkOwnership()
-		})
-		this.writing = read.catch(() => {})
-		return read
-	}
-
-	/** This window is closing: its runs are written, and other windows may take them over. */
-	async dispose(): Promise<void> {
-		await this.writing
-		await this.files.dispose()
 	}
 
 	/**

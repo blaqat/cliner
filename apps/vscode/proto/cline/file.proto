@@ -90,7 +90,6 @@ service FileService {
 
   // Deletes an existing skill directory
   rpc deleteSkillFile(DeleteSkillRequest) returns (SkillsToggles);
-
 }
 
 // Response for refreshRules operation

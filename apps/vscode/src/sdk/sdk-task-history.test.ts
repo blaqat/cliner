@@ -313,7 +313,7 @@ describe("SdkTaskHistory", () => {
 		expect(deleteSession.mock.calls.flat()).toEqual(["old-step", "root"])
 	})
 
-	it("leaves an automation another window holds, with its steps, and deletes the rest of a selection", async () => {
+	it("skips an automation already being deleted and leaves its steps intact", async () => {
 		const stopAutomationForDeletion = vi.fn(async () => () => {})
 		const { history, deleteSession } = makeHistory(
 			[
@@ -330,27 +330,27 @@ describe("SdkTaskHistory", () => {
 			{
 				stopAutomationForDeletion,
 				automationDeletionBlocked: async (runId) =>
-					runId === "held-run" ? "This automation is running or paused in another VS Code window." : undefined,
+					runId === "held-run" ? "That run is already being deleted." : undefined,
 			},
 		)
 		const left: string[][] = []
 		expect(await history.deleteAllTaskHistory({ onLeft: (ids) => left.push(ids) })).toBe(2)
-		// Nothing of the held run was stopped, and the one it held didn't stop the others.
+		// The overlapping delete handles the held run and its steps.
 		expect(stopAutomationForDeletion.mock.calls.flat()).toEqual(["free-run"])
 		expect(deleteSession.mock.calls.flat().sort()).toEqual(["free", "plain"])
 		expect(left).toEqual([["held", "held-step"]])
 	})
 
-	it("says why when the only automation asked for is held by another window", async () => {
+	it("reports an overlapping delete when it prevents deleting the requested run", async () => {
 		const stopAutomationForDeletion = vi.fn(async () => () => {})
 		const { history, deleteSession } = makeHistory(
 			[makeSessionRecord("held", { metadata: { automation: { runId: "held-run", name: "recipe" } } })],
 			undefined,
 			undefined,
 			undefined,
-			{ stopAutomationForDeletion, automationDeletionBlocked: async () => "Stop it there, then delete it." },
+			{ stopAutomationForDeletion, automationDeletionBlocked: async () => "That run is already being deleted." },
 		)
-		await expect(history.deleteTasksFromState(["held"])).rejects.toThrow("Stop it there, then delete it.")
+		await expect(history.deleteTasksFromState(["held"])).rejects.toThrow("That run is already being deleted.")
 		expect(stopAutomationForDeletion).not.toHaveBeenCalled()
 		expect(deleteSession).not.toHaveBeenCalled()
 	})

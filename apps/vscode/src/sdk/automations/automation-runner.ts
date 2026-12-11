@@ -225,16 +225,6 @@ export interface AutomationRunnerDeps {
 	load?: () => Promise<StoredAutomationRun[]>
 	/** Saves the runs; rejects when they couldn't be written. */
 	save?: (runs: readonly StoredAutomationRun[]) => Promise<void>
-	/**
-	 * Another VS Code window is running this run right now, so this window must not treat it as
-	 * interrupted or run it too.
-	 */
-	ownedElsewhere?: (runId: string, options?: { includePaused?: boolean }) => Promise<boolean>
-	/**
-	 * Makes this window the run's owner before it recovers, resumes or stops it. Undefined when another
-	 * open window owns it; otherwise the run as saved, which may be newer than this window's copy.
-	 */
-	claim?: (runId: string) => Promise<{ run?: StoredAutomationRun } | undefined>
 	now?: () => number
 	newId?: () => string
 }
@@ -256,8 +246,6 @@ interface LiveRun {
 	pauseGate?: Promise<void>
 	execution?: Promise<void>
 	deleting?: boolean
-	/** Another window took the run over: this window stops it without writing anything for it. */
-	lost?: boolean
 	/** Spent before this go (a resume allows the limit again). */
 	costBase: number
 	keepNotes?: boolean
@@ -346,11 +334,6 @@ function restoreCostStopMessage(run: AutomationRun): AutomationRun {
 		error: costStopMessage(run.costLimit, spent ? formatAutomationCost(spent) : `less than ${formatAutomationCost(0.01)}`),
 	}
 }
-
-/** Why this window can't act on a run another open window is running. */
-const RUNNING_ELSEWHERE = "This automation is running in another VS Code window. Use it there."
-/** Why this window can't delete a run another open window is running or holds paused. */
-const DELETING_ELSEWHERE = "This automation is running or paused in another VS Code window. Stop it there, then delete it."
 
 /** A run that was going when its window closed: what finished stays, the rest is stopped or skipped. */
 function interruptedRun(run: AutomationRun, now: number): AutomationRun {
@@ -488,7 +471,7 @@ export class AutomationRunner {
 		return restoreCostStopMessage(run)
 	}
 
-	/** A run as kept on disk: the wire run plus what a reload or another window needs to go on. */
+	/** A run as kept on disk: the wire run plus what it needs to resume after a restart. */
 	private stored(run: AutomationRun): StoredAutomationRun {
 		const context = this.contexts.get(run.id)
 		const costBase = this.live.get(run.id)?.costBase ?? this.costBases.get(run.id)
@@ -519,50 +502,29 @@ export class AutomationRunner {
 			const known = new Set(this.runs.map((run) => run.id))
 			const restored = stored.filter((run) => !known.has(run.id)).map((run) => this.adopt(run))
 			this.runs = [...this.runs, ...restored]
-			const recovered = await this.recoverInterrupted()
-			if (restored.length || recovered) void this.changed().catch(() => {})
+			await this.recoverInterrupted()
+			if (restored.length) void this.changed().catch(() => {})
 		})()
 		return this.loaded
 	}
 
-	/** Whether this window is running the run. */
-	isLocal(runId: string): boolean {
-		return this.live.has(runId)
-	}
-
-	/**
-	 * Runs that show as going but that no open window is running (it closed or crashed) end as stopped,
-	 * once this window owns them. A run another open window is running is left alone.
-	 */
-	private async recoverInterrupted(): Promise<boolean> {
-		let recovered = false
-		const candidates = this.runs.filter((run) => isLiveRun(run) && !this.live.has(run.id)).map((run) => run.id)
-		for (const id of candidates) {
-			if (this.resuming.has(id) || this.deleting.has(id)) continue
-			if (await this.deps.ownedElsewhere?.(id).catch(() => true)) continue
-			const claimed = this.deps.claim ? await this.deps.claim(id).catch(() => undefined) : {}
-			if (!claimed || this.live.has(id)) continue
-			let run = claimed.run ? this.adopt(claimed.run) : this.runs.find((entry) => entry.id === id)
-			if (!run) continue
-			if (isLiveRun(run)) {
-				// The thread's id was saved first: if the window closed before making it, the run has none.
-				if (this.pendingThreads.has(id) && run.threadId && this.deps.threadExists) {
-					const exists = await this.deps.threadExists(run.threadId).catch(() => true)
-					if (!exists) run = { ...run, threadId: undefined }
-				}
-				this.pendingThreads.delete(id)
-				run = interruptedRun(run, this.now())
+	/** A saved run that was active when the extension closed can be resumed from its last saved step. */
+	private async recoverInterrupted(): Promise<void> {
+		for (const [index, prior] of this.runs.entries()) {
+			if (!isLiveRun(prior) || this.live.has(prior.id)) continue
+			const id = prior.id
+			let run = interruptedRun(prior, this.now())
+			// The thread id is saved before creation so a restart can check whether the thread exists.
+			if (this.pendingThreads.has(id) && run.threadId && this.deps.threadExists) {
+				const exists = await this.deps.threadExists(run.threadId).catch(() => true)
+				if (!exists) run = { ...run, threadId: undefined }
 			}
-			const current = run
-			this.runs = this.runs.map((entry) => (entry.id === id ? current : entry))
-			recovered = true
-			if (current.status === "stopped" && current.error?.startsWith("VS Code closed while it ran")) {
-				await this.repairAnswerRow(current)
-				if (current.threadId && current.output === undefined) this.saveFinalOutput(current, this.outputs.get(id) ?? {})
-				await this.writeEndRow(current).catch(() => {})
-			}
+			this.pendingThreads.delete(id)
+			this.runs[index] = run
+			await this.repairAnswerRow(run)
+			if (run.threadId && run.output === undefined) this.saveFinalOutput(run, this.outputs.get(id) ?? {})
+			await this.writeEndRow(run).catch(() => {})
 		}
-		return recovered
 	}
 
 	/**
@@ -572,86 +534,6 @@ export class AutomationRunner {
 	private async repairAnswerRow(run: AutomationRun): Promise<void> {
 		const last = [...(this.userContexts.get(run.id) ?? [])].reverse().find((entry) => entry.decisionId)
 		if (last) await this.writeRow(run, answerRow(last)).catch(() => {})
-	}
-
-	/**
-	 * Runs another window changed or removed since this window last looked. A run this window is running
-	 * takes only the fields that window changed.
-	 */
-	async absorb(
-		changed: readonly { run: StoredAutomationRun; patch?: Partial<StoredAutomationRun> }[],
-		removed: readonly string[],
-	): Promise<void> {
-		await this.load()
-		let touched = false
-		for (const id of removed) {
-			if (this.live.has(id) || !this.runs.some((run) => run.id === id)) continue
-			this.runs = this.runs.filter((run) => run.id !== id)
-			this.outputs.delete(id)
-			this.contexts.delete(id)
-			this.userContexts.delete(id)
-			touched = true
-		}
-		for (const entry of changed) {
-			const id = entry.run.id
-			const live = this.live.get(id)
-			if (live) {
-				if (!entry.patch) continue
-				// Only what another window may change on a run it isn't running: the run here owns the rest.
-				const { seenAt, taskGroupId, userContext } = entry.patch
-				if ("seenAt" in entry.patch) live.run.seenAt = seenAt
-				if (taskGroupId !== undefined) live.run.taskGroupId = taskGroupId
-				if (userContext) this.userContexts.set(id, userContext)
-				touched = true
-				continue
-			}
-			if (this.resuming.has(id)) continue
-			const run = this.adopt(entry.run)
-			const index = this.runs.findIndex((candidate) => candidate.id === id)
-			this.runs = index < 0 ? [...this.runs, run] : this.runs.map((candidate, at) => (at === index ? run : candidate))
-			touched = true
-		}
-		const recovered = await this.recoverInterrupted()
-		if (touched || recovered) void this.changed().catch(() => {})
-	}
-
-	/**
-	 * Another window took these runs over, thinking this one had closed (it slept past its lease). They
-	 * stop here, threads included, without writing a row or a file, and show as that window saved them.
-	 */
-	async lose(runs: readonly StoredAutomationRun[]): Promise<void> {
-		const threads: string[] = []
-		for (const saved of runs) {
-			const live = this.live.get(saved.id)
-			if (!live) continue
-			live.lost = true
-			live.stopped = true
-			this.releasePause(live)
-			for (const step of live.run.steps)
-				for (const thread of step.threads)
-					if (thread.threadId && (thread.status === "running" || thread.status === "waiting"))
-						threads.push(thread.threadId)
-			for (const answer of live.answers.values()) answer.resolve(undefined)
-			live.answers.clear()
-			for (const waiter of this.waiting.values()) if (waiter.runId === saved.id) waiter.resolve({ kind: "stopped" })
-			this.live.delete(saved.id)
-		}
-		await this.absorb(
-			runs.map((run) => ({ run })),
-			[],
-		)
-		await Promise.all(threads.map((id) => this.deps.stopThread(id).catch(() => {})))
-	}
-
-	/** Ends runs whose window closed without them changing on disk (its lease ran out). */
-	async recover(): Promise<void> {
-		await this.load()
-		if (await this.recoverInterrupted()) void this.changed().catch(() => {})
-	}
-
-	/** Throws when another open window is running the run, so this window must leave it alone. */
-	private async assertNotElsewhere(runId: string): Promise<void> {
-		if (!this.live.has(runId) && (await this.deps.ownedElsewhere?.(runId))) throw new Error(RUNNING_ELSEWHERE)
 	}
 
 	list(): readonly AutomationRun[] {
@@ -802,7 +684,7 @@ export class AutomationRunner {
 		}
 		for (const live of this.live.values()) if (sync(live.run)) this.syncStatus(live)
 		this.runs = this.runs.map((run) => {
-			// A run going in another window is that window's to update.
+			// Active runs sync through their live state. Update saved paused and ended runs here.
 			if (this.live.has(run.id) || isLiveRun(run) || !run.steps.some((step) => step.items?.some((item) => item.runId)))
 				return run
 			const copy = structuredClone(run)
@@ -953,20 +835,9 @@ export class AutomationRunner {
 		if (this.resuming.has(runId)) throw new Error("That run is already running.")
 		this.resuming.add(runId)
 		try {
-			let prior = this.runs.find((run) => run.id === runId)
+			const prior = this.runs.find((run) => run.id === runId)
 			if (!prior) throw new Error("That run is gone. Start the automation again.")
 			const active = this.live.get(runId)
-			if (!active) {
-				// Go on from the run as saved, and only if no other open window is running it.
-				if (await this.deps.ownedElsewhere?.(runId)) throw new Error(RUNNING_ELSEWHERE)
-				const claimed = this.deps.claim ? await this.deps.claim(runId) : {}
-				if (!claimed) throw new Error(RUNNING_ELSEWHERE)
-				if (claimed.run) {
-					const run = this.adopt(claimed.run)
-					this.runs = this.runs.map((entry) => (entry.id === runId ? run : entry))
-					prior = run
-				}
-			}
 			if (active?.deleting) throw new Error("That run is being deleted.")
 			if (active?.run.status === "paused" && !fromStepId) {
 				this.resumePaused(active)
@@ -1368,7 +1239,7 @@ export class AutomationRunner {
 				run.fix = fix
 			}
 		} finally {
-			if (!isActiveRun(run) && !live.lost) {
+			if (!isActiveRun(run)) {
 				this.skipRest(run)
 				if (!live.deleting) {
 					this.saveFinalOutput(run, live.outputs, definition.output?.trim() ? fill(definition.output) : undefined)
@@ -1955,7 +1826,6 @@ export class AutomationRunner {
 	}
 
 	async answerQuestion(runId: string, stepId: string, answer: CheckpointAnswer, decisionId?: string): Promise<void> {
-		await this.assertNotElsewhere(runId)
 		const live = this.live.get(runId)
 		const step = live?.run.steps.find((candidate) => candidate.id === stepId)
 		const pending = live?.answers.get(stepId)
@@ -2016,7 +1886,6 @@ export class AutomationRunner {
 			const command = run ? `/${run.automation}` : "the automation"
 			throw new Error(`This automation has ended. Run it again from ⋯ or start ${command} in a thread.`)
 		}
-		await this.assertNotElsewhere(runId)
 		const { images, files } = submission
 		const step = run.steps.find((entry) => entry.kind === "checkpoint" && entry.status === "waiting")
 		if (run.status === "paused") {
@@ -2079,7 +1948,6 @@ export class AutomationRunner {
 
 	async pause(runId: string): Promise<void> {
 		await this.load()
-		await this.assertNotElsewhere(runId)
 		const live = this.live.get(runId)
 		if (!live || !isLiveRun(live.run)) return
 		this.pauseLive(live)
@@ -2114,21 +1982,17 @@ export class AutomationRunner {
 			if (child.run.parent?.runId === live.run.id && child.run.status === "paused") this.resumePaused(child)
 	}
 
-	/**
-	 * Why this window can't delete the run right now, or undefined when it can: another open window is
-	 * running it or holds it paused (it would resume it against deleted threads), or it's being deleted.
-	 */
+	/** Whether another delete has already reserved this run. */
 	async deletionBlocked(runId: string): Promise<string | undefined> {
 		await this.load()
-		if (!this.live.has(runId) && (await this.deps.ownedElsewhere?.(runId, { includePaused: true }))) return DELETING_ELSEWHERE
 		if (this.deleting.has(runId)) return "That run is already being deleted."
 		return undefined
 	}
 
 	/** Holds the run while history stops work and deletes the thread tree. */
 	async stopForDeletion(runId: string): Promise<() => void> {
-		const blocked = await this.deletionBlocked(runId)
-		if (blocked) throw new Error(blocked)
+		await this.load()
+		if (this.deleting.has(runId)) throw new Error("That run is already being deleted.")
 		this.deleting.add(runId)
 		const release = () => {
 			this.deleting.delete(runId)
@@ -2173,15 +2037,6 @@ export class AutomationRunner {
 		const live = this.live.get(runId)
 		if (!live) {
 			await this.load()
-			await this.assertNotElsewhere(runId)
-			if (this.runById(runId)?.status !== "paused") return
-			// A run paused in another window is that window's to stop.
-			const claimed = this.deps.claim ? await this.deps.claim(runId) : {}
-			if (!claimed) throw new Error(RUNNING_ELSEWHERE)
-			if (claimed.run) {
-				const saved = this.adopt(claimed.run)
-				this.runs = this.runs.map((entry) => (entry.id === runId ? saved : entry))
-			}
 			const paused = this.runById(runId)
 			if (paused?.status !== "paused" || this.live.has(runId)) return
 			paused.status = "stopped"

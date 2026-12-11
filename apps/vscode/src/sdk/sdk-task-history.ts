@@ -131,7 +131,7 @@ interface DeletionPlan {
 	owners: Map<string, string>
 	/** Protected step threads moved out from under their automation thread instead of deleted, with that thread. */
 	detach: Map<string, string>
-	/** Requested threads left alone, with why: an automation another window holds, and its steps. */
+	/** Requested threads skipped during deletion and the reasons they were skipped. */
 	blocked: Map<string, string>
 }
 
@@ -1545,7 +1545,7 @@ export class SdkTaskHistory {
 	 * under it, and their subagents; an item's run has its own root and stays. Threads `keep` protects (a
 	 * favorite) stay with their subagents, and are moved out from under the automation thread first.
 	 * Requested roots are read directly and descendants from every record, so an old automation past any
-	 * listing limit still stops its run and takes its threads. Every automation's owner is checked before
+	 * listing limit still stops its run and takes its threads. Each automation is checked before
 	 * any run stops: one another window holds is left out (with its steps) instead of blocking the rest.
 	 */
 	private async planDeletion(
@@ -1574,7 +1574,7 @@ export class SdkTaskHistory {
 			try {
 				releases.push(await this.options.stopAutomationForDeletion(runId))
 			} catch (error) {
-				// Taken by another window since the check: leave it, like the ones found above.
+				// A concurrent delete may have reserved the run since the check.
 				plan.blocked.set(id, error instanceof Error ? error.message : String(error))
 				automations.delete(id)
 			}

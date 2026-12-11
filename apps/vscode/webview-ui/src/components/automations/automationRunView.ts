@@ -7,7 +7,6 @@ import {
 	hasUnseenFailure,
 	isActiveRun,
 	isLiveRun,
-	RUN_ELSEWHERE_REASON,
 } from "@shared/automations"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { runFailure } from "./runFacts"
@@ -380,8 +379,7 @@ export type AutomationComposerState =
 	| { kind: "ended"; reason: string }
 	/** The run isn't in the run stream (yet, or its record is gone). */
 	| { kind: "unknown"; reason: string }
-	/** Another open VS Code window runs it; this one only watches. */
-	| { kind: "elsewhere"; reason: string }
+/** Another open VS Code window runs it; this one only watches. */
 
 export function automationComposerState(run: AutomationRun | undefined, name: string): AutomationComposerState {
 	if (!run)
@@ -399,7 +397,6 @@ export function automationComposerState(run: AutomationRun | undefined, name: st
 						? "This automation failed. Retry it to go on from the failed step."
 						: `This automation has ended. Run it again from ⋯ or start /${name} in a thread.`,
 		}
-	if (run.elsewhere) return { kind: "elsewhere", reason: RUN_ELSEWHERE_REASON }
 	// Paused, Send adds context, and does so the same way after a restart; the question waits for Resume.
 	if (run.status === "paused")
 		return {

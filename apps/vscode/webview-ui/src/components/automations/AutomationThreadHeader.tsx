@@ -1,4 +1,4 @@
-import { type AutomationRun, isActiveRun, isLiveRun, RUN_ELSEWHERE_REASON } from "@shared/automations"
+import { type AutomationRun, isActiveRun, isLiveRun } from "@shared/automations"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { useState } from "react"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
@@ -80,41 +80,31 @@ export function AutomationThreadHeader({ item, onShowInputsAndOutputs, now = Dat
 					{run?.status === "paused" ? (
 						<HeaderIconButton
 							data-testid="automation-header-resume"
-							disabled={actions.busy || run.elsewhere}
+							disabled={actions.busy}
 							icon="debug-continue"
 							label="Resume"
 							onClick={() => act(() => actions.retry())}
-							tooltip={run.elsewhere ? RUN_ELSEWHERE_REASON : "Resume: go on from the next step"}
+							tooltip="Resume: go on from the next step"
 						/>
 					) : (
 						<HeaderIconButton
 							data-testid="automation-header-pause"
-							disabled={!live || run?.elsewhere}
+							disabled={!live}
 							icon="debug-pause"
 							label="Pause"
 							onClick={() => run && act(() => pauseRun(run.id))}
 							tooltip={
-								run?.elsewhere
-									? RUN_ELSEWHERE_REASON
-									: live
-										? "Pause: no new step starts; running steps finish their turn"
-										: "Pause (it isn't running)"
+								live ? "Pause: no new step starts; running steps finish their turn" : "Pause (it isn't running)"
 							}
 						/>
 					)}
 					<HeaderIconButton
 						data-testid="automation-header-stop"
-						disabled={!active || run?.elsewhere}
+						disabled={!active}
 						icon="debug-stop"
 						label="Stop"
 						onClick={() => run && act(() => stopRun(run.id))}
-						tooltip={
-							run?.elsewhere
-								? RUN_ELSEWHERE_REASON
-								: active
-									? "Stop: running threads stop now"
-									: "Stop (it has already ended)"
-						}
+						tooltip={active ? "Stop: running threads stop now" : "Stop (it has already ended)"}
 					/>
 					<HeaderIconButton
 						data-testid="automation-header-retry"

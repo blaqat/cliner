@@ -25,7 +25,7 @@ export async function subscribeToAutomationRuns(
 	}
 	try {
 		await controller.automations.runner.load()
-		await responseStream(AutomationRuns.create({ runsJson: JSON.stringify(controller.automations.runsForWebview()) }), false)
+		await responseStream(AutomationRuns.create({ runsJson: JSON.stringify(controller.automations.runner.list()) }), false)
 	} catch (error) {
 		Logger.error("Error sending automation runs:", error)
 		subscriptions.delete(responseStream)

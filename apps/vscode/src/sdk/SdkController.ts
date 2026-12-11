@@ -2123,8 +2123,8 @@ export class Controller {
 		}
 		await this.setRemoteConfigCoreIntegration(undefined)
 		this.isDisposed = true
-		// Writes the runs and gives up this window's lease, so another window can take over its runs.
-		await this.automations?.dispose()
+		// Finish saving run history before closing.
+		await this.automations?.flushed()
 		await this.taskHistory.flushMetadataWrites()
 		// Tear down the debounced state-post machinery before downstream resources
 		// are disposed below — see StatePostDebouncer.dispose().
