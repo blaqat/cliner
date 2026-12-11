@@ -4,6 +4,7 @@ import { sendWindowFocusEvent } from "@core/controller/ui/subscribeToWindowFocus
 import { WebviewProvider } from "@core/webview"
 import * as vscode from "vscode"
 import { handleGrpcRequest, handleGrpcRequestCancel } from "@/core/controller/grpc-handler"
+import { endWebviewDocument, noteWebviewDocument } from "@/core/controller/webview-streams"
 import { HostProvider } from "@/hosts/host-provider"
 import { ExtensionRegistryInfo } from "@/registry"
 import { telemetryService } from "@/services/telemetry"
@@ -201,7 +202,10 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 		switch (message.type) {
 			case "grpc_request": {
 				if (message.grpc_request) {
-					await handleGrpcRequest(this.controller, postMessageToWebview, message.grpc_request)
+					// A reloaded document's first request ends the streams its predecessor left open.
+					const ended = noteWebviewDocument(this, message.grpc_request.client_id)
+					if (ended) Logger.log(`[VscodeWebviewProvider] Webview reloaded: ended ${ended} streams of the old document`)
+					await handleGrpcRequest(this.controller, postMessageToWebview, message.grpc_request, this)
 				}
 				break
 			}
@@ -242,6 +246,8 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 			}
 		}
 		this.webview = undefined
+		// The view's document is gone with it: end the streams it opened.
+		endWebviewDocument(this)
 		updateWebviewFocus(this.controller, false)
 	}
 

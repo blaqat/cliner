@@ -10,6 +10,7 @@ export type GrpcRequest = {
 	message: any // JSON serialized protobuf message
 	request_id: string // For correlating requests and responses
 	is_streaming: boolean // Whether this is a streaming request
+	client_id?: string // The webview document that sent it (a reload starts a new one); see webview-streams.ts
 }
 
 export type GrpcCancel = {

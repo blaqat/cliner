@@ -5,6 +5,7 @@ import { GrpcRequestRegistry } from "@/core/controller/grpc-request-registry"
 import { ExtensionMessage } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
 import { GrpcCancel, GrpcRequest } from "@/shared/WebviewMessage"
+import { trackWebviewStream, untrackWebviewStream } from "./webview-streams"
 
 /**
  * Type definition for a streaming response handler
@@ -48,12 +49,14 @@ function recordRequest(request: GrpcRequest, controller: Controller): void {
 }
 
 /**
- * Handles a gRPC request from the webview.
+ * Handles a gRPC request from the webview. `owner` (the webview's provider) owns the streams it opens,
+ * which end with its document (see webview-streams.ts).
  */
 export async function handleGrpcRequest(
 	controller: Controller,
 	postMessageToWebview: PostMessageToWebview,
 	request: GrpcRequest,
+	owner?: object,
 ): Promise<void> {
 	recordRequest(request, controller)
 
@@ -61,7 +64,7 @@ export async function handleGrpcRequest(
 	const postMessageWithRecording = withRecordingMiddleware(postMessageToWebview, controller)
 
 	if (request.is_streaming) {
-		await handleStreamingRequest(controller, postMessageWithRecording, request)
+		await handleStreamingRequest(controller, postMessageWithRecording, request, owner)
 	} else {
 		await handleUnaryRequest(controller, postMessageWithRecording, request)
 	}
@@ -114,6 +117,7 @@ async function handleStreamingRequest(
 	controller: Controller,
 	postMessageToWebview: PostMessageToWebview,
 	request: GrpcRequest,
+	owner?: object,
 ): Promise<void> {
 	// Create a response stream function
 	const responseStream: StreamingResponseHandler<any> = async (
@@ -135,6 +139,7 @@ async function handleStreamingRequest(
 		}
 	}
 
+	if (owner) trackWebviewStream(owner, request.request_id, request.client_id)
 	try {
 		// Get the service handler from the config
 		const handler = getHandler(request.service, request.method)
@@ -145,6 +150,7 @@ async function handleStreamingRequest(
 		// Don't send a final message here - the stream should stay open for future updates
 		// The stream will be closed when the client disconnects or when the service explicitly ends it
 	} catch (error) {
+		untrackWebviewStream(request.request_id)
 		// Send error response
 		Logger.log("Protobus error:", error)
 		await postMessageToWebview({
@@ -164,6 +170,7 @@ async function handleStreamingRequest(
  * @param request The cancellation request
  */
 export async function handleGrpcRequestCancel(postMessageToWebview: PostMessageToWebview, request: GrpcCancel) {
+	untrackWebviewStream(request.request_id)
 	const cancelled = requestRegistry.cancelRequest(request.request_id)
 
 	if (cancelled) {
