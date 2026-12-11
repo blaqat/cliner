@@ -65,6 +65,8 @@ export function runPaneCommand(command: string): void {
 export const OneViewPanes = ({ isHidden, renderPane }: { isHidden: boolean; renderPane: () => ReactNode }) => {
 	const real = useExtensionState()
 	const panelData = useFocusedPanelData()
+	// With more than one pane, "This thread" floats over the focused pane instead of a column beside all of them.
+	const multiPane = paneIds(usePanesState().root).length > 1
 	// A pane that loses focus shows its thread's last live state until the host's view arrives.
 	rememberLiveThread(real)
 
@@ -128,7 +130,7 @@ export const OneViewPanes = ({ isHidden, renderPane }: { isHidden: boolean; rend
 				/>
 			)}
 			<ThreadPanelHost data={panelData} hidden={walkthroughOpen}>
-				<ThreadPanelFrame data={panelData}>
+				<ThreadPanelFrame data={panelData} overlayOnly={multiPane}>
 					<PaneArea hidden={walkthroughOpen} renderPane={renderPane} />
 				</ThreadPanelFrame>
 			</ThreadPanelHost>

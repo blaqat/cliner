@@ -121,12 +121,21 @@ const PanelHeader = ({ onClose, closeHint }: { onClose: () => void; closeHint: s
  * room, the toggle opens it over the messages, hanging from the toggle, until you click
  * elsewhere or press Esc. Either way it has one scroll region: its sections.
  */
-export const ThreadPanelFrame = ({ data, children }: { data?: ThreadPanelData; children: ReactNode }) => {
+export const ThreadPanelFrame = ({
+	data,
+	overlayOnly,
+	children,
+}: {
+	data?: ThreadPanelData
+	/** Panes: it never takes a column beside them; it opens over the focused pane, as without room. */
+	overlayOnly?: boolean
+	children: ReactNode
+}) => {
 	const ref = useRef<HTMLDivElement>(null)
 	const width = useElementWidth(ref)
 	const prefs = useThreadPanelPrefs()
 	const { overlayOpen, toggle } = useThreadPanelUi()
-	const room = width >= PANEL_MIN_ROOM
+	const room = !overlayOnly && width >= PANEL_MIN_ROOM
 	const available = !!data
 	const threadId = data?.item.id
 	// Clicking elsewhere closes the overlay; focus then stays where the user clicked.

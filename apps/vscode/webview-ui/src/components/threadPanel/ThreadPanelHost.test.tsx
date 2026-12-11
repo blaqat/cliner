@@ -195,6 +195,32 @@ describe("thread panel", () => {
 		expect(screen.queryByTestId("thread-panel-overlay")).toBeNull()
 	})
 
+	it("with panes (overlay only), it floats over the chat even with room, and the open column choice stays (round 17)", async () => {
+		mocks.width = 1400
+		render(
+			<ThreadPanelHost data={data}>
+				<header>
+					<ThreadPanelToggle />
+				</header>
+				<ThreadPanelFrame data={data} overlayOnly>
+					<div>chat</div>
+				</ThreadPanelFrame>
+			</ThreadPanelHost>,
+		)
+		// Open beside the chat is the saved choice, but with panes it never takes a column.
+		expect(screen.queryByTestId("thread-panel-column")).toBeNull()
+		const toggle = screen.getByTestId("thread-panel-toggle")
+		expect(toggle).toHaveAttribute("aria-expanded", "false")
+		fireEvent.click(toggle)
+		const overlay = await screen.findByTestId("thread-panel-overlay")
+		expect(within(overlay).getAllByTestId("thread-panel-section")).toHaveLength(5)
+		// Clicking elsewhere closes it, as the overlay does without room.
+		act(() => {
+			window.dispatchEvent(new Event("blur"))
+		})
+		expect(screen.queryByTestId("thread-panel-overlay")).toBeNull()
+	})
+
 	it("has no toggle without a thread", () => {
 		render(
 			<ThreadPanelHost>
