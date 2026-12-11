@@ -8,6 +8,7 @@ import {
 	useCallback,
 	useEffect,
 	useLayoutEffect,
+	useMemo,
 	useRef,
 	useState,
 } from "react"
@@ -15,6 +16,7 @@ import { handleMenuKeyDown } from "@/components/chat/composer/menuKeyboard"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import { HEADER_MENU_CLASS } from "@/components/common/menuStyles"
 import { type RowMenuEntry, RowMenuItems } from "@/components/common/RowContextMenu"
+import { OneViewContext, useOneView } from "@/components/oneView/OneViewContext"
 import { composerScope, forgetComposerScope } from "@/components/taskGroup/composerTaskGroup"
 import { Popover, PopoverContent } from "@/components/ui/popover"
 import { type ExtensionStateContextType, useExtensionState } from "@/context/ExtensionStateContext"
@@ -139,6 +141,9 @@ export const PaneArea = ({ renderPane, hidden }: { renderPane: () => ReactNode; 
 	const showAll = panes.room || !multi
 	const rects = paneRects(panes.root)
 	const [drag, setDrag] = useState<DragState>()
+	// The list's show/hide button is once per window: on the top-left pane (the first in reading
+	// order), or the one pane on screen when only the focused one shows.
+	const listTogglePane = showAll ? ids[0] : panes.focusedId
 
 	useLayoutEffect(() => {
 		const element = outerRef.current
@@ -229,6 +234,7 @@ export const PaneArea = ({ renderPane, hidden }: { renderPane: () => ReactNode; 
 						hidden={!showAll && id !== panes.focusedId}
 						id={id}
 						key={id}
+						listToggle={id === listTogglePane}
 						multi={multi}
 						onStartDrag={startDrag}
 						rect={showAll ? (rects.get(id) ?? FULL) : FULL}>
@@ -275,6 +281,7 @@ const PaneFrame = ({
 	rect,
 	hidden,
 	multi,
+	listToggle,
 	onStartDrag,
 	children,
 }: {
@@ -282,6 +289,8 @@ const PaneFrame = ({
 	rect: Rect
 	hidden: boolean
 	multi: boolean
+	/** Whether this pane's header shows the list's show/hide button. */
+	listToggle: boolean
 	onStartDrag: (id: string, event: ReactPointerEvent<HTMLElement>) => void
 	children: ReactNode
 }) => {
@@ -293,6 +302,8 @@ const PaneFrame = ({
 	const info = describePane(location, state)
 	const held = useRef<HeldAction>()
 	const failed = focused && !!panes.focusSwitch?.failed
+	const oneView = useOneView()
+	const paneOneView = useMemo(() => (listToggle ? oneView : { ...oneView, listToggle: null }), [oneView, listToggle])
 
 	// An action started in a pane that isn't live (Send, Approve, Stop, a link) focuses the pane
 	// first, then runs once the host shows the pane's thread, so it acts on that thread. It's tied
@@ -439,7 +450,9 @@ const PaneFrame = ({
 				</div>
 			)}
 			<div className="relative flex min-h-0 flex-1 flex-col">
-				<PaneStateScope paneId={id}>{children}</PaneStateScope>
+				<OneViewContext.Provider value={paneOneView}>
+					<PaneStateScope paneId={id}>{children}</PaneStateScope>
+				</OneViewContext.Provider>
 				{waiting && (
 					<div
 						className="absolute inset-0 z-10 flex flex-col items-start gap-1.5 bg-(--vscode-sidebar-background) p-3 text-[12px] text-description"

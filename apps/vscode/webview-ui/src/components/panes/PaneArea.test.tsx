@@ -9,11 +9,13 @@ import {
 	useNavigationHistory,
 } from "@/components/navigation/NavigationHistoryContext"
 import type { NavLocation } from "@/components/navigation/navHistory"
+import { OneViewContext, useOneView } from "@/components/oneView/OneViewContext"
 import { ExtensionStateContext, type ExtensionStateContextType, useExtensionState } from "@/context/ExtensionStateContext"
 import { HELD_FAILED, HELD_SUPERSEDED, PaneArea } from "./PaneArea"
 import { forgetLiveThreads, paneState, rememberLiveThread, threadSnapshot } from "./PaneScope"
 import { useIsActivePane, usePaneScope } from "./paneScopeContext"
 import {
+	dropPane,
 	expirePendingFocus,
 	FOCUS_PENDING_MS,
 	focusPane,
@@ -55,8 +57,10 @@ const Probe = () => {
 	const blocked = usePaneScope()?.blocked
 	const [draft, setDraft] = useState("")
 	const threadId = state.currentTaskItem?.id ?? "none"
+	const { listToggle } = useOneView()
 	return (
 		<div>
+			{listToggle}
 			<span data-testid="probe-thread">{threadId}</span>
 			<span data-testid="probe-rows">{state.clineMessages.map((message) => message.text).join("|")}</span>
 			<span data-testid="probe-back">{navigation?.backTarget?.kind ?? ""}</span>
@@ -126,10 +130,14 @@ const Harness = () => {
 	return <HarnessBody />
 }
 
+const LIST_TOGGLE = { enabled: true, listToggle: <button data-testid="list-toggle" type="button" /> }
+
 const HarnessBody = () => (
 	<ExtensionStateContext.Provider value={real}>
 		<NavigationHistoryContext.Provider value={navigation()}>
-			<PaneArea renderPane={() => <Probe />} />
+			<OneViewContext.Provider value={LIST_TOGGLE}>
+				<PaneArea renderPane={() => <Probe />} />
+			</OneViewContext.Provider>
 		</NavigationHistoryContext.Provider>
 	</ExtensionStateContext.Provider>
 )
@@ -298,6 +306,33 @@ describe("panes: header and narrow views", () => {
 		renderPanes()
 		fireEvent.click(within(paneEl("p2")).getByTestId("pane-close"))
 		expect(document.querySelectorAll("[data-pane-id]")).toHaveLength(1)
+	})
+
+	it("the list's show/hide button is on the top-left pane only; narrow, on the one pane shown (round 17)", () => {
+		const withToggle = () =>
+			[...document.querySelectorAll("[data-pane-id]")]
+				.filter((pane) => pane.querySelector('[data-testid="list-toggle"]'))
+				.map((pane) => pane.getAttribute("data-pane-id"))
+		const { rerender } = renderPanes()
+		expect(withToggle()).toEqual(["p1"])
+		act(() => {
+			splitPaneAt("right")
+			splitPaneAt("bottom")
+		})
+		rerender(<Harness />)
+		expect(document.querySelectorAll("[data-pane-id]")).toHaveLength(3)
+		expect(withToggle()).toEqual(["p1"])
+		// Another pane moved to the top left takes it.
+		act(() => dropPane("p3", "p1", "left"))
+		rerender(<Harness />)
+		expect(withToggle()).toEqual(["p3"])
+		// Too narrow, only the focused pane shows: it has the button, so the list can always come back.
+		act(() => {
+			focusPane("p2")
+			setPaneRoom(340, 900)
+		})
+		rerender(<Harness />)
+		expect(withToggle()).toEqual(["p2"])
 	})
 
 	it("too narrow: only the focused pane shows, with a chip per pane to switch", () => {
