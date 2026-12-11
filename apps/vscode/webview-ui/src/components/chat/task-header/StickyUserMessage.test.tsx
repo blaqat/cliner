@@ -44,10 +44,8 @@ describe("StickyUserMessage", () => {
 		expect([...chips].map((chip) => chip.textContent)).toEqual(["/newtask", "@/src/a.ts"])
 	})
 
-	it("is the badge blue whatever mode the prompt was sent in", () => {
-		const { rerender } = render(<StickyUserMessage isVisible lastUserMessage={message({ sentMode: "plan" })} />)
-		expect(screen.getByTestId("sticky-user-message").style.backgroundColor).toBe("var(--vscode-badge-background)")
-		rerender(<StickyUserMessage isVisible lastUserMessage={message({ ts: 2, sentMode: "act" })} />)
+	it("uses the badge background for the pinned prompt", () => {
+		render(<StickyUserMessage isVisible lastUserMessage={message()} />)
 		expect(screen.getByTestId("sticky-user-message").style.backgroundColor).toBe("var(--vscode-badge-background)")
 	})
 

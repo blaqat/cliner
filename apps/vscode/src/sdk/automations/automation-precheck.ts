@@ -18,7 +18,7 @@ export interface PrecheckContext {
 }
 
 /** Whether Worktrees settings is where this worktree problem is fixed (off, or mm not set up). */
-export function worktreeSettingsFix(reason: string | undefined): boolean {
+function worktreeSettingsFix(reason: string | undefined): boolean {
 	return /worktrees are off|mm\.js|mm isn't set up/i.test(reason ?? "")
 }
 

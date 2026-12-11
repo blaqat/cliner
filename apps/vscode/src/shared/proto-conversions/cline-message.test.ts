@@ -22,15 +22,4 @@ describe("cline-message proto conversion", () => {
 		const back = convertProtoToClineMessage(convertClineMessageToProto({ ts: 2, type: "say", say: "text", text: "hi" }))
 		expect(back.messageReferences).toBeUndefined()
 	})
-
-	it("keeps the mode a user message was sent in, and adds none to an older message", () => {
-		const ask = convertProtoToClineMessage(
-			convertClineMessageToProto({ ts: 3, type: "say", say: "user_feedback", text: "why?", sentMode: "plan" }),
-		)
-		expect(ask.sentMode).toBe("plan")
-		const old = convertProtoToClineMessage(
-			convertClineMessageToProto({ ts: 4, type: "say", say: "user_feedback", text: "go" }),
-		)
-		expect(old.sentMode).toBeUndefined()
-	})
 })

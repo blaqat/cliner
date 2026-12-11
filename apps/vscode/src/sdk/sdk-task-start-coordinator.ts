@@ -272,7 +272,7 @@ export class SdkTaskStartCoordinator {
 				if (options?.taskGroupId) this.options.recordTaskGroup?.(taskSessionId, options.taskGroupId)
 				const messageTarget: Pick<SdkMessageCoordinator, "appendAndEmit" | "emitHookMessage"> =
 					context?.messages ?? this.options.messages
-				const taskMessage = this.emitInitialTaskMessage(messageTarget, taskSessionId, prompt ?? "", images, files, mode)
+				const taskMessage = this.emitInitialTaskMessage(messageTarget, taskSessionId, prompt ?? "", images, files)
 
 				// The turn phase was already set to "streaming" (in SdkController.initTask), but the
 				// webview only learns the phase through a full state post. Ship one now, in parallel
@@ -461,7 +461,6 @@ export class SdkTaskStartCoordinator {
 		task: string,
 		images?: string[],
 		files?: string[],
-		sentMode?: Mode,
 	): ClineMessage {
 		// Attachments must ride on the authoritative task message: the webview's
 		// optimistic pending copy is only cleared once an identical message (text
@@ -475,8 +474,6 @@ export class SdkTaskStartCoordinator {
 			text: task,
 			...(images?.length ? { images } : {}),
 			...(files?.length ? { files } : {}),
-			// The thread's mode isn't recorded yet when its first message goes out.
-			...(sentMode === "plan" || sentMode === "act" ? { sentMode } : {}),
 			partial: false,
 		}
 		messages.appendAndEmit([taskMessage], {

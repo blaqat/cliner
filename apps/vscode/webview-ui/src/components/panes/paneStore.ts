@@ -440,10 +440,6 @@ export function clearPaneNotice(id: string): void {
 	if (notices.delete(id)) emitNotices()
 }
 
-export function getPaneNotice(id: string): { text: string; seq: number } | undefined {
-	return notices.get(id)
-}
-
 export function usePaneNotice(id: string): { text: string; seq: number } | undefined {
 	return useSyncExternalStore(
 		(listener) => {
@@ -678,10 +674,6 @@ export function dropGoneThreads(known: ReadonlySet<string>, options: { includeFo
 	update({ panes })
 }
 
-export function paneRect(id: string, current: PanesState = getPanesState()) {
-	return paneRects(current.root).get(id)
-}
-
 // ---- Persistence (per window: the webview's own state, else localStorage) ----
 
 interface SavedPanes {
@@ -772,15 +764,6 @@ function ensureLoaded(): void {
 	loaded = true
 	const restored = restoreSaved(readSaved())
 	if (restored) state = { ...state, ...restored }
-}
-
-/**
- * The focused pane's saved history, for the navigation provider's first render after a reload:
- * the focused view opens where it was.
- */
-export function initialFocusedStack(): NavLocation[] {
-	const current = getPanesState()
-	return current.panes[current.focusedId]?.stack ?? [HOME]
 }
 
 /** Tests only. */

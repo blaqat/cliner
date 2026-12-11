@@ -29,7 +29,7 @@ function subscribe(listener: () => void) {
 
 /** Shows the inline delete confirm for this automation thread (and closes any other). */
 export const openDeleteConfirm = (threadId: string) => setOpenId(threadId)
-export const closeDeleteConfirm = (threadId: string) => {
+const closeDeleteConfirm = (threadId: string) => {
 	if (openId === threadId) setOpenId(undefined)
 }
 export const useDeleteConfirmOpen = (threadId: string) => useSyncExternalStore(subscribe, () => openId === threadId)

@@ -82,23 +82,6 @@ describe("AutomationsHost.start", () => {
 		startedAt: 1,
 	}
 
-	it("migrates the original run history file and keeps deletions across restarts", async () => {
-		const storage = path.join(root, "storage")
-		await fs.mkdir(storage, { recursive: true })
-		await fs.writeFile(path.join(storage, "automation-runs.json"), JSON.stringify([oldRun]))
-
-		const host = makeHost()
-		await host.runner.load()
-		expect(host.runner.list()).toMatchObject([oldRun])
-		expect(await fs.readFile(path.join(storage, "automation-runs.json.migrated"), "utf8")).toBe(JSON.stringify([oldRun]))
-
-		host.runner.remove(oldRun.id)
-		await host.flushed()
-		const reopened = makeHost()
-		await reopened.runner.load()
-		expect(reopened.runner.list()).toEqual([])
-	})
-
 	it("reads old per-run files and keeps a complete snapshot when writes overlap", async () => {
 		const storage = path.join(root, "storage")
 		const dir = path.join(storage, "automation-runs")

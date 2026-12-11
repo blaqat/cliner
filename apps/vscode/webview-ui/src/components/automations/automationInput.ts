@@ -150,7 +150,7 @@ export function withTagValues(draft: AutomationDraft, tickets: readonly string[]
 }
 
 /** The value an argument runs with: typed, else from a tag, else its default. */
-export function effectiveValue(draft: AutomationDraft, arg: AutomationArgument): string | undefined {
+function effectiveValue(draft: AutomationDraft, arg: AutomationArgument): string | undefined {
 	return draft.values[arg.name] || draft.tagValues?.[arg.name] || arg.default || undefined
 }
 

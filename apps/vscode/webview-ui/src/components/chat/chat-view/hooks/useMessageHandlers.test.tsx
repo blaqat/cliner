@@ -96,7 +96,7 @@ vi.mock("@/context/ExtensionStateContext", () => ({
 }))
 
 import { PaneScopeContext } from "@/components/panes/paneScopeContext"
-import { getPaneNotice, openInNewPane, PANE_THREAD_MISMATCH, syncFocusedPane } from "@/components/panes/paneStore"
+import { openInNewPane, PANE_THREAD_MISMATCH, syncFocusedPane, usePaneNotice } from "@/components/panes/paneStore"
 import { setUpPanes } from "@/components/panes/paneTestUtils"
 import { getSideThreadSlots, resetSideThreadSlots, setPanelRoom, showQuestion } from "@/components/sideThreads/sideThreadStore"
 import { getComposerTaskGroup, setComposerPageTaskGroup, setComposerTaskGroup } from "@/components/taskGroup/composerTaskGroup"
@@ -2333,7 +2333,7 @@ describe("useMessageHandlers — in a pane, actions reach only the pane's own th
 		})
 		expect(askResponse).not.toHaveBeenCalled()
 		expect(cancelTask).not.toHaveBeenCalled()
-		expect(getPaneNotice("p2")?.text).toBeTruthy()
+		expect(renderHook(() => usePaneNotice("p2")).result.current?.text).toBeTruthy()
 	})
 
 	it("race: the host showing another thread than the pane's refuses the action (no send to it)", async () => {
@@ -2346,7 +2346,7 @@ describe("useMessageHandlers — in a pane, actions reach only the pane's own th
 			await result.current.executeButtonAction({ type: "approve", draft: emptyDraft() })
 		})
 		expect(askResponse).not.toHaveBeenCalled()
-		expect(getPaneNotice("p1")?.text).toBe(PANE_THREAD_MISMATCH)
+		expect(renderHook(() => usePaneNotice("p1")).result.current?.text).toBe(PANE_THREAD_MISMATCH)
 	})
 
 	it("a live pane on its own thread acts as usual, naming the thread", async () => {

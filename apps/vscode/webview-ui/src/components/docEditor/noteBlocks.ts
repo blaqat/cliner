@@ -84,25 +84,3 @@ export function noteBlocks(content: string, added: Set<number>): NoteBlock[] {
 	}
 	return blocks
 }
-
-export interface NoteSection {
-	heading?: string
-	blocks: NoteBlock[]
-	marked: boolean
-	lines: number
-}
-
-/** Groups blocks under their headings, for folding the untouched parts of a long note. */
-export function noteSections(blocks: NoteBlock[]): NoteSection[] {
-	const sections: NoteSection[] = []
-	for (const block of blocks) {
-		if (block.heading !== undefined || !sections.length) {
-			sections.push({ heading: block.heading, blocks: [], marked: false, lines: 0 })
-		}
-		const section = sections[sections.length - 1]
-		section.blocks.push(block)
-		section.marked ||= block.marked
-		section.lines += block.lines
-	}
-	return sections
-}

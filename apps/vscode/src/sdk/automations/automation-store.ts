@@ -18,7 +18,7 @@ export const WORKSPACE_AUTOMATIONS_DIR = path.join(".clinerules", "automations")
 const STALE_PROPOSAL = "This automation changed in another window. Propose again from disk."
 
 /** Global automations: `~/.cline/automations/` (redirected by `CLINE_DIR`, so tests never touch the real one). */
-export function globalAutomationsDir(): string {
+function globalAutomationsDir(): string {
 	return path.join(resolveClineDir(), "automations")
 }
 

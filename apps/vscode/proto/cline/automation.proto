@@ -30,8 +30,6 @@ service AutomationService {
   rpc startAutomationRun(StartAutomationRunRequest) returns (StartAutomationRunResponse);
   // Stops a run; finished steps and their threads stay
   rpc stopAutomationRun(StringRequest) returns (Empty);
-  // Answers a run's "Ask you" step
-  rpc answerAutomationCheckpoint(AnswerAutomationCheckpointRequest) returns (Empty);
   rpc answerMissingAutomationOutputs(AnswerMissingAutomationOutputsRequest) returns (Empty);
   rpc readAutomationOutput(ReadAutomationOutputRequest) returns (String);
   // Streams every run (current and recent) whenever one changes
@@ -181,13 +179,6 @@ message ReadAutomationOutputRequest {
 message StartAutomationRunResponse {
   string run_id = 1;
   string task_group_id = 2;
-}
-
-message AnswerAutomationCheckpointRequest {
-  Metadata metadata = 1;
-  string run_id = 2;
-  string step_id = 3;
-  string choice = 4;
 }
 
 message AutomationRuns {

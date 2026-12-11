@@ -15,7 +15,6 @@ import * as path from "path"
 import { initialize, tearDown } from "@/common"
 import { SqliteLockManager } from "@/core/locks/SqliteLockManager"
 import { migrateOpenAiCompatibleBaseUrlToV1 } from "@/core/storage/openai-base-url-migration"
-import { migrateSideInSplitToNewPane } from "@/core/storage/side-in-new-pane-migration"
 import { WebviewProvider } from "@/core/webview"
 import { AuthHandler } from "@/hosts/external/AuthHandler"
 import { HostProvider } from "@/hosts/host-provider"
@@ -90,7 +89,6 @@ async function main() {
 		// Create shared file-backed storage
 		const storageContext = createStorageContext()
 		migrateOpenAiCompatibleBaseUrlToV1(storageContext)
-		migrateSideInSplitToNewPane(storageContext)
 		const webviewProvider = await initialize(storageContext)
 
 		// Enable the localhost HTTP server that handles auth redirects.

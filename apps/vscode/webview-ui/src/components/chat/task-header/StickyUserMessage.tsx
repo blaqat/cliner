@@ -1,7 +1,6 @@
 import { ClineMessage } from "@shared/ExtensionMessage"
 import React, { memo, useCallback } from "react"
 import { UserMarkdownLine } from "@/components/chat/UserMarkdown"
-import { userBubbleStyle } from "@/components/chat/userBubbleColors"
 import { cn } from "@/lib/utils"
 
 interface StickyUserMessageProps {
@@ -55,12 +54,11 @@ export const StickyUserMessage: React.FC<StickyUserMessageProps> = memo(
 					"backdrop-blur-sm",
 					"hover:brightness-110",
 				)}
-				data-sent-mode={lastUserMessage?.sentMode === "plan" ? "plan" : undefined}
 				data-testid="sticky-user-message"
 				onClick={handleClick}
 				onKeyDown={handleKeyDown}
 				role="button"
-				style={{ ...userBubbleStyle(lastUserMessage?.sentMode), borderRadius: "3px" }}
+				style={{ backgroundColor: "var(--vscode-badge-background)", borderRadius: "3px" }}
 				tabIndex={0}
 				title="Click to scroll to your message">
 				{/* The prompt's rendered markdown on one line, cut off with an ellipsis like the bubble's text. */}
@@ -72,7 +70,6 @@ export const StickyUserMessage: React.FC<StickyUserMessageProps> = memo(
 		return (
 			prevProps.lastUserMessage?.ts === nextProps.lastUserMessage?.ts &&
 			prevProps.lastUserMessage?.text === nextProps.lastUserMessage?.text &&
-			prevProps.lastUserMessage?.sentMode === nextProps.lastUserMessage?.sentMode &&
 			prevProps.isVisible === nextProps.isVisible &&
 			prevProps.onScrollToMessage === nextProps.onScrollToMessage
 		)

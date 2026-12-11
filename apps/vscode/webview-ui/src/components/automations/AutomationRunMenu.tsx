@@ -18,7 +18,7 @@ import { stopRun, useRunActions } from "./runActions"
 const plural = (count: number, word: string) => `${count} ${word}${count === 1 ? "" : "s"}`
 
 /** What Delete… says it removes: the automation thread and its step threads (For each items stay in their tasks). */
-export function deleteSummary(run: AutomationRun | undefined, history: readonly HistoryItem[]): string {
+function deleteSummary(run: AutomationRun | undefined, history: readonly HistoryItem[]): string {
 	const steps = run ? stepThreadsOf(history, run.id).length : 0
 	const fanned = run?.steps.some((step) => step.kind === "each" && !!step.items?.length)
 	return [

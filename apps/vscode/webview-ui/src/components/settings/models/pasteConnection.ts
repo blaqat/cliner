@@ -1,16 +1,18 @@
-import { responsesApiVersion } from "@shared/model-settings-cleanup"
+import {
+	findOpenAiDeployment,
+	isAzureHost,
+	responsesApiVersion,
+	splitOpenAiPath,
+	stripCompatibleEndpoint,
+} from "@shared/model-settings-cleanup"
 
-/** Azure's own hosts, the same list the SDK sends `api-key` to. */
-const AZURE_HOSTS = [".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"]
 const KEY_HEADERS = ["authorization", "api-key", "x-api-key", "ocp-apim-subscription-key"]
 const SKIPPED_HEADERS = ["content-type", "accept", "user-agent", "content-length"]
-const ENDPOINT = /\/(chat\/completions|responses|completions|models|embeddings)$/
 const ENV_REF = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/
 
 export const isAzureOpenAiHost = (url: string | null | undefined) => {
 	try {
-		const host = new URL(url ?? "").hostname.toLowerCase()
-		return AZURE_HOSTS.some((suffix) => host.endsWith(suffix))
+		return isAzureHost(new URL(url ?? "").hostname)
 	} catch {
 		return false
 	}
@@ -97,15 +99,15 @@ export function readPastedConnection(text: string): PastedConnection | { problem
 	const notes: string[] = []
 	const pasted: PastedConnection = { kind: "gateway", baseUrl: "", headers: [], rich: curl, notes }
 
-	const endpoint = ENDPOINT.exec(path)?.[1]
-	const deployment = /^(.*?)\/openai\/deployments\/([^/]+)/.exec(path)
+	const basePath = stripCompatibleEndpoint(path, true)
+	const openAiPath = splitOpenAiPath(path)
+	const deployment = findOpenAiDeployment(path)
 	if (deployment) {
-		pasted.model = decodeURIComponent(deployment[2])
+		pasted.model = decodeURIComponent(deployment.id)
 	}
-	const openAiPrefix = /^(.*?)\/openai(\/v1)?(?:\/|$)/.exec(path)
-	pasted.rich ||= !!endpoint || !!deployment || !!version
+	pasted.rich ||= basePath !== path || !!deployment || !!version
 
-	if (AZURE_HOSTS.some((suffix) => host.endsWith(suffix))) {
+	if (isAzureHost(host)) {
 		// One base for every deployment; the v1 path serves Chat and Responses with no version to keep current.
 		pasted.kind = "azure"
 		pasted.baseUrl = `${url.origin}/openai/v1`
@@ -117,9 +119,9 @@ export function readPastedConnection(text: string): PastedConnection | { problem
 		pasted.kind = "apim"
 		pasted.keyHeader = "Ocp-Apim-Subscription-Key"
 		notes.push("Azure API Management")
-		if (openAiPrefix) {
-			const v1 = !!openAiPrefix[2]
-			pasted.baseUrl = `${url.origin}${openAiPrefix[1]}/openai${v1 ? "/v1" : ""}`
+		if (openAiPath) {
+			const { prefix, v1 } = openAiPath
+			pasted.baseUrl = `${url.origin}${prefix}/openai${v1 ? "/v1" : ""}`
 			if (v1) {
 				pasted.azureApiVersion = null
 				notes.push("no API version")
@@ -127,7 +129,7 @@ export function readPastedConnection(text: string): PastedConnection | { problem
 				pasted.azureApiVersion = takeVersion(version, notes)
 			}
 		} else {
-			pasted.baseUrl = `${url.origin}${path.replace(ENDPOINT, "")}`
+			pasted.baseUrl = `${url.origin}${basePath}`
 			pasted.azureApiVersion = takeVersion(version, notes)
 		}
 	} else if (host === "api.openai.com") {
@@ -136,7 +138,7 @@ export function readPastedConnection(text: string): PastedConnection | { problem
 		notes.push("OpenAI")
 	} else {
 		notes.push(`a gateway at ${url.host}`)
-		pasted.baseUrl = deployment ? `${url.origin}${deployment[1]}/openai` : `${url.origin}${path.replace(ENDPOINT, "")}`
+		pasted.baseUrl = deployment ? `${url.origin}${deployment.prefix}/openai` : `${url.origin}${basePath}`
 		pasted.azureApiVersion = takeVersion(version, notes)
 	}
 	if (deployment) {

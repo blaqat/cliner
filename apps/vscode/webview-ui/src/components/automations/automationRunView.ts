@@ -123,12 +123,12 @@ export const RUN_STATUS_WORDS: Record<AutomationRunStatus, string> = {
 }
 
 /** Steps done of all, for "2/4". */
-export function stepsDone(run: AutomationRun): string {
+function stepsDone(run: AutomationRun): string {
 	return `${run.steps.filter((step) => step.status === "done" || step.status === "skipped").length}/${run.steps.length}`
 }
 
 /** The last step that finished, for "Paused after Research". */
-export function lastFinishedStep(run: AutomationRun): AutomationRunStep | undefined {
+function lastFinishedStep(run: AutomationRun): AutomationRunStep | undefined {
 	return [...run.steps].reverse().find((step) => step.status === "done")
 }
 
@@ -250,7 +250,7 @@ export type RunQuestion =
 	| { kind: "item"; stepId: string; runId?: string; text: string }
 
 /** Options an Ask you step offers: its choices, else a plain Continue. */
-export function askOptions(step: AutomationRunStep): string[] {
+function askOptions(step: AutomationRunStep): string[] {
 	return step.choices?.length ? step.choices : ["Continue"]
 }
 

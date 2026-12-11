@@ -127,13 +127,8 @@ describe("protectAtoms", () => {
 		expect(protectAtoms("use /newtask later").atoms).toEqual([])
 	})
 
-	it("colors every prompt the badge blue, whatever mode it was sent in", () => {
-		const { rerender } = render(<UserMessage messageTs={5} sentMode="plan" text="why?" />)
-		const bubble = () => screen.getByTestId("user-markdown").parentElement as HTMLElement
-		expect(bubble().style.backgroundColor).toBe("var(--vscode-badge-background)")
-		rerender(<UserMessage messageTs={5} sentMode="act" text="fix it" />)
-		expect(bubble().style.backgroundColor).toBe("var(--vscode-badge-background)")
-		rerender(<UserMessage messageTs={5} text="older" />)
-		expect(bubble().style.backgroundColor).toBe("var(--vscode-badge-background)")
+	it("uses the badge background for prompts", () => {
+		render(<UserMessage messageTs={5} text="why?" />)
+		expect(screen.getByTestId("user-markdown").parentElement?.style.backgroundColor).toBe("var(--vscode-badge-background)")
 	})
 })

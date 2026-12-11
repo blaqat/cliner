@@ -4,7 +4,24 @@ import { type ApiFormat, type CompatibleConnection, MODEL_ID_NEEDED, type ModelR
 const AZURE_HOSTS = [".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"]
 const ENDPOINT = /\/(chat\/completions|responses|completions)$/
 
-const isAzureHost = (host: string) => AZURE_HOSTS.some((suffix) => host.toLowerCase().endsWith(suffix))
+export const isAzureHost = (host: string) => AZURE_HOSTS.some((suffix) => host.toLowerCase().endsWith(suffix))
+
+export function splitOpenAiPath(path: string) {
+	const match = /^(.*?)\/openai(\/.*)?$/.exec(path)
+	if (!match) return undefined
+	const [, prefix, rest = ""] = match
+	return { prefix, rest, v1: /^\/v1(\/|$)/.test(rest) }
+}
+
+export function findOpenAiDeployment(path: string) {
+	const match = /^(.*?)\/openai\/deployments\/([^/]+)/.exec(path)
+	return match && { prefix: match[1], id: match[2] }
+}
+
+export function stripCompatibleEndpoint(path: string, includeCollections = false): string {
+	const endpoint = ENDPOINT.exec(path) ?? (includeCollections ? /\/(models|embeddings)$/.exec(path) : null)
+	return endpoint ? path.slice(0, endpoint.index) : path
+}
 
 /**
  * The oldest `api-version` Azure's Responses API takes. A version picked for Chat Completions is older, and
@@ -94,7 +111,8 @@ export function cleanBaseUrl(baseUrl: string, savedVersion?: string | null): Cle
 	const path = url.pathname.replace(/\/+$/, "")
 	const urlVersion = url.searchParams.get("api-version")?.trim() || undefined
 	const saved = savedVersion?.trim() || undefined
-	const at = /^(.*?)\/openai(\/.*)?$/.exec(path)
+	const at = splitOpenAiPath(path)
+	const deployment = findOpenAiDeployment(path)
 	const result: CleanedBaseUrl = { baseUrl }
 	/** The version requests would send, moved up when Responses refuses it. */
 	const keepVersion = () => {
@@ -104,11 +122,9 @@ export function cleanBaseUrl(baseUrl: string, savedVersion?: string | null): Cle
 	}
 	let next: string
 	if (isAzureHost(url.hostname) && (at || path === "")) {
-		const prefix = at?.[1] ?? ""
-		const rest = at?.[2] ?? ""
-		const deployment = /^\/deployments\/([^/]+)/.exec(rest)?.[1]
-		if (deployment) {
-			result.deployment = decodeURIComponent(deployment)
+		const { prefix, rest } = at ?? { prefix: "", rest: "" }
+		if (deployment?.prefix === prefix) {
+			result.deployment = decodeURIComponent(deployment.id)
 		}
 		const version = saved ?? urlVersion
 		if (rest || isPreResponsesApiVersion(version)) {
@@ -122,18 +138,16 @@ export function cleanBaseUrl(baseUrl: string, savedVersion?: string | null): Cle
 			keepVersion()
 		}
 	} else if (at) {
-		const rest = at[2] ?? ""
-		const deployment = /^\/deployments\/([^/]+)/.exec(rest)?.[1]
-		if (deployment) {
-			result.deployment = decodeURIComponent(deployment)
+		if (deployment?.prefix === at.prefix) {
+			result.deployment = decodeURIComponent(deployment.id)
 		}
-		next = `${url.origin}${at[1]}/openai${/^\/v1(\/|$)/.test(rest) ? "/v1" : ""}`
+		next = `${url.origin}${at.prefix}/openai${at.v1 ? "/v1" : ""}`
 		keepVersion()
 	} else {
 		const params = new URLSearchParams(url.search)
 		params.delete("api-version")
 		const query = params.toString()
-		next = `${url.origin}${path.replace(ENDPOINT, "")}${query ? `?${query}` : ""}`
+		next = `${url.origin}${stripCompatibleEndpoint(path)}${query ? `?${query}` : ""}`
 		keepVersion()
 	}
 	// A trailing slash alone isn't worth rewriting what someone typed.

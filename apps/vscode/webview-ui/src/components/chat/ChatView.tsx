@@ -479,7 +479,6 @@ export const ChatPane = memo(function ChatPane({ isHidden, showAnnouncement, hid
 						say: "user_feedback" as const,
 						ts: lastEarlierTurn.ts,
 						text: lastEarlierTurn.prompt,
-						sentMode: lastEarlierTurn.sentMode,
 					}
 				: undefined,
 		[lastEarlierTurn],

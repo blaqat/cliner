@@ -22,7 +22,6 @@ export interface MinimapTurn {
 	/** The prompt, flattened ("" for agent output before any prompt). */
 	prompt: string
 	/** The mode the prompt was sent in, when it recorded one. */
-	sentMode?: ClineMessage["sentMode"]
 	/** The reply's latest text, flattened. */
 	reply?: string
 	/** The block the reply's latest text came from. */
@@ -251,14 +250,13 @@ function scanTurns(
 	// Per turn, the last rendered message that isn't bookkeeping: what a finished turn ended on.
 	const endedOn = new Map<MinimapTurn, ClineMessage>()
 	let lastStartedAt = 0
-	const start = (index: number, ts: number, prompt: string, messageIndex: number, sentMode?: ClineMessage["sentMode"]) => {
+	const start = (index: number, ts: number, prompt: string, messageIndex: number) => {
 		turn = {
 			index,
 			startIndex: index,
 			endIndex: index,
 			ts,
 			prompt,
-			...(sentMode ? { sentMode } : {}),
 			replyKind: "agent",
 			tools: 0,
 			errors: 0,
@@ -269,7 +267,7 @@ function scanTurns(
 		turns.push(turn)
 	}
 	if (task && from === 0) {
-		start(rowByTs.get(task.ts) ?? 0, task.ts, userSnippet(task), 0, task.sentMode)
+		start(rowByTs.get(task.ts) ?? 0, task.ts, userSnippet(task), 0)
 	}
 
 	// Nearest rendered row at or after message `from`, from a table built the first time it's asked.
@@ -294,7 +292,7 @@ function scanTurns(
 			const optionRow = previous?.type === "ask" ? rowByTs.get(previous.ts) : undefined
 			const index = row ?? optionRow ?? nextRenderedRow(messageIndex + 1)
 			if (index !== undefined) {
-				start(index, message.ts, userSnippet(message), messageIndex, message.sentMode)
+				start(index, message.ts, userSnippet(message), messageIndex)
 			}
 			continue
 		}

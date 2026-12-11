@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { applyFormat, continueList, prefixLines, wrapSelection } from "./docFormat"
-import { addedLineNumbers, changedSection, diffCounts, noteBlocks, noteSections } from "./noteBlocks"
+import { addedLineNumbers, changedSection, diffCounts, noteBlocks } from "./noteBlocks"
 
 describe("doc format bar", () => {
 	it("wraps the selection, or a selected placeholder, and unwraps when already wrapped", () => {
@@ -49,10 +49,5 @@ describe("marked note", () => {
 	it("marks only the list item that was added, under its section", () => {
 		const blocks = noteBlocks(content, addedLineNumbers(diff))
 		expect(blocks.filter((block) => block.marked).map((block) => block.raw)).toEqual(["- new line"])
-		const sections = noteSections(blocks)
-		expect(sections.map((section) => [section.heading, section.marked])).toEqual([
-			["Flow", false],
-			["Gotchas", true],
-		])
 	})
 })

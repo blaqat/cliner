@@ -320,21 +320,6 @@ function costStopMessage(limit: number, spent: string): string {
 	return `Stopped at its ${formattedLimit} cost limit (${spent} spent). Resume to allow another ${formattedLimit}.`
 }
 
-function restoreCostStopMessage(run: AutomationRun): AutomationRun {
-	if (run.status !== "stopped" || !run.costLimit || run.costLimit >= 0.01 || !run.error) return run
-	// Old runs saved the exact limit and only the rounded spend in the stop message.
-	const legacy =
-		/^Stopped at its \$\d+\.\d{2} cost limit \(\$(\d+\.\d{2}) spent\)\. Resume to allow another \$\d+\.\d{2}\.$/.exec(
-			run.error,
-		)
-	if (!legacy) return run
-	const spent = Number(legacy[1])
-	return {
-		...run,
-		error: costStopMessage(run.costLimit, spent ? formatAutomationCost(spent) : `less than ${formatAutomationCost(0.01)}`),
-	}
-}
-
 /** A run that was going when its window closed: what finished stays, the rest is stopped or skipped. */
 function interruptedRun(run: AutomationRun, now: number): AutomationRun {
 	return {
@@ -468,7 +453,7 @@ export class AutomationRunner {
 		if (costBase !== undefined) this.costBases.set(run.id, costBase)
 		if (threadPending) this.pendingThreads.add(run.id)
 		else this.pendingThreads.delete(run.id)
-		return restoreCostStopMessage(run)
+		return run
 	}
 
 	/** A run as kept on disk: the wire run plus what it needs to resume after a restart. */
@@ -1818,11 +1803,6 @@ export class AutomationRunner {
 
 	private addUserContext(runId: string, entry: AutomationUserContext): void {
 		this.userContexts.set(runId, [...(this.userContexts.get(runId) ?? []), entry])
-	}
-
-	/** The user's pick on a legacy run block. */
-	answer(runId: string, stepId: string, choice: string): Promise<void> {
-		return this.answerQuestion(runId, stepId, { text: choice, choice: true })
 	}
 
 	async answerQuestion(runId: string, stepId: string, answer: CheckpointAnswer, decisionId?: string): Promise<void> {

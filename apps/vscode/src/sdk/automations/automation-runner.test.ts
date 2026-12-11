@@ -207,8 +207,8 @@ describe("AutomationRunner", () => {
 		// The checkpoint offers the group's threads and waits.
 		expect(h.run().status).toBe("waiting")
 		expect(h.run().steps[3]).toMatchObject({ status: "waiting", choices: ["Plan A", "Plan B"] })
-		await expect(h.runner.answer("run-1", "pick", "Plan C")).rejects.toThrow("Pick one of")
-		await h.runner.answer("run-1", "pick", "Plan A")
+		await expect(h.runner.answerQuestion("run-1", "pick", { text: "Plan C", choice: true })).rejects.toThrow("Pick one of")
+		await h.runner.answerQuestion("run-1", "pick", { text: "Plan A", choice: true })
 		await flush()
 
 		// Build gets the picked thread's reply and the base default.
@@ -342,7 +342,7 @@ describe("AutomationRunner", () => {
 		await h.finish("thread-1", "Research notes")
 		await h.finish("thread-2", "Plan A text")
 		await h.finish("thread-3", "Plan B text")
-		await h.runner.answer("run-1", "pick", "Plan B")
+		await h.runner.answerQuestion("run-1", "pick", { text: "Plan B", choice: true })
 		await flush()
 		expect(h.run().status).toBe("failed")
 		expect(h.run().steps[4].status).toBe("failed")
@@ -573,30 +573,6 @@ describe("AutomationRunner", () => {
 		await h.runner.resume("run-1", definition)
 		await flush()
 		expect(h.run().status).toBe("running")
-	})
-
-	it("restores the exact sub-cent limit in a saved stop message", async () => {
-		const h = harness(undefined, {
-			load: async () => [
-				{
-					id: "legacy",
-					title: "Cost test",
-					automation: "cost-test",
-					taskGroupId: "task",
-					values: {},
-					steps: [],
-					status: "stopped",
-					startedAt: 1,
-					endedAt: 2,
-					costLimit: 0.001,
-					error: "Stopped at its $0.00 cost limit ($0.00 spent). Resume to allow another $0.00.",
-				},
-			],
-		})
-		await h.runner.load()
-		expect(h.runner.list()[0].error).toBe(
-			"Stopped at its $0.001 cost limit (less than $0.01 spent). Resume to allow another $0.001.",
-		)
 	})
 
 	it("stops running threads and keeps what finished", async () => {
