@@ -10,6 +10,7 @@ import {
 	useState,
 } from "react"
 import type { ContextProp, ListProps } from "react-virtuoso"
+import { paneDebug, usePaneDebugMount } from "@/components/panes/paneDebug"
 
 export const ESTIMATED_CHAT_ROW_HEIGHT = 220
 // Placement normally takes a few frames. If it still hasn't finished once the panel has had height this
@@ -39,6 +40,12 @@ export const ChatList = forwardRef<HTMLDivElement, ListProps & ContextProp<ChatL
 	const [placed, setPlaced] = useState(!needsPlacement)
 	// Shown by the fallback before placement finished. Placement keeps going until the reader scrolls.
 	const [revealed, setRevealed] = useState(false)
+	// Diagnostics (off unless enabled): a list that mounts again or hides to place itself is a visible flash.
+	usePaneDebugMount("ChatList", listRef)
+	useEffect(() => {
+		paneDebug(placed ? "ChatList.placed" : "ChatList.hidden", listRef.current)
+		if (revealed) paneDebug("ChatList.revealed", listRef.current)
+	}, [placed, revealed])
 	const rows = Array.isArray(children) ? children : []
 	const last = rows.at(-1)
 	const hasTail = isValidElement<{ "data-index": number }>(last) && last.props["data-index"] === context.rowCount - 1

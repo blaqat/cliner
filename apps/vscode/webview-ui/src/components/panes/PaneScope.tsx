@@ -1,7 +1,7 @@
 import type { ClineMessage, ExtensionState, PaneThreadView } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import type React from "react"
-import { type ReactNode, useMemo } from "react"
+import { type ReactNode, useEffect, useMemo } from "react"
 import {
 	type NavigationHistory,
 	NavigationHistoryContext,
@@ -9,6 +9,7 @@ import {
 } from "@/components/navigation/NavigationHistoryContext"
 import { backTarget, HOME, jumpToLocation, type NavLocation, popLocation, pushLocation } from "@/components/navigation/navHistory"
 import { ExtensionStateContext, type ExtensionStateContextType, useExtensionState } from "@/context/ExtensionStateContext"
+import { paneDebug } from "./paneDebug"
 import { PaneScopeContext } from "./paneScopeContext"
 import {
 	focusPane,
@@ -124,6 +125,9 @@ export function paneState(
 	focus: () => void,
 ): ExtensionStateContextType {
 	const common: Partial<ExtensionStateContextType> = {
+		// The epoch numbers the focused thread's transcript and changes on every focus switch: this pane's
+		// transcript isn't that one, so a switch elsewhere must not look like a new transcript here.
+		epoch: undefined,
 		showWalkthrough: false,
 		walkthroughAuthoredId: undefined,
 		checkpointRestoreInput: undefined,
@@ -268,6 +272,11 @@ export const PaneStateScope = ({ paneId, children }: { paneId: string; children:
 		() => (live ? app : paneNavigation(paneId, stack ?? [HOME], app, app?.describe ?? fallbackDescribe)),
 		[live, app, paneId, stack],
 	)
+
+	const source = live ? "live" : snapshot ? "snapshot" : "none"
+	useEffect(() => {
+		paneDebug(`source.${source}`, paneId)
+	}, [source, paneId])
 
 	return (
 		<PaneScopeContext.Provider value={scope}>

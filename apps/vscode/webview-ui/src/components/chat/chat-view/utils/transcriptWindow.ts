@@ -27,6 +27,13 @@ export function headRowShift(previous: ChatRow[], next: ChatRow[]): number | und
 	return undefined
 }
 
+/** Whether both lists start with the same row (the same Load row, or the same first message). */
+function sameHead(previous: ChatRow[], next: ChatRow[]): boolean {
+	const a = firstMessage(previous[0])
+	const b = firstMessage(next[0])
+	return !!a && !!b && a.ts === b.ts
+}
+
 /** Paged lists start high so earlier pages can be prepended without going below zero. */
 export const FIRST_PAGED_ITEM_INDEX = 1_000_000_000
 
@@ -51,7 +58,9 @@ export function nextChatListPosition(
 ): ChatListPosition & { headChanged: boolean } {
 	const fresh = next.start > 1 ? FIRST_PAGED_ITEM_INDEX : 0
 	if (previous?.taskTs !== next.taskTs) return { ...next, firstIndex: fresh, generation: 0, headChanged: false }
-	if (previous.start === next.start && previous.epoch === next.epoch) {
+	if (previous.start === next.start && (previous.epoch === next.epoch || sameHead(previous.rows, next.rows))) {
+		// A new epoch alone (the thread focused again, or its pane switching between the host's view and the
+		// live one) starts the window at the same row: every row keeps its index, and the list stays mounted.
 		return { ...next, firstIndex: previous.firstIndex, generation: previous.generation, headChanged: false }
 	}
 	const shift = headRowShift(previous.rows, next.rows)

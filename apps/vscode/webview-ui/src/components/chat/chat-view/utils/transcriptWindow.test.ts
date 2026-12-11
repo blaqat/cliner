@@ -49,6 +49,18 @@ describe("paged chat list", () => {
 			expect(sent).toMatchObject({ firstIndex: FIRST_PAGED_ITEM_INDEX - 2, generation: 0, headChanged: false })
 		})
 
+		it("keeps the list across a new epoch that starts at the same row, even one with nothing to line up", () => {
+			// A thread still waiting on its first reply has one row: nothing after row 0 to line up by. A new
+			// epoch (its pane switching between the host's view and the live one) must not remount it.
+			const waiting = at(undefined, 1, [task], 1)
+			expect(at(waiting, 1, [task], 7)).toMatchObject({ firstIndex: 0, generation: 0, headChanged: false })
+			const windowed = at(undefined, 5, [LOAD_EARLIER_ROW, row(5), row(6)], 1)
+			expect(at(windowed, 5, [LOAD_EARLIER_ROW, row(5), row(6)], 3)).toMatchObject({
+				firstIndex: FIRST_PAGED_ITEM_INDEX,
+				generation: 0,
+			})
+		})
+
 		it("gives a list it can't line up a fresh index and a new instance", () => {
 			const open = at(undefined, 5, [LOAD_EARLIER_ROW, row(5), row(6)])
 			const replaced = at(open, 9, [LOAD_EARLIER_ROW, row(9), row(10)], 2)

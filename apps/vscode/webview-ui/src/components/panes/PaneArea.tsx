@@ -23,6 +23,7 @@ import { type ExtensionStateContextType, useExtensionState } from "@/context/Ext
 import { cn } from "@/lib/utils"
 import { modKeyLabel } from "@/utils/platformUtils"
 import { PaneStateScope, snapshotNeedsYou, threadSnapshot } from "./PaneScope"
+import { paneDebug } from "./paneDebug"
 import {
 	DIVIDER_SIZE,
 	type DividerSpec,
@@ -363,6 +364,9 @@ const PaneFrame = ({
 	const item = thread ? state.taskHistory?.find((entry) => entry.id === thread) : undefined
 	const waiting = !!thread && !live && !threadSnapshot(state, thread)
 	const notice = usePaneNotice(id)
+	useEffect(() => {
+		if (waiting) paneDebug("pane-loading", id)
+	}, [waiting, id])
 	useEffect(() => {
 		if (!notice) return
 		const timer = setTimeout(() => clearPaneNotice(id), NOTICE_MS)

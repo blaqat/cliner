@@ -5,6 +5,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react"
 import { Virtuoso } from "react-virtuoso"
 import ChatRow from "@/components/chat/ChatRow"
 import { StickyUserMessage } from "@/components/chat/task-header/StickyUserMessage"
+import { paneDebug } from "@/components/panes/paneDebug"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
 import { TaskServiceClient } from "@/services/grpc-client"
@@ -195,6 +196,12 @@ export const MessagesArea: React.FC<MessagesAreaProps> = ({
 	const { firstIndex: firstItemIndex, headChanged } = position
 	const listInstance = `${task.ts}:${position.generation}`
 	listPosition.current = position
+	// Diagnostics (off unless enabled): a new list instance remounts Virtuoso and places the list again.
+	const shownInstance = useRef(listInstance)
+	useEffect(() => {
+		if (shownInstance.current !== listInstance) paneDebug("Virtuoso.rekey", scrollContainerRef.current)
+		shownInstance.current = listInstance
+	}, [listInstance, scrollContainerRef])
 
 	const { preparing, ...viewport } = useChatListViewport(
 		listInstance,
