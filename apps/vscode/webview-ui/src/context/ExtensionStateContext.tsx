@@ -1,6 +1,6 @@
 import { DEFAULT_AUTO_APPROVAL_SETTINGS } from "@shared/AutoApprovalSettings"
 import { DEFAULT_BROWSER_SETTINGS } from "@shared/BrowserSettings"
-import { DEFAULT_PLATFORM, type ExtensionState, type PaneThreadView } from "@shared/ExtensionMessage"
+import { DEFAULT_PLATFORM, type ExtensionState, type ExtensionStateUpdate, type PaneThreadView } from "@shared/ExtensionMessage"
 import { DEFAULT_MCP_DISPLAY_MODE } from "@shared/McpDisplayMode"
 import type { UserInfo } from "@shared/proto/cline/account"
 import { EmptyRequest } from "@shared/proto/cline/common"
@@ -44,6 +44,7 @@ import {
 } from "../components/settings/settingsTargets"
 import { toggleTopBarPanel } from "../components/topbar/topBarPanels"
 import { McpServiceClient, ModelsServiceClient, StateServiceClient, UiServiceClient } from "../services/grpc-client"
+import { fullPostBase, keepUnchanged, type LeftTranscript, nextLeftTranscript, resolveStatePost } from "./statePost"
 
 const EMPTY_TOGGLES: Record<string, boolean> = Object.freeze({})
 
@@ -590,9 +591,142 @@ export const ExtensionStateContextProvider: React.FC<{
 	// snapshots both feed this reducer so the transcript converges correctly regardless of
 	// arrival order, duplication, or loss. See messageReducer.ts.
 	const replicaRef = useRef<ReplicaState>(createReplicaState())
+	// The transcript just left (another thread's), which the host may reference rows of (see state-delta.ts).
+	const leftTranscriptRef = useRef<LeftTranscript>()
 
 	// Subscribe to state updates and UI events using the gRPC streaming API
 	useEffect(() => {
+		// A post whose row references (see state-delta.ts) couldn't all be put back: read the host's
+		// transcript and pane views again, in full.
+		let recovering = false
+		const recoverRows = () => {
+			if (recovering) return
+			recovering = true
+			StateServiceClient.getLatestState(EmptyRequest.create({}))
+				.then((response) => {
+					const latest = parseWebviewState(response)
+					applyPost(
+						{
+							clineMessages: latest.clineMessages,
+							epoch: latest.epoch,
+							stateVersion: latest.stateVersion,
+							turnState: latest.turnState,
+							transcriptWindow: latest.transcriptWindow,
+							paneThreadViews: latest.paneThreadViews,
+							paneThreadIds: latest.paneThreadIds,
+						},
+						false,
+					)
+				})
+				.catch((error) => console.error("Couldn't read the state again:", error))
+				.finally(() => {
+					recovering = false
+				})
+		}
+		const applyPost = (stateData: ExtensionStateUpdate, resolveRefs = true) => {
+			const requested = requestedThreadRef.current
+			if (
+				("version" in stateData && !stateData.currentTaskItem) ||
+				(requested &&
+					stateData.currentTaskItem &&
+					(requested === stateData.currentTaskItem.id ||
+						(requested === "*" && stateData.currentTaskItem.id !== homeSourceTaskRef.current)))
+			)
+				setHomePending(false)
+			setState((prevState) => {
+				// References resolve against what the webview has as this post applies (posts apply in order).
+				const resolved = resolveRefs
+					? resolveStatePost(stateData, prevState, leftTranscriptRef.current)
+					: { post: stateData, missing: false }
+				if (resolved.missing) queueMicrotask(recoverRows)
+				leftTranscriptRef.current = nextLeftTranscript(resolved.post, prevState, leftTranscriptRef.current)
+				return nextState(prevState, keepUnchanged(resolved.post, prevState))
+			})
+		}
+		const nextState = (prevState: ExtensionState, stateData: ExtensionStateUpdate): ExtensionState => {
+			// Versioning logic for autoApprovalSettings
+			const incomingVersion = stateData.autoApprovalSettings?.version ?? 1
+			const currentVersion = prevState.autoApprovalSettings?.version ?? 1
+			const shouldUpdateAutoApproval = incomingVersion > currentVersion
+
+			// Route the snapshot's transcript through the convergent-replica reducer:
+			// merge by ts/seq within the same epoch (never truncate), replace on a
+			// newer epoch, ignore stale/older snapshots. Unstamped (classic/legacy)
+			// state defaults to epoch 0 / version 0, which merges.
+			const before = replicaRef.current
+			replicaRef.current = reducerApplyStateSnapshot(
+				replicaRef.current,
+				stateData.clineMessages ?? [],
+				stateData.epoch ?? 0,
+				stateData.stateVersion ?? 0,
+				stateData.turnState,
+				stateData.transcriptWindow,
+				stateData.transcriptOrder,
+			)
+			// A partial can move the epoch ahead of its snapshot. A post that's behind
+			// skips only its transcript fields: the host won't resend the rest (history,
+			// statuses, groups) until they change again.
+			const staleTranscript =
+				stateData.epoch !== undefined &&
+				(stateData.epoch < before.epoch ||
+					(stateData.epoch === before.epoch &&
+						stateData.stateVersion !== undefined &&
+						stateData.stateVersion < before.stateVersion &&
+						!!(stateData.transcriptWindow || before.transcriptWindow)))
+			// Use the seq-gated turnState from the replica, NOT the raw snapshot's, so a
+			// late/stale snapshot carrying an older phase (e.g. "idle") cannot revert a
+			// newer phase (e.g. "streaming") and hide the Cancel button. Falls back to
+			// undefined for classic/legacy state.
+
+			const newState: ExtensionState = {
+				// Full snapshots still clear absent optional values such as currentTaskItem (a full post
+				// that leaves out unchanged values names the cleared ones). Partial posts preserve the rest.
+				...("version" in stateData ? fullPostBase(prevState, stateData) : prevState),
+				...(stateData as ExtensionState),
+				...(staleTranscript
+					? {
+							epoch: prevState.epoch,
+							stateVersion: prevState.stateVersion,
+							transcriptOrder: prevState.transcriptOrder,
+						}
+					: {}),
+				clineMessages: replicaRef.current.messages,
+				turnState: replicaRef.current.turnState,
+				transcriptWindow: replicaRef.current.transcriptWindow,
+				taskHistory: stateData.taskHistory ?? prevState.taskHistory,
+				sessionStatuses: stateData.sessionStatuses ?? prevState.sessionStatuses,
+				subagentCounts: stateData.subagentCounts ?? prevState.subagentCounts,
+				taskGroups: stateData.taskGroups ?? prevState.taskGroups,
+				// Pane views arrive only when they change; the id list says which still exist.
+				paneThreadViews: mergePaneThreadViews(
+					prevState.paneThreadViews,
+					stateData.paneThreadViews,
+					stateData.paneThreadIds,
+				),
+				// An unversioned snapshot is a legacy full update. Do not
+				// retain its predecessor's version across that boundary.
+				taskHistoryVersion: stateData.taskHistoryVersion,
+				autoApprovalSettings:
+					shouldUpdateAutoApproval && stateData.autoApprovalSettings
+						? stateData.autoApprovalSettings
+						: prevState.autoApprovalSettings,
+			}
+			delete newState.clearedKeys
+
+			// Update welcome screen state based on API configuration if welcome view not in progress
+			if (!newState.welcomeViewCompleted && !showWelcome) {
+				setShowWelcome(true)
+				setOnboardingModels(newState.onboardingModels)
+			} else if (newState.welcomeViewCompleted) {
+				setShowWelcome(false)
+				setOnboardingModels(undefined)
+			}
+
+			setDidHydrateState(true)
+
+			return newState
+		}
+
 		// Set up state subscription
 		stateSubscriptionRef.current = StateServiceClient.subscribeToState(EmptyRequest.create({}), {
 			onResponse: (response: WebviewStatePayload) => {
@@ -605,97 +739,7 @@ export const ExtensionStateContextProvider: React.FC<{
 							typeof response.stateJson === "string" ? response.stateJson.length : response.stateJson.byteLength,
 							performance.now() - parseStart,
 						)
-						const requested = requestedThreadRef.current
-						if (
-							("version" in stateData && !stateData.currentTaskItem) ||
-							(requested &&
-								stateData.currentTaskItem &&
-								(requested === stateData.currentTaskItem.id ||
-									(requested === "*" && stateData.currentTaskItem.id !== homeSourceTaskRef.current)))
-						)
-							setHomePending(false)
-						setState((prevState) => {
-							// Versioning logic for autoApprovalSettings
-							const incomingVersion = stateData.autoApprovalSettings?.version ?? 1
-							const currentVersion = prevState.autoApprovalSettings?.version ?? 1
-							const shouldUpdateAutoApproval = incomingVersion > currentVersion
-
-							// Route the snapshot's transcript through the convergent-replica reducer:
-							// merge by ts/seq within the same epoch (never truncate), replace on a
-							// newer epoch, ignore stale/older snapshots. Unstamped (classic/legacy)
-							// state defaults to epoch 0 / version 0, which merges.
-							const before = replicaRef.current
-							replicaRef.current = reducerApplyStateSnapshot(
-								replicaRef.current,
-								stateData.clineMessages ?? [],
-								stateData.epoch ?? 0,
-								stateData.stateVersion ?? 0,
-								stateData.turnState,
-								stateData.transcriptWindow,
-								stateData.transcriptOrder,
-							)
-							// A partial can move the epoch ahead of its snapshot. A post that's behind
-							// skips only its transcript fields: the host won't resend the rest (history,
-							// statuses, groups) until they change again.
-							const staleTranscript =
-								stateData.epoch !== undefined &&
-								(stateData.epoch < before.epoch ||
-									(stateData.epoch === before.epoch &&
-										stateData.stateVersion !== undefined &&
-										stateData.stateVersion < before.stateVersion &&
-										!!(stateData.transcriptWindow || before.transcriptWindow)))
-							// Use the seq-gated turnState from the replica, NOT the raw snapshot's, so a
-							// late/stale snapshot carrying an older phase (e.g. "idle") cannot revert a
-							// newer phase (e.g. "streaming") and hide the Cancel button. Falls back to
-							// undefined for classic/legacy state.
-
-							const newState = {
-								// Full snapshots still clear absent optional values such as
-								// currentTaskItem. Partial posts preserve the rest of state.
-								...("version" in stateData ? (stateData as ExtensionState) : prevState),
-								...stateData,
-								...(staleTranscript
-									? {
-											epoch: prevState.epoch,
-											stateVersion: prevState.stateVersion,
-											transcriptOrder: prevState.transcriptOrder,
-										}
-									: {}),
-								clineMessages: replicaRef.current.messages,
-								turnState: replicaRef.current.turnState,
-								transcriptWindow: replicaRef.current.transcriptWindow,
-								taskHistory: stateData.taskHistory ?? prevState.taskHistory,
-								sessionStatuses: stateData.sessionStatuses ?? prevState.sessionStatuses,
-								subagentCounts: stateData.subagentCounts ?? prevState.subagentCounts,
-								taskGroups: stateData.taskGroups ?? prevState.taskGroups,
-								// Pane views arrive only when they change; the id list says which still exist.
-								paneThreadViews: mergePaneThreadViews(
-									prevState.paneThreadViews,
-									stateData.paneThreadViews,
-									stateData.paneThreadIds,
-								),
-								// An unversioned snapshot is a legacy full update. Do not
-								// retain its predecessor's version across that boundary.
-								taskHistoryVersion: stateData.taskHistoryVersion,
-								autoApprovalSettings:
-									shouldUpdateAutoApproval && stateData.autoApprovalSettings
-										? stateData.autoApprovalSettings
-										: prevState.autoApprovalSettings,
-							}
-
-							// Update welcome screen state based on API configuration if welcome view not in progress
-							if (!newState.welcomeViewCompleted && !showWelcome) {
-								setShowWelcome(true)
-								setOnboardingModels(newState.onboardingModels)
-							} else if (newState.welcomeViewCompleted) {
-								setShowWelcome(false)
-								setOnboardingModels(undefined)
-							}
-
-							setDidHydrateState(true)
-
-							return newState
-						})
+						applyPost(stateData)
 					} catch (error) {
 						console.error("Error parsing state JSON:", error)
 						console.log("[DEBUG] ERR getting state", error)
@@ -1133,102 +1177,189 @@ export const ExtensionStateContextProvider: React.FC<{
 		}
 	}, [])
 
-	const contextValue: ExtensionStateContextType = {
-		...state,
-		taskHistory: optimisticHistory,
-		currentTaskItem: homePending ? undefined : state.currentTaskItem ? patchHistoryItem(state.currentTaskItem) : undefined,
-		...(homePending ? { clineMessages: [], transcriptWindow: undefined, turnState: undefined, queuedPrompts: [] } : {}),
-		didHydrateState,
-		showWelcome,
-		onboardingModels,
-		openRouterModels,
-		vercelAiGatewayModels,
-		hicapModels,
-		liteLlmModels,
-		openAiModels,
-		requestyModels,
-		groqModels: groqModelsState,
-		basetenModels: basetenModelsState,
-		huggingFaceModels,
-		providerModelsByProvider,
-		latestModelRequestIdByProvider,
-		mcpServers,
-		totalTasksSize,
-		availableTerminalProfiles,
-		showMarketplace,
-		showMcp,
-		mcpTab,
-		showSettings,
-		settingsNavigationRequest,
-		settingsInitialModelTab,
-		windowFocused,
-		showHistory,
-		showAccount,
-		showWorktrees,
-		showWalkthrough,
-		walkthroughAuthoredId,
-		taskGroupView,
-		showAnnouncement,
-		globalClineRulesToggles: state.globalClineRulesToggles || EMPTY_TOGGLES,
-		localClineRulesToggles: state.localClineRulesToggles || EMPTY_TOGGLES,
-		localCursorRulesToggles: state.localCursorRulesToggles || EMPTY_TOGGLES,
-		localWindsurfRulesToggles: state.localWindsurfRulesToggles || EMPTY_TOGGLES,
-		localAgentsRulesToggles: state.localAgentsRulesToggles || EMPTY_TOGGLES,
-		localWorkflowToggles: state.localWorkflowToggles || EMPTY_TOGGLES,
-		globalWorkflowToggles: state.globalWorkflowToggles || EMPTY_TOGGLES,
-		remoteRulesToggles: state.remoteRulesToggles || EMPTY_TOGGLES,
-		remoteWorkflowToggles: state.remoteWorkflowToggles || EMPTY_TOGGLES,
-		enableCheckpointsSetting: state.enableCheckpointsSetting,
+	// Memoized: a render of this provider that changes nothing (a setter, an unrelated local state) must
+	// not hand every consumer (each pane's chat and rows) a new value.
+	const contextValue = useMemo<ExtensionStateContextType>(
+		() => ({
+			...state,
+			taskHistory: optimisticHistory,
+			currentTaskItem: homePending
+				? undefined
+				: state.currentTaskItem
+					? patchHistoryItem(state.currentTaskItem)
+					: undefined,
+			...(homePending ? { clineMessages: [], transcriptWindow: undefined, turnState: undefined, queuedPrompts: [] } : {}),
+			didHydrateState,
+			showWelcome,
+			onboardingModels,
+			openRouterModels,
+			vercelAiGatewayModels,
+			hicapModels,
+			liteLlmModels,
+			openAiModels,
+			requestyModels,
+			groqModels: groqModelsState,
+			basetenModels: basetenModelsState,
+			huggingFaceModels,
+			providerModelsByProvider,
+			latestModelRequestIdByProvider,
+			mcpServers,
+			totalTasksSize,
+			availableTerminalProfiles,
+			showMarketplace,
+			showMcp,
+			mcpTab,
+			showSettings,
+			settingsNavigationRequest,
+			settingsInitialModelTab,
+			windowFocused,
+			showHistory,
+			showAccount,
+			showWorktrees,
+			showWalkthrough,
+			walkthroughAuthoredId,
+			taskGroupView,
+			showAnnouncement,
+			globalClineRulesToggles: state.globalClineRulesToggles || EMPTY_TOGGLES,
+			localClineRulesToggles: state.localClineRulesToggles || EMPTY_TOGGLES,
+			localCursorRulesToggles: state.localCursorRulesToggles || EMPTY_TOGGLES,
+			localWindsurfRulesToggles: state.localWindsurfRulesToggles || EMPTY_TOGGLES,
+			localAgentsRulesToggles: state.localAgentsRulesToggles || EMPTY_TOGGLES,
+			localWorkflowToggles: state.localWorkflowToggles || EMPTY_TOGGLES,
+			globalWorkflowToggles: state.globalWorkflowToggles || EMPTY_TOGGLES,
+			remoteRulesToggles: state.remoteRulesToggles || EMPTY_TOGGLES,
+			remoteWorkflowToggles: state.remoteWorkflowToggles || EMPTY_TOGGLES,
+			enableCheckpointsSetting: state.enableCheckpointsSetting,
 
-		// Navigation functions
-		navigateToMarketplace,
-		navigateToMcp,
-		navigateToSettings,
-		navigateToSettingsModelPicker,
-		navigateToHistory,
-		navigateToAccount,
-		navigateToWorktrees,
-		navigateToWalkthrough,
-		navigateToTaskGroup,
-		navigateToChat,
-		navigateHome,
+			// Navigation functions
+			navigateToMarketplace,
+			navigateToMcp,
+			navigateToSettings,
+			navigateToSettingsModelPicker,
+			navigateToHistory,
+			navigateToAccount,
+			navigateToWorktrees,
+			navigateToWalkthrough,
+			navigateToTaskGroup,
+			navigateToChat,
+			navigateHome,
 
-		// Message deep links
-		openMessageTarget,
-		clearOpenMessageTarget,
+			// Message deep links
+			openMessageTarget,
+			clearOpenMessageTarget,
 
-		// Hide functions
-		hideSettings,
-		hideHistory,
-		hideAccount,
-		hideWorktrees,
-		hideWalkthrough,
-		hideTaskGroupView,
-		hideAnnouncement,
-		closeMarketplaceView,
-		setShowAnnouncement,
-		setShowWelcome,
-		setOnboardingModels,
-		startProviderModelsRequest,
-		applyProviderModelsResponse,
-		setMcpServers,
-		setRequestyModels,
-		setGroqModels,
-		setBasetenModels,
-		setHuggingFaceModels,
-		setShowMarketplace,
-		setShowMcp,
-		closeMcpView,
-		...toggleSetters,
-		setMcpTab,
-		setTotalTasksSize,
-		refreshOpenRouterModels,
-		refreshVercelAiGatewayModels,
-		refreshHicapModels,
-		refreshLiteLlmModels,
-		expandTaskHeader,
-		setExpandTaskHeader,
-	}
+			// Hide functions
+			hideSettings,
+			hideHistory,
+			hideAccount,
+			hideWorktrees,
+			hideWalkthrough,
+			hideTaskGroupView,
+			hideAnnouncement,
+			closeMarketplaceView,
+			setShowAnnouncement,
+			setShowWelcome,
+			setOnboardingModels,
+			startProviderModelsRequest,
+			applyProviderModelsResponse,
+			setMcpServers,
+			setRequestyModels,
+			setGroqModels,
+			setBasetenModels,
+			setHuggingFaceModels,
+			setShowMarketplace,
+			setShowMcp,
+			closeMcpView,
+			...toggleSetters,
+			setMcpTab,
+			setTotalTasksSize,
+			refreshOpenRouterModels,
+			refreshVercelAiGatewayModels,
+			refreshHicapModels,
+			refreshLiteLlmModels,
+			expandTaskHeader,
+			setExpandTaskHeader,
+		}),
+		[
+			state,
+			homePending,
+			applyProviderModelsResponse,
+			availableTerminalProfiles,
+			basetenModelsState,
+			clearOpenMessageTarget,
+			closeMarketplaceView,
+			closeMcpView,
+			didHydrateState,
+			expandTaskHeader,
+			groqModelsState,
+			hicapModels,
+			hideAccount,
+			hideAnnouncement,
+			hideHistory,
+			hideSettings,
+			hideTaskGroupView,
+			hideWalkthrough,
+			hideWorktrees,
+			huggingFaceModels,
+			latestModelRequestIdByProvider,
+			liteLlmModels,
+			mcpServers,
+			mcpTab,
+			navigateHome,
+			navigateToAccount,
+			navigateToChat,
+			navigateToHistory,
+			navigateToMarketplace,
+			navigateToMcp,
+			navigateToSettings,
+			navigateToSettingsModelPicker,
+			navigateToTaskGroup,
+			navigateToWalkthrough,
+			navigateToWorktrees,
+			onboardingModels,
+			openAiModels,
+			openMessageTarget,
+			openRouterModels,
+			optimisticHistory,
+			providerModelsByProvider,
+			refreshHicapModels,
+			refreshLiteLlmModels,
+			refreshOpenRouterModels,
+			refreshVercelAiGatewayModels,
+			requestyModels,
+			setBasetenModels,
+			setExpandTaskHeader,
+			setGroqModels,
+			setHuggingFaceModels,
+			setMcpServers,
+			setMcpTab,
+			setOnboardingModels,
+			setRequestyModels,
+			setShowAnnouncement,
+			setShowMarketplace,
+			setShowMcp,
+			setShowWelcome,
+			setTotalTasksSize,
+			settingsInitialModelTab,
+			settingsNavigationRequest,
+			showAccount,
+			showAnnouncement,
+			showHistory,
+			showMarketplace,
+			showMcp,
+			showSettings,
+			showWalkthrough,
+			showWelcome,
+			showWorktrees,
+			startProviderModelsRequest,
+			taskGroupView,
+			toggleSetters,
+			totalTasksSize,
+			vercelAiGatewayModels,
+			walkthroughAuthoredId,
+			windowFocused,
+		],
+	)
 
 	return <ExtensionStateContext.Provider value={contextValue}>{children}</ExtensionStateContext.Provider>
 }

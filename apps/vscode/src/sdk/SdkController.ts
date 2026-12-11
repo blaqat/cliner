@@ -3061,10 +3061,15 @@ export class Controller {
 		void this.postStateToWebview()
 	}
 
-	private async buildPaneThreadViews(): Promise<PaneThreadView[]> {
+	/**
+	 * The views of watched threads. The focused thread has none: every pane on it shows the focused
+	 * state, so its view would only be sent and dropped (the webview keeps any view it had).
+	 */
+	private async buildPaneThreadViews(focusedId?: string): Promise<PaneThreadView[]> {
 		const views: PaneThreadView[] = []
 		const revision = this.taskHistory.revision
 		for (const id of this.watchedPaneThreads) {
+			if (id === focusedId) continue
 			try {
 				const view = await this.buildPaneThreadView(id, revision)
 				if (view) views.push(view)
@@ -3136,7 +3141,10 @@ export class Controller {
 	}
 
 	/** A live pane thread's last view and the cheap key it was built for: unchanged, it isn't built again. */
-	private livePaneViews = new Map<string, { quickKey: string; view: PaneThreadView }>()
+	private livePaneViews = new Map<
+		string,
+		{ quickKey: string; view: PaneThreadView; apiSnapshot?: unknown; nextMessagePick?: string }
+	>()
 
 	private async buildPaneThreadView(id: string, revision: number | undefined): Promise<PaneThreadView | undefined> {
 		const context = this.taskSessions.get(id)
@@ -3178,8 +3186,28 @@ export class Controller {
 				].join(":")
 			: ""
 		const previous = live ? this.livePaneViews?.get(id) : undefined
-		// A running session's queue isn't in its rows: it's read again while the session runs.
-		if (previous && previous.quickKey === quickKey && !session?.isRunning) return previous.view
+		// A running session's queue isn't in its rows: it's read again while the session runs, and the view
+		// is built again only when the queue, the session's models or the next-message pick changed.
+		const readQueue = (): Promise<QueuedPrompt[]> =>
+			session?.isRunning
+				? Promise.resolve()
+						.then(() => session.sdkHost.pendingPrompts("list", { sessionId: session.sessionId }))
+						.catch(() => [])
+				: Promise.resolve([])
+		const nextMessagePick = live
+			? JSON.stringify(this.configuredNextMessageSelections?.peek(id, context?.mode ?? "act") ?? null)
+			: undefined
+		let queued: QueuedPrompt[] | undefined
+		if (previous && previous.quickKey === quickKey) {
+			if (!session?.isRunning) return previous.view
+			queued = await readQueue()
+			const sameQueue =
+				queued.map((prompt) => prompt.id).join(",") ===
+				(previous.view.queuedPrompts ?? []).map((prompt) => prompt.id).join(",")
+			if (sameQueue && previous.apiSnapshot === session.apiSnapshot && previous.nextMessagePick === nextMessagePick) {
+				return previous.view
+			}
+		}
 		let rows = liveRows
 		if (!rows) {
 			// The rows and phase opening it would show: focusing the pane then changes nothing on screen.
@@ -3226,11 +3254,7 @@ export class Controller {
 		const projected = paneWindow.project(id, rows)
 		// A saved thread's rows are read again on the next history change: keep only the window.
 		if (!live) paneWindow.forgetRows()
-		const queuedPrompts: QueuedPrompt[] = session?.isRunning
-			? await Promise.resolve()
-					.then(() => session.sdkHost.pendingPrompts("list", { sessionId: session.sessionId }))
-					.catch(() => [])
-			: []
+		const queuedPrompts: QueuedPrompt[] = queued ?? (await readQueue())
 		// Best effort: without it the pane shows the window's composer.
 		const composer = await this.paneComposer(id).catch(() => undefined)
 		const composerKey = composer
@@ -3258,7 +3282,7 @@ export class Controller {
 		}
 		if (live) {
 			this.savedPaneViews.delete(id)
-			this.livePaneViews?.set(id, { quickKey, view })
+			this.livePaneViews?.set(id, { quickKey, view, apiSnapshot: session?.apiSnapshot, nextMessagePick })
 		} else {
 			this.livePaneViews?.delete(id)
 			if (revision !== undefined) this.savedPaneViews.set(id, { revision, view })
@@ -7318,7 +7342,9 @@ export class Controller {
 					promptsPromise,
 					timeOpenPart("automations", () => this.automations?.runner.load()),
 					this.watchedSideThreads?.size ? timeOpenPart("sides", () => this.buildSideThreadViews()) : undefined,
-					this.watchedPaneThreads?.size ? timeOpenPart("panes", () => this.buildPaneThreadViews()) : undefined,
+					this.watchedPaneThreads?.size
+						? timeOpenPart("panes", () => this.buildPaneThreadViews(snapshotTask?.taskId))
+						: undefined,
 				])
 			const projectStart = performance.now()
 			let processedTaskHistory: HistoryItem[]

@@ -3,33 +3,87 @@ import { State } from "@shared/proto/cline/state"
 import { telemetryService } from "@/services/telemetry"
 import type { ClineMessage, ExtensionStateUpdate } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
+import { ALWAYS_SENT_KEYS, type KnownWindowRef, type RowOrRef } from "@/shared/state-delta"
+import type { TranscriptWindowState } from "@/shared/transcript-window"
 import { getRequestRegistry, StreamingResponseHandler } from "../grpc-handler"
 import { Controller } from "../index"
+
+/** A row as the subscriber has it: the row object sent, its seq then, and its JSON once needed. */
+interface KnownRow {
+	row: ClineMessage
+	seq?: number
+	json?: string
+}
+
+/** A thread's transcript as the subscriber has it. */
+interface KnownTranscript {
+	threadId: string
+	epoch?: number
+	version?: number
+	rows: Map<number, KnownRow>
+	/** Its window's JSON. */
+	window?: string
+}
 
 // Keep track of active state subscriptions
 interface StateSubscription {
 	stream: StreamingResponseHandler<State>
 	pending: Promise<void>
 	historyVersion?: string
-	transcript?: {
-		threadId: string
-		epoch?: number
-		version?: number
-		rows: Map<number, { row: ClineMessage; seq?: number }>
-	}
+	transcript?: KnownTranscript
+	/** The transcript before it, of another thread: the thread just left, about to be a pane view. */
+	leftTranscript?: KnownTranscript
 	// Live statuses/counts can change independently of the persisted history.
 	derived: Partial<Record<"sessionStatuses" | "subagentCounts" | "taskGroups", string>>
 	/** The key of each pane view this subscriber has (see PaneThreadView.key). */
 	paneViewKeys?: Map<string, string>
+	/** The rows (and window JSON) of each pane view this subscriber has. */
+	paneViewRows?: Map<string, { rows: Map<number, KnownRow>; window?: string }>
+	/** Each key's value as this subscriber has it (JSON), for keys a full post can leave out. */
+	sentValues?: Map<string, string>
+	/** Keys this subscriber has a value for. */
+	presentKeys?: Set<string>
 }
 const activeStateSubscriptions = new Map<StreamingResponseHandler<State>, StateSubscription>()
+
+function knownRows(rows: readonly ClineMessage[]): Map<number, KnownRow> {
+	return new Map(rows.map((row) => [row.ts, { row, seq: row.seq }]))
+}
+
+function rowJson(known: KnownRow): string {
+	known.json ??= JSON.stringify(known.row)
+	return known.json
+}
+
+/**
+ * `rows` with each row the subscriber already has for the thread (its transcript's row, else its pane
+ * view's: the webview looks them up in that order) sent as its ts. The row must be the same object at
+ * the same seq (a live row updated in place gets a newer seq), or read again with the same JSON.
+ */
+function withRowRefs(rows: ClineMessage[], ...sources: (Map<number, KnownRow> | undefined)[]): RowOrRef[] {
+	if (!sources.some((source) => source?.size)) return rows
+	return rows.map((row) => {
+		let known: KnownRow | undefined
+		for (const source of sources) {
+			known = source?.get(row.ts)
+			if (known) break
+		}
+		if (!known || known.seq !== row.seq) return row
+		return known.row === row || rowJson(known) === JSON.stringify(row) ? row.ts : row
+	})
+}
+
+/** The post's JSON: each key once, in order. */
+function stateJsonOf(entries: [string, string][]): string {
+	return `{${entries.map(([key, json]) => `${JSON.stringify(key)}:${json}`).join(",")}}`
+}
 
 function deliver(subscription: StateSubscription, snapshot: ExtensionStateUpdate | Promise<ExtensionStateUpdate>): Promise<void> {
 	subscription.pending = subscription.pending
 		.then(async () => {
 			if (activeStateSubscriptions.get(subscription.stream) !== subscription) return
 			const state = await snapshot
-			const update = { ...state }
+			const update: Record<string, unknown> = { ...state }
 			const version = state.taskHistoryVersion
 			if (version !== undefined && version === subscription.historyVersion) delete update.taskHistory
 			const derived = { ...subscription.derived }
@@ -39,43 +93,109 @@ function deliver(subscription: StateSubscription, snapshot: ExtensionStateUpdate
 				if (version !== undefined && json === derived[key]) delete update[key]
 				derived[key] = json
 			}
+			const threadId = state.transcriptWindow?.threadId
+			const previous = subscription.transcript
+			const left = subscription.leftTranscript
+			// What the subscriber has before this post, by thread, in the order the webview looks it up:
+			// its transcript, the transcript it just left, its pane view.
+			const sources = (id: string) => [
+				previous?.threadId === id ? previous : undefined,
+				left?.threadId === id ? left : undefined,
+				subscription.paneViewRows?.get(id),
+			]
+			const rowSources = (id: string) => sources(id).map((source) => source?.rows)
+			/** The window, or a reference to the one the subscriber has for its thread when it's the same. */
+			const windowOrRef = (window: TranscriptWindowState | undefined, json: string | undefined) => {
+				const known = window && sources(window.threadId).find((source) => source?.window !== undefined)?.window
+				return window && known === json ? ({ known: window.threadId } satisfies KnownWindowRef) : window
+			}
 			// Pane views go out only when they change; a view no longer watched is forgotten, so it's sent
-			// again in full if it comes back.
+			// again in full if it comes back. Rows the subscriber already has go out as references.
 			let paneViewKeys = subscription.paneViewKeys
+			let paneViewRows = subscription.paneViewRows
 			if (state.paneThreadIds) {
 				const watched = new Set(state.paneThreadIds)
 				const keys = new Map([...(paneViewKeys ?? [])].filter(([id]) => watched.has(id)))
+				const rows = new Map([...(paneViewRows ?? [])].filter(([id]) => watched.has(id)))
 				const changed = (state.paneThreadViews ?? []).filter((view) => keys.get(view.id) !== view.key)
-				for (const view of changed) keys.set(view.id, view.key)
-				update.paneThreadViews = changed
+				update.paneThreadViews = changed.map((view) => {
+					const window = view.transcriptWindow ? JSON.stringify(view.transcriptWindow) : undefined
+					const sent = {
+						...view,
+						clineMessages: withRowRefs(view.clineMessages, ...rowSources(view.id)),
+						transcriptWindow: windowOrRef(view.transcriptWindow, window),
+					}
+					keys.set(view.id, view.key)
+					rows.set(view.id, { rows: knownRows(view.clineMessages), window })
+					return sent
+				})
 				paneViewKeys = keys
+				paneViewRows = rows
 			}
-			const threadId = state.transcriptWindow?.threadId
-			const previous = subscription.transcript
 			// Unrelated partial state posts don't replace the transcript a subscriber has.
 			let transcript = state.clineMessages ? undefined : previous
 			if (state.epoch !== undefined && previous?.epoch !== undefined && state.epoch < previous.epoch) return
+			const windowJson = state.transcriptWindow ? JSON.stringify(state.transcriptWindow) : undefined
+			if (state.transcriptWindow) update.transcriptWindow = windowOrRef(state.transcriptWindow, windowJson)
 			if (threadId && state.clineMessages) {
 				const sameWindow = previous && previous.threadId === threadId && previous.epoch === state.epoch
 				if (sameWindow && (previous.version ?? 0) >= (state.stateVersion ?? 0)) return
-				const rows = new Map(state.clineMessages.map((row) => [row.ts, { row, seq: row.seq }]))
-				transcript = { threadId, epoch: state.epoch, version: state.stateVersion, rows }
+				transcript = {
+					threadId,
+					epoch: state.epoch,
+					version: state.stateVersion,
+					rows: knownRows(state.clineMessages),
+					window: windowJson,
+				}
 				if (sameWindow) {
 					update.transcriptOrder = state.clineMessages.map((row) => row.ts)
 					update.clineMessages = state.clineMessages.filter((row) => {
 						const last = previous.rows.get(row.ts)
 						return last?.row !== row || last.seq !== row.seq
 					})
+				} else {
+					update.clineMessages = withRowRefs(state.clineMessages, ...rowSources(threadId))
+				}
+			} else if (transcript && windowJson && transcript.threadId === threadId) {
+				transcript = { ...transcript, window: windowJson }
+			}
+			// The transcript of another thread is kept as the one just left (the webview keeps it too).
+			const leftTranscript =
+				transcript && previous && transcript.threadId !== previous.threadId ? previous : transcript ? left : undefined
+			// A full post leaves out what the subscriber already has and names what's gone.
+			const full = "version" in state
+			const sentValues = new Map(subscription.sentValues)
+			const presentKeys = new Set(subscription.presentKeys)
+			const entries: [string, string][] = []
+			for (const [key, value] of Object.entries(update)) {
+				const json = value === undefined ? undefined : JSON.stringify(value)
+				if (json === undefined) continue
+				const diffable = !ALWAYS_SENT_KEYS.has(key)
+				if (diffable && full && sentValues.get(key) === json && presentKeys.has(key)) continue
+				if (diffable) sentValues.set(key, json)
+				entries.push([key, json])
+			}
+			if (full && subscription.sentValues) {
+				const cleared = [...presentKeys].filter((key) => (state as Record<string, unknown>)[key] === undefined)
+				entries.push(["clearedKeys", JSON.stringify(cleared)])
+				for (const key of cleared) {
+					presentKeys.delete(key)
+					sentValues.delete(key)
 				}
 			}
-			const stateJson = JSON.stringify(update)
+			for (const [key, value] of Object.entries(state)) if (value !== undefined) presentKeys.add(key)
+			const stateJson = stateJsonOf(entries)
 			recordStateSizeTelemetry(Buffer.byteLength(stateJson, "utf8"))
 			await subscription.stream({ stateJson }, false)
 			// Advance only after delivery succeeds. A partial post cannot establish history.
 			if (state.taskHistory !== undefined) subscription.historyVersion = version
 			subscription.derived = derived
 			subscription.transcript = transcript
+			subscription.leftTranscript = leftTranscript
 			subscription.paneViewKeys = paneViewKeys
+			subscription.paneViewRows = paneViewRows
+			subscription.sentValues = sentValues
+			subscription.presentKeys = presentKeys
 		})
 		.catch((error) => {
 			Logger.error("Error sending state update:", error)

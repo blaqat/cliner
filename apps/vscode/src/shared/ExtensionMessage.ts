@@ -87,6 +87,11 @@ export interface DeletedOpenThread {
 import type { TranscriptWindowState } from "./transcript-window"
 
 export interface ExtensionState {
+	/**
+	 * Set on a full post that leaves out values the webview already has (see state-delta.ts): the keys
+	 * it no longer has at all. The webview keeps its other values.
+	 */
+	clearedKeys?: string[]
 	modelSettings?: import("./model-settings-state").ModelSettingsState
 	modelSettingsMigrationStatus?: import("./model-settings-migration-status").ModelSettingsMigrationStatus
 	openTelemetrySettings?: Pick<

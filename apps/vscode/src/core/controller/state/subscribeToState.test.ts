@@ -150,3 +150,96 @@ describe("pane thread views transport", () => {
 		cleanups.get("panes")!()
 	})
 })
+
+describe("what a focus switch sends", () => {
+	const row = (ts: number, text = `row ${ts}`) => ({ ts, type: "say", say: "text", text }) as const
+	const windowOf = (threadId: string, start = 1) => ({
+		threadId,
+		start,
+		nextCount: 0,
+		earlierIds: [],
+		earlierTurns: [],
+		earlierUsage: [],
+		earlierSubagents: [],
+		earlierAutomationOutputs: 0,
+		earlierHasCompletion: false,
+		earlierHasSubagentReport: false,
+	})
+	const rows: Record<string, ReturnType<typeof row>[]> = {
+		a: [row(1, "a task"), row(2, "a reply")],
+		b: [row(10, "b task"), row(11, "b reply")],
+	}
+	/** The host's full post with `focused` shown and `watched` in panes (the views read again from disk: new objects). */
+	const full = (focused: string, watched: string[], epoch: number, extra: Record<string, unknown> = {}) =>
+		({
+			...snapshot(),
+			version: "4.1.26",
+			mode: "act",
+			modelSettings: { big: "x".repeat(100) },
+			epoch,
+			stateVersion: 1,
+			clineMessages: rows[focused],
+			transcriptWindow: windowOf(focused),
+			currentTaskItem: { id: focused },
+			paneThreadIds: watched,
+			paneThreadViews: watched.map((id) => ({
+				id,
+				key: `${id}:saved`,
+				clineMessages: rows[id].map((message) => ({ ...message })),
+				transcriptWindow: windowOf(id),
+			})),
+			...extra,
+		}) as unknown as ExtensionStateUpdate & { paneThreadViews: NonNullable<ExtensionStateUpdate["paneThreadViews"]> }
+	const post = (stream: ReturnType<typeof vi.fn>, index = -1) => JSON.parse(stream.mock.calls.at(index)![0].stateJson)
+
+	it("leaves out unchanged values and names the ones that are gone", async () => {
+		const stream = vi.fn().mockResolvedValue(undefined)
+		await subscribeToState({ getStateToPostToWebview: async () => full("a", [], 1) } as never, {}, stream, "diff")
+		expect(post(stream).modelSettings).toEqual({ big: "x".repeat(100) })
+		expect(post(stream).clearedKeys).toBeUndefined()
+		await sendStateUpdate(full("a", [], 1, { stateVersion: 2, mode: "plan", modelSettings: undefined }))
+		await settle()
+		const second = post(stream)
+		expect(second).not.toHaveProperty("modelSettings")
+		expect(second.clearedKeys).toEqual(["modelSettings"])
+		expect(second.mode).toBe("plan")
+		// Always sent: the transcript's keys and the version.
+		expect(second).toHaveProperty("version")
+		expect(second).toHaveProperty("currentTaskItem")
+		await sendStateUpdate(full("a", [], 1, { stateVersion: 3, mode: "plan" }))
+		await settle()
+		expect(post(stream)).not.toHaveProperty("mode")
+		expect(post(stream).modelSettings).toEqual({ big: "x".repeat(100) })
+		cleanups.get("diff")!()
+	})
+
+	it("sends rows and windows the webview has as references, both ways across a switch", async () => {
+		const stream = vi.fn().mockResolvedValue(undefined)
+		// a focused, b in a pane.
+		await subscribeToState({ getStateToPostToWebview: async () => full("a", ["b"], 1) } as never, {}, stream, "switch")
+		expect(post(stream).paneThreadViews[0].clineMessages).toEqual(rows.b)
+		// The user focuses b's pane: b's transcript is the rows of its pane view.
+		await sendStateUpdate(full("b", ["a", "b"], 2, { paneThreadViews: [] }))
+		await settle()
+		const focusB = post(stream)
+		expect(focusB.clineMessages).toEqual([10, 11])
+		expect(focusB.transcriptWindow).toEqual({ known: "b" })
+		// The webview then watches a (just left): its view is the transcript it had.
+		await sendStateUpdate(full("b", ["a"], 2, { stateVersion: 2 }))
+		await settle()
+		const view = post(stream).paneThreadViews[0]
+		expect(view.clineMessages).toEqual([1, 2])
+		expect(view.transcriptWindow).toEqual({ known: "a" })
+		// A row that changed goes out in full.
+		rows.a = [rows.a[0], row(2, "a reply, edited")]
+		await sendStateUpdate(
+			full("b", ["a"], 2, {
+				stateVersion: 3,
+				paneThreadViews: [{ ...full("b", ["a"], 2).paneThreadViews[0], key: "a:2" }],
+			}),
+		)
+		await settle()
+		expect(post(stream).paneThreadViews[0].clineMessages).toEqual([1, rows.a[1]])
+		cleanups.get("switch")!()
+	})
+})
