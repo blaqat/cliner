@@ -6,10 +6,17 @@ import { PaneIdContext, paneDebug, paneDebugOn } from "@/components/panes/paneDe
 import { ExtensionStateContext, type ExtensionStateContextType } from "@/context/ExtensionStateContext"
 
 /**
- * Keys the chat's rows never read: the focused transcript's numbering and the other panes' views. They
- * change on every focus switch (a pane that loses focus no longer has them), so rows don't see them.
+ * Keys the chat's rows never read: the focused transcript's numbering, the other panes' views and the
+ * history's version. They change on focus switches and history posts without changing what a row shows.
  */
-const NOT_FOR_ROWS = ["epoch", "stateVersion", "transcriptOrder", "paneThreadViews", "paneThreadIds"] as const
+const NOT_FOR_ROWS = [
+	"epoch",
+	"stateVersion",
+	"transcriptOrder",
+	"paneThreadViews",
+	"paneThreadIds",
+	"taskHistoryVersion",
+] as const
 
 type Values = Record<string, unknown>
 

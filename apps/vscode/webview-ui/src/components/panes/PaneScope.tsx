@@ -174,13 +174,14 @@ export function paneState(
 	const common: Partial<ExtensionStateContextType> = {
 		// The epoch numbers the focused thread's transcript and changes on every focus switch: this pane's
 		// transcript isn't that one, so a switch elsewhere must not look like a new transcript here. The
-		// same goes for the focused transcript's version and order and the other panes' views: nothing in a
-		// pane reads them, and a pane that isn't in the switch must not render again for it.
+		// same goes for the focused transcript's version and order, the other panes' views and the history's
+		// version: nothing in a pane reads them, and a pane that isn't in the switch must not render for them.
 		epoch: undefined,
 		stateVersion: undefined,
 		transcriptOrder: undefined,
 		paneThreadViews: undefined,
 		paneThreadIds: undefined,
+		taskHistoryVersion: undefined,
 		showWalkthrough: false,
 		walkthroughAuthoredId: undefined,
 		checkpointRestoreInput: undefined,
