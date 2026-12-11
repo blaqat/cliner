@@ -732,6 +732,36 @@ console.log(JSON.stringify({
 
 			result.contextModification?.should.equal("Global observed: true")
 		})
+
+		it(
+			"should preserve an empty prompt string in UserPromptSubmit hook input",
+			async () => {
+				const hookPath = path.join(tempDir, ".clinerules", "hooks", "UserPromptSubmit")
+				const hookScript = `#!/usr/bin/env node
+const input = JSON.parse(require('fs').readFileSync(0, 'utf-8'));
+const prompt = input.userPromptSubmit && input.userPromptSubmit.prompt;
+console.log(JSON.stringify({
+  cancel: false,
+  contextModification: typeof prompt === 'string' ? "Prompt length: " + prompt.length : "Missing prompt"
+}))`
+
+				await writeHookScript(hookPath, hookScript)
+
+				const factory = new HookFactory()
+				const runner = await factory.create("UserPromptSubmit")
+				const result = await runner.run({
+					taskId: "test-task",
+					userPromptSubmit: {
+						prompt: "",
+						attachments: [],
+					},
+				})
+
+				result.cancel.should.be.false()
+				result.contextModification?.should.equal("Prompt length: 0")
+			},
+			WINDOWS_HOOK_TEST_TIMEOUT_MS,
+		)
 	})
 
 	describe("workspace root matching", () => {

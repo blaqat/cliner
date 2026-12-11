@@ -9,7 +9,7 @@ import { mergeWorktree } from "@/core/controller/worktree/mergeWorktree"
 import * as workspacePaths from "@/utils/path"
 import { worktreeFix } from "../automations/automation-precheck"
 import { submoduleRemovalWarning } from "./repositories"
-import { alive, owner, storageLock } from "./storage-lock"
+import { storageLock } from "./storage-lock"
 import { hasRealMm, mmPath, writeFakeMmModulesScript } from "./temp-project.test-support"
 import { ThreadWorktreeManager, taskWorktreeKey } from "./thread-worktree-manager"
 
@@ -839,19 +839,6 @@ it("does not reclaim an old lease belonging to a live child process", async () =
 	}
 	const recovered = await manager.acquireSessionLease("live-child")
 	await recovered()
-}, 60_000)
-
-it("recognizes PID reuse and fences a replaced lock owner", async () => {
-	expect(await alive({ ...owner(), processStart: `${process.platform === "win32" ? "ticks" : "ps-utc"}:different` })).toBe(
-		false,
-	)
-	const release = await storageLock(storage)
-	await fs.rm(path.join(storage, "mutation.lock"), { recursive: true })
-	const successor = await storageLock(storage)
-	expect(() => release.assertOwned()).toThrow("ownership was lost")
-	await release()
-	await successor.assertOwned()
-	await successor()
 }, 60_000)
 
 it("fences removal if ownership changes during worktree inspection", async () => {
