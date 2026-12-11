@@ -60,6 +60,8 @@ export interface PaneThreadView {
 	/** Changes whenever the view does; a state post leaves out views whose key the webview already has. */
 	key: string
 	clineMessages: ClineMessage[]
+	/** Set on the wire when `clineMessages` has references (see state-delta.ts): the rows' revision. */
+	rowRefsRev?: string
 	transcriptWindow?: import("./transcript-window").TranscriptWindowState
 	turnState?: TurnState
 	queuedPrompts?: QueuedPrompt[]
@@ -92,6 +94,8 @@ export interface ExtensionState {
 	 * it no longer has at all. The webview keeps its other values.
 	 */
 	clearedKeys?: string[]
+	/** Set on a post whose `clineMessages` has references (see state-delta.ts): the rows' revision. */
+	rowRefsRev?: string
 	modelSettings?: import("./model-settings-state").ModelSettingsState
 	modelSettingsMigrationStatus?: import("./model-settings-migration-status").ModelSettingsMigrationStatus
 	openTelemetrySettings?: Pick<

@@ -38,6 +38,18 @@ export async function subscribeToPartialMessage(
 	}
 }
 
+/** The newest epoch a partial message posted to a webview had (0 before any). */
+let newestPostedEpoch = 0
+
+/**
+ * The newest epoch a partial message posted to a webview had. A webview that applied it drops any
+ * state snapshot of an older epoch (see messageReducer.ts), so the state subscription won't count on
+ * one (see subscribeToState).
+ */
+export function newestPostedPartialEpoch(): number {
+	return newestPostedEpoch
+}
+
 /**
  * Send a partial message event to all active subscribers
  * @param partialMessage The ClineMessage to send
@@ -48,6 +60,9 @@ export async function sendPartialMessageEvent(partialMessage: ClineMessage): Pro
 	// could stall the backend's turn loop on a dead consumer. Correctness does not depend on
 	// any single delivery arriving — the webview is a convergent replica that merges by id/seq
 	// and reconciles from full state.
+	if (activePartialMessageSubscriptions.size && partialMessage.epoch > newestPostedEpoch) {
+		newestPostedEpoch = partialMessage.epoch
+	}
 	for (const responseStream of activePartialMessageSubscriptions) {
 		responseStream(
 			partialMessage,

@@ -37,6 +37,7 @@ import {
 	applyMessage as reducerApplyMessage,
 	applyStateSnapshot as reducerApplyStateSnapshot,
 } from "../components/chat/chat-view/messageReducer"
+import { paneDebug } from "../components/panes/paneDebug"
 import {
 	createSettingsNavigationRequest,
 	type SettingsNavigationRequest,
@@ -44,7 +45,15 @@ import {
 } from "../components/settings/settingsTargets"
 import { toggleTopBarPanel } from "../components/topbar/topBarPanels"
 import { McpServiceClient, ModelsServiceClient, StateServiceClient, UiServiceClient } from "../services/grpc-client"
-import { fullPostBase, keepUnchanged, type LeftTranscript, nextLeftTranscript, resolveStatePost } from "./statePost"
+import {
+	fullPostBase,
+	keepUnchanged,
+	type LeftTranscript,
+	lacksOrderedRows,
+	nextLeftTranscript,
+	resolveStatePost,
+} from "./statePost"
+import { StateSync } from "./stateSync"
 
 const EMPTY_TOGGLES: Record<string, boolean> = Object.freeze({})
 
@@ -596,34 +605,33 @@ export const ExtensionStateContextProvider: React.FC<{
 
 	// Subscribe to state updates and UI events using the gRPC streaming API
 	useEffect(() => {
-		// A post whose row references (see state-delta.ts) couldn't all be put back: read the host's
-		// transcript and pane views again, in full.
-		let recovering = false
-		const recoverRows = () => {
-			if (recovering) return
-			recovering = true
-			StateServiceClient.getLatestState(EmptyRequest.create({}))
-				.then((response) => {
-					const latest = parseWebviewState(response)
-					applyPost(
-						{
-							clineMessages: latest.clineMessages,
-							epoch: latest.epoch,
-							stateVersion: latest.stateVersion,
-							turnState: latest.turnState,
-							transcriptWindow: latest.transcriptWindow,
-							paneThreadViews: latest.paneThreadViews,
-							paneThreadIds: latest.paneThreadIds,
-						},
-						false,
+		// The host's state subscription. A post that counts on something the webview lacks (a row or
+		// window it references isn't there at that revision, or a row it orders is gone) isn't applied:
+		// the webview subscribes again, and that subscription's first post is the whole state.
+		const sync = new StateSync<WebviewStatePayload>({
+			subscribe: (callbacks) => StateServiceClient.subscribeToState(EmptyRequest.create({}), callbacks),
+			apply: (response, fresh) => {
+				if (!response.stateJson) return
+				try {
+					const parseStart = performance.now()
+					const stateData = parseWebviewState(response)
+					noteStateArrived(
+						stateData.currentTaskItem?.id,
+						typeof response.stateJson === "string" ? response.stateJson.length : response.stateJson.byteLength,
+						performance.now() - parseStart,
 					)
-				})
-				.catch((error) => console.error("Couldn't read the state again:", error))
-				.finally(() => {
-					recovering = false
-				})
-		}
-		const applyPost = (stateData: ExtensionStateUpdate, resolveRefs = true) => {
+					applyPost(stateData, fresh)
+				} catch (error) {
+					console.error("Error parsing state JSON:", error)
+				}
+			},
+			onResync: (reason) => {
+				paneDebug("state.resync", "state")
+				console.warn(`[state] subscribing again for the whole state: ${reason}`)
+			},
+		})
+		const resync = (reason: string) => queueMicrotask(() => sync.resync(reason))
+		const applyPost = (stateData: ExtensionStateUpdate, fresh: boolean) => {
 			const requested = requestedThreadRef.current
 			if (
 				("version" in stateData && !stateData.currentTaskItem) ||
@@ -635,12 +643,25 @@ export const ExtensionStateContextProvider: React.FC<{
 				setHomePending(false)
 			setState((prevState) => {
 				// References resolve against what the webview has as this post applies (posts apply in order).
-				const resolved = resolveRefs
-					? resolveStatePost(stateData, prevState, leftTranscriptRef.current)
-					: { post: stateData, missing: false }
-				if (resolved.missing) queueMicrotask(recoverRows)
-				leftTranscriptRef.current = nextLeftTranscript(resolved.post, prevState, leftTranscriptRef.current)
-				return nextState(prevState, keepUnchanged(resolved.post, prevState))
+				const resolved = resolveStatePost(stateData, prevState, leftTranscriptRef.current)
+				if (resolved.missing) {
+					resync("a reference isn't there at its revision")
+					return prevState
+				}
+				// The host's whole state replaces the transcript even at the version the webview has.
+				if (fresh) replicaRef.current = { ...replicaRef.current, stateVersion: -1 }
+				const next = nextState(prevState, keepUnchanged(resolved.post, prevState))
+				if (stateData.clineMessages) {
+					// What the transcript left, as the reducer took it (it drops a transcript an epoch has passed).
+					leftTranscriptRef.current = nextLeftTranscript(
+						{ clineMessages: next.clineMessages, transcriptWindow: next.transcriptWindow },
+						prevState,
+						leftTranscriptRef.current,
+					)
+				}
+				// A post sending only changed rows counts on the rest: each row it orders must be here.
+				if (lacksOrderedRows(resolved.post, replicaRef.current)) resync("an ordered row isn't there")
+				return next
 			})
 		}
 		const nextState = (prevState: ExtensionState, stateData: ExtensionStateUpdate): ExtensionState => {
@@ -712,6 +733,7 @@ export const ExtensionStateContextProvider: React.FC<{
 						: prevState.autoApprovalSettings,
 			}
 			delete newState.clearedKeys
+			delete newState.rowRefsRev
 
 			// Update welcome screen state based on API configuration if welcome view not in progress
 			if (!newState.welcomeViewCompleted && !showWelcome) {
@@ -728,32 +750,8 @@ export const ExtensionStateContextProvider: React.FC<{
 		}
 
 		// Set up state subscription
-		stateSubscriptionRef.current = StateServiceClient.subscribeToState(EmptyRequest.create({}), {
-			onResponse: (response: WebviewStatePayload) => {
-				if (response.stateJson) {
-					try {
-						const parseStart = performance.now()
-						const stateData = parseWebviewState(response)
-						noteStateArrived(
-							stateData.currentTaskItem?.id,
-							typeof response.stateJson === "string" ? response.stateJson.length : response.stateJson.byteLength,
-							performance.now() - parseStart,
-						)
-						applyPost(stateData)
-					} catch (error) {
-						console.error("Error parsing state JSON:", error)
-						console.log("[DEBUG] ERR getting state", error)
-					}
-				}
-				console.log('[DEBUG] ended "got subscribed state"')
-			},
-			onError: (error: any) => {
-				console.error("Error in state subscription:", error)
-			},
-			onComplete: () => {
-				console.log("State subscription completed")
-			},
-		})
+		sync.start()
+		stateSubscriptionRef.current = () => sync.dispose()
 
 		// Subscribe to MCP button clicked events with webview type
 		mcpButtonUnsubscribeRef.current = UiServiceClient.subscribeToMcpButtonClicked(

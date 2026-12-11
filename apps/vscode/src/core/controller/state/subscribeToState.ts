@@ -3,10 +3,11 @@ import { State } from "@shared/proto/cline/state"
 import { telemetryService } from "@/services/telemetry"
 import type { ClineMessage, ExtensionStateUpdate } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
-import { ALWAYS_SENT_KEYS, type KnownWindowRef, type RowOrRef } from "@/shared/state-delta"
+import { ALWAYS_SENT_KEYS, jsonRev, type KnownWindowRef, type RowOrRef, rowsRev } from "@/shared/state-delta"
 import type { TranscriptWindowState } from "@/shared/transcript-window"
 import { getRequestRegistry, StreamingResponseHandler } from "../grpc-handler"
 import { Controller } from "../index"
+import { newestPostedPartialEpoch } from "../ui/subscribeToPartialMessage"
 
 /** A row as the subscriber has it: the row object sent, its seq then, and its JSON once needed. */
 interface KnownRow {
@@ -29,6 +30,10 @@ interface KnownTranscript {
 interface StateSubscription {
 	stream: StreamingResponseHandler<State>
 	pending: Promise<void>
+	/** Why a delivery failed; the subscription is gone then. */
+	failure?: unknown
+	/** The newest epoch of a transcript sent: an older one is never sent after it. */
+	epoch?: number
 	historyVersion?: string
 	transcript?: KnownTranscript
 	/** The transcript before it, of another thread: the thread just left, about to be a pane view. */
@@ -57,20 +62,30 @@ function rowJson(known: KnownRow): string {
 
 /**
  * `rows` with each row the subscriber already has for the thread (its transcript's row, else its pane
- * view's: the webview looks them up in that order) sent as its ts. The row must be the same object at
- * the same seq (a live row updated in place gets a newer seq), or read again with the same JSON.
+ * view's: the webview looks them up in that order) sent as its ts, and the revision of the rows those
+ * stand for (see state-delta.ts). The row must be at the same seq (a live row updated in place gets a
+ * newer seq) with the same JSON. The revision is of the row as it is now, so a webview that has
+ * another revision finds it out.
  */
-function withRowRefs(rows: ClineMessage[], ...sources: (Map<number, KnownRow> | undefined)[]): RowOrRef[] {
-	if (!sources.some((source) => source?.size)) return rows
-	return rows.map((row) => {
+function withRowRefs(
+	rows: ClineMessage[],
+	...sources: (Map<number, KnownRow> | undefined)[]
+): { rows: RowOrRef[]; rev?: string } {
+	if (!sources.some((source) => source?.size)) return { rows }
+	const revs: string[] = []
+	const sent = rows.map((row) => {
 		let known: KnownRow | undefined
 		for (const source of sources) {
 			known = source?.get(row.ts)
 			if (known) break
 		}
 		if (!known || known.seq !== row.seq) return row
-		return known.row === row || rowJson(known) === JSON.stringify(row) ? row.ts : row
+		const json = JSON.stringify(row)
+		if (rowJson(known) !== json) return row
+		revs.push(jsonRev(json))
+		return row.ts
 	})
+	return revs.length ? { rows: sent, rev: rowsRev(revs) } : { rows }
 }
 
 /** The post's JSON: each key once, in order. */
@@ -107,7 +122,9 @@ function deliver(subscription: StateSubscription, snapshot: ExtensionStateUpdate
 			/** The window, or a reference to the one the subscriber has for its thread when it's the same. */
 			const windowOrRef = (window: TranscriptWindowState | undefined, json: string | undefined) => {
 				const known = window && sources(window.threadId).find((source) => source?.window !== undefined)?.window
-				return window && known === json ? ({ known: window.threadId } satisfies KnownWindowRef) : window
+				return window && json && known === json
+					? ({ known: window.threadId, rev: jsonRev(json) } satisfies KnownWindowRef)
+					: window
 			}
 			// Pane views go out only when they change; a view no longer watched is forgotten, so it's sent
 			// again in full if it comes back. Rows the subscriber already has go out as references.
@@ -120,9 +137,11 @@ function deliver(subscription: StateSubscription, snapshot: ExtensionStateUpdate
 				const changed = (state.paneThreadViews ?? []).filter((view) => keys.get(view.id) !== view.key)
 				update.paneThreadViews = changed.map((view) => {
 					const window = view.transcriptWindow ? JSON.stringify(view.transcriptWindow) : undefined
+					const refs = withRowRefs(view.clineMessages, ...rowSources(view.id))
 					const sent = {
 						...view,
-						clineMessages: withRowRefs(view.clineMessages, ...rowSources(view.id)),
+						clineMessages: refs.rows,
+						...(refs.rev ? { rowRefsRev: refs.rev } : {}),
 						transcriptWindow: windowOrRef(view.transcriptWindow, window),
 					}
 					keys.set(view.id, view.key)
@@ -134,7 +153,7 @@ function deliver(subscription: StateSubscription, snapshot: ExtensionStateUpdate
 			}
 			// Unrelated partial state posts don't replace the transcript a subscriber has.
 			let transcript = state.clineMessages ? undefined : previous
-			if (state.epoch !== undefined && previous?.epoch !== undefined && state.epoch < previous.epoch) return
+			if (state.epoch !== undefined && subscription.epoch !== undefined && state.epoch < subscription.epoch) return
 			const windowJson = state.transcriptWindow ? JSON.stringify(state.transcriptWindow) : undefined
 			if (state.transcriptWindow) update.transcriptWindow = windowOrRef(state.transcriptWindow, windowJson)
 			if (threadId && state.clineMessages) {
@@ -154,14 +173,23 @@ function deliver(subscription: StateSubscription, snapshot: ExtensionStateUpdate
 						return last?.row !== row || last.seq !== row.seq
 					})
 				} else {
-					update.clineMessages = withRowRefs(state.clineMessages, ...rowSources(threadId))
+					const refs = withRowRefs(state.clineMessages, ...rowSources(threadId))
+					update.clineMessages = refs.rows
+					if (refs.rev) update.rowRefsRev = refs.rev
 				}
 			} else if (transcript && windowJson && transcript.threadId === threadId) {
 				transcript = { ...transcript, window: windowJson }
 			}
 			// The transcript of another thread is kept as the one just left (the webview keeps it too).
-			const leftTranscript =
+			let leftTranscript =
 				transcript && previous && transcript.threadId !== previous.threadId ? previous : transcript ? left : undefined
+			// A partial of a newer epoch already posted moved the webview past this transcript: it drops
+			// it and keeps what it had. Count on neither transcript then: later posts send their rows.
+			const dropped = !!state.clineMessages && state.epoch !== undefined && state.epoch < newestPostedPartialEpoch()
+			if (dropped) {
+				transcript = undefined
+				leftTranscript = undefined
+			}
 			// A full post leaves out what the subscriber already has and names what's gone.
 			const full = "version" in state
 			const sentValues = new Map(subscription.sentValues)
@@ -190,6 +218,8 @@ function deliver(subscription: StateSubscription, snapshot: ExtensionStateUpdate
 			// Advance only after delivery succeeds. A partial post cannot establish history.
 			if (state.taskHistory !== undefined) subscription.historyVersion = version
 			subscription.derived = derived
+			if (state.clineMessages && state.epoch !== undefined)
+				subscription.epoch = Math.max(subscription.epoch ?? 0, state.epoch)
 			subscription.transcript = transcript
 			subscription.leftTranscript = leftTranscript
 			subscription.paneViewKeys = paneViewKeys
@@ -199,6 +229,7 @@ function deliver(subscription: StateSubscription, snapshot: ExtensionStateUpdate
 		})
 		.catch((error) => {
 			Logger.error("Error sending state update:", error)
+			subscription.failure = error
 			activeStateSubscriptions.delete(subscription.stream)
 		})
 	return subscription.pending
@@ -231,8 +262,13 @@ export async function subscribeToState(
 		getRequestRegistry().registerRequest(requestId, cleanup, { type: "state_subscription" }, responseStream)
 	}
 
-	// Send the initial state
+	// Send the initial state. If it can't be, the stream ends with an error: the webview subscribes
+	// again rather than wait for posts that never come.
 	await deliver(subscription, controller.getStateToPostToWebview())
+	if (subscription.failure !== undefined) {
+		if (requestId) getRequestRegistry().cancelRequest(requestId)
+		throw subscription.failure instanceof Error ? subscription.failure : new Error(String(subscription.failure))
+	}
 }
 
 /**
