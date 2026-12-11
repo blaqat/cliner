@@ -9,8 +9,8 @@ import { mergeWorktree } from "@/core/controller/worktree/mergeWorktree"
 import * as workspacePaths from "@/utils/path"
 import { worktreeFix } from "../automations/automation-precheck"
 import { submoduleRemovalWarning } from "./repositories"
-import { alive, owner, storageLock } from "./storage-lock"
-import { mmPath } from "./temp-project.test-support"
+import { storageLock } from "./storage-lock"
+import { hasRealMm, mmPath, writeFakeMmModulesScript } from "./temp-project.test-support"
 import { ThreadWorktreeManager, taskWorktreeKey } from "./thread-worktree-manager"
 
 const git = (cwd: string, ...args: string[]) =>
@@ -36,7 +36,7 @@ beforeEach(async () => {
 	storage = path.join(temp, "storage")
 	manager = new ThreadWorktreeManager(storage)
 	await repo(workspace)
-	await manager.configure({ mode: "git", mmPath, nodePath: "node" })
+	await manager.configure({ mode: "git", mmPath: "", nodePath: "node" })
 }, 60_000)
 afterEach(async () => {
 	await fs.rm(temp, { recursive: true, force: true })
@@ -100,15 +100,17 @@ it("reports unset mm, a missing mm script, and missing Node with paths to fix", 
 	expect((await manager.availability(workspace)).reason).toContain(
 		`Couldn't find mm.js. Check its path in Worktrees settings. mm.js path: ${missingMm}`,
 	)
+	const fakeMm = await writeFakeMmModulesScript(temp)
 	const missingNode = path.join(temp, "missing-node")
-	await manager.configure({ mode: "git", mmPath, nodePath: missingNode })
+	await manager.configure({ mode: "git", mmPath: fakeMm, nodePath: missingNode })
 	expect((await manager.availability(workspace)).reason).toBe(
-		`Couldn't run Node. Check its path in Worktrees settings. Node path: ${missingNode}. mm.js path: ${mmPath}`,
+		`Couldn't run Node. Check its path in Worktrees settings. Node path: ${missingNode}. mm.js path: ${fakeMm}`,
 	)
 })
 
 it("names the switch that's off, or the folder's git problem, and where each is fixed", async () => {
-	await manager.configure({ mode: "off", mmPath, nodePath: "node" })
+	const fakeMm = await writeFakeMmModulesScript(temp)
+	await manager.configure({ mode: "off", mmPath: fakeMm, nodePath: "node" })
 	expect(await manager.availability(workspace)).toMatchObject({
 		available: false,
 		fix: "mode",
@@ -152,6 +154,8 @@ it.each([
 })
 
 it("hints at mm config in the folder, checks mm.js is there and expands ~ in paths", async () => {
+	const fakeMm = await writeFakeMmModulesScript(temp)
+	await manager.configure({ mode: "git", mmPath: fakeMm, nodePath: "node" })
 	expect(await manager.setupHints(workspace)).toEqual({ mmConfigFile: undefined, mmFound: true })
 	await write(workspace, ".mmrc", "api\n")
 	expect((await manager.setupHints(workspace)).mmConfigFile).toBe(".mmrc")
@@ -187,6 +191,8 @@ it("merges a changed field into what's saved, so two windows don't undo each oth
 })
 
 it("caches discovery until settings, an explicit refresh, or create request new results", async () => {
+	const fakeMm = await writeFakeMmModulesScript(temp)
+	await manager.configure({ mode: "git", mmPath: fakeMm, nodePath: "node" })
 	expect(await manager.availability(workspace)).toMatchObject({ mode: "git", available: true })
 	await write(workspace, ".mm.json", "{")
 	expect(await manager.availability(workspace)).toMatchObject({ mode: "git", available: true })
@@ -194,7 +200,7 @@ it("caches discovery until settings, an explicit refresh, or create request new 
 	expect(fresh).toMatchObject({ mode: "mm", available: false })
 	expect(fresh.reason).toContain(".mm.json is not valid JSON")
 	expect(fresh.reason).toContain(`Config: ${path.join(workspace, ".mm.json")}`)
-	expect(fresh.reason).toContain(`mm.js path: ${mmPath}`)
+	expect(fresh.reason).toContain(`mm.js path: ${fakeMm}`)
 
 	await fs.rm(path.join(workspace, ".mm.json"))
 	expect(await manager.availability(workspace)).toEqual(fresh)
@@ -206,6 +212,8 @@ it("caches discovery until settings, an explicit refresh, or create request new 
 })
 
 it("rejects duplicate isolate folders and modules that escape the workspace", async () => {
+	const fakeMm = await writeFakeMmModulesScript(temp)
+	await manager.configure({ mode: "git", mmPath: fakeMm, nodePath: "node" })
 	await repo(path.join(workspace, "a", "api"))
 	await repo(path.join(workspace, "b", "api"))
 	await write(workspace, ".mm.json", '["a/api","b/api"]')
@@ -545,31 +553,42 @@ describe("mm integration", () => {
 		await write(workspace, ".mmrc", '{"modules":["api","web"]}')
 	}, 60_000)
 	it("keeps worktrees off when Mode is Off, even with mm.js set in an mm workspace", async () => {
-		await manager.configure({ mode: "off", mmPath, nodePath: "node" })
+		const fakeMm = await writeFakeMmModulesScript(temp)
+		await manager.configure({ mode: "off", mmPath: fakeMm, nodePath: "node" })
 		expect(await manager.availability(workspace)).toMatchObject({ mode: "off", available: false, fix: "mode" })
 		await expect(manager.create("off", "Off", workspace)).rejects.toThrow("Worktrees are off.")
 	})
-	it("auto-selects mm, creates both module worktrees and verifies real mm free", async () => {
-		expect(await manager.availability(workspace)).toMatchObject({ mode: "mm", available: true, modules: ["api", "web"] })
-		const m = await manager.create("mm", "Two modules", workspace)
-		expect(m.mode).toBe("mm")
-		for (const module of m.modules) expect(git(module.path, "branch", "--show-current")).toBe(m.branch)
-		await manager.remove("mm")
-		for (const module of m.modules) await expect(fs.access(module.path)).rejects.toThrow()
-	}, 60_000)
-	it("brings and undoes module-prefixed diffs, reporting later conflicts", async () => {
-		const m = await manager.create("mm-bring", "Modules", workspace)
-		for (const module of m.modules) await write(module.path, "file.txt", `${module.name} work\n`)
-		expect((await manager.diffs("mm-bring")).flatMap((d) => d.paths)).toEqual(["api/file.txt", "web/file.txt"])
-		await manager.bring("mm-bring")
-		for (const module of m.modules) expect(await read(module.workspacePath)).toBe(`${module.name} work\n`)
-		expect((await manager.undo("mm-bring")).conflicts).toEqual([])
-		for (const module of m.modules) expect(await read(module.workspacePath)).toBe("base\n")
-		await manager.bring("mm-bring")
-		await write(workspace, "api/file.txt", "later user edit\n")
-		expect((await manager.undo("mm-bring")).conflicts).toEqual(["api/file.txt"])
-		expect(await read(path.join(workspace, "web"))).toBe("base\n")
-	}, 60_000)
+	it.skipIf(!hasRealMm)(
+		"auto-selects mm, creates both module worktrees and verifies real mm free",
+		async () => {
+			await manager.configure({ mode: "git", mmPath, nodePath: "node" })
+			expect(await manager.availability(workspace)).toMatchObject({ mode: "mm", available: true, modules: ["api", "web"] })
+			const m = await manager.create("mm", "Two modules", workspace)
+			expect(m.mode).toBe("mm")
+			for (const module of m.modules) expect(git(module.path, "branch", "--show-current")).toBe(m.branch)
+			await manager.remove("mm")
+			for (const module of m.modules) await expect(fs.access(module.path)).rejects.toThrow()
+		},
+		60_000,
+	)
+	it.skipIf(!hasRealMm)(
+		"brings and undoes module-prefixed diffs, reporting later conflicts",
+		async () => {
+			await manager.configure({ mode: "git", mmPath, nodePath: "node" })
+			const m = await manager.create("mm-bring", "Modules", workspace)
+			for (const module of m.modules) await write(module.path, "file.txt", `${module.name} work\n`)
+			expect((await manager.diffs("mm-bring")).flatMap((d) => d.paths)).toEqual(["api/file.txt", "web/file.txt"])
+			await manager.bring("mm-bring")
+			for (const module of m.modules) expect(await read(module.workspacePath)).toBe(`${module.name} work\n`)
+			expect((await manager.undo("mm-bring")).conflicts).toEqual([])
+			for (const module of m.modules) expect(await read(module.workspacePath)).toBe("base\n")
+			await manager.bring("mm-bring")
+			await write(workspace, "api/file.txt", "later user edit\n")
+			expect((await manager.undo("mm-bring")).conflicts).toEqual(["api/file.txt"])
+			expect(await read(path.join(workspace, "web"))).toBe("base\n")
+		},
+		60_000,
+	)
 })
 
 it("brings successive edits as separate saved patches and undoes them in order", async () => {
@@ -603,81 +622,96 @@ it("preserves upstream .worktreeinclude copying for a thread isolate", async () 
 
 // Mutate after capture to model an editor changing the isolate mid-bring.
 for (const mode of ["git", "mm"] as const) {
-	it(`${mode}: removal checks the exact trees captured by bring`, async () => {
-		if (mode === "mm") {
-			await fs.rm(workspace, { recursive: true, force: true })
-			await repo(path.join(workspace, "api"))
-			await repo(path.join(workspace, "web"))
-			await write(workspace, ".mmrc", "api\nweb\n")
-		}
-		const mapping = await manager.create("capture", "Capture", workspace)
-		for (const module of mapping.modules) await write(module.path, "file.txt", "captured\n")
-		const original = manager.diffs.bind(manager)
-		const spy = vi.spyOn(manager, "diffs").mockImplementationOnce(async (...args) => {
-			const captured = await original(...args)
-			for (const module of mapping.modules) await write(module.path, "file.txt", "later\n")
-			return captured
-		})
-		await manager.bring("capture")
-		spy.mockRestore()
-		for (const module of mapping.modules) expect(await read(module.workspacePath)).toBe("captured\n")
-		expect((await manager.remove("capture")).warning).toContain("never copied here")
-		for (const module of mapping.modules) expect(await read(module.path)).toBe("later\n")
-	}, 60_000)
-}
-
-for (const mode of ["git", "mm"] as const) {
-	it(`${mode}: removal preserves staged-only versions even after bringing working files`, async () => {
-		if (mode === "mm") {
-			await fs.rm(workspace, { recursive: true, force: true })
-			await repo(path.join(workspace, "api"))
-			await repo(path.join(workspace, "web"))
-			await write(workspace, ".mmrc", "api\nweb\n")
-		}
-		const mapping = await manager.create("staged-only", "Staged", workspace)
-		for (const module of mapping.modules) {
-			await write(module.path, "file.txt", "staged only\n")
-			git(module.path, "add", "file.txt")
-			await write(module.path, "file.txt", "base\n")
-		}
-		expect((await manager.remove("staged-only")).warning).toContain("never copied here")
-		for (const module of mapping.modules) await write(module.path, "file.txt", "working files\n")
-		await manager.bring("staged-only")
-		expect((await manager.remove("staged-only")).warning).toContain("never copied here")
-		for (const module of mapping.modules) expect(git(module.path, "show", ":file.txt")).toBe("staged only")
-	}, 60_000)
-}
-
-for (const mode of ["git", "mm"] as const) {
-	it(`${mode}: shared leases block every destructive action and serialize journals`, async () => {
-		if (mode === "mm") {
-			await fs.rm(workspace, { recursive: true, force: true })
-			await repo(path.join(workspace, "api"))
-			await repo(path.join(workspace, "web"))
-			await write(workspace, ".mmrc", "api\nweb\n")
-		}
-		const mapping = await manager.create("shared", "Shared", workspace)
-		const other = new ThreadWorktreeManager(storage)
-		const release = await manager.acquireSessionLease("shared")
-		try {
-			await expect(other.acquireSessionLease("shared")).rejects.toThrow("active in another window")
-			for (const action of [
-				() => other.remove("shared"),
-				() => other.bring("shared"),
-				() => other.undo("shared"),
-				() => other.takeOver("shared"),
-			]) {
-				await expect(action()).rejects.toThrow("active in another window")
+	it.skipIf(mode === "mm" && !hasRealMm)(
+		`${mode}: removal checks the exact trees captured by bring`,
+		async () => {
+			if (mode === "mm") {
+				await manager.configure({ mode: "git", mmPath, nodePath: "node" })
+				await fs.rm(workspace, { recursive: true, force: true })
+				await repo(path.join(workspace, "api"))
+				await repo(path.join(workspace, "web"))
+				await write(workspace, ".mmrc", "api\nweb\n")
 			}
-		} finally {
-			await release()
-		}
-		for (const module of mapping.modules) await write(module.path, "file.txt", "shared\n")
-		await Promise.all([manager.bring("shared"), other.bring("shared")])
-		expect((await manager.get("shared"))!.bringIns).toHaveLength(1)
-		await Promise.all([manager.undo("shared"), other.undo("shared")])
-		for (const module of mapping.modules) expect(await read(module.workspacePath)).toBe("base\n")
-	}, 60_000)
+			const mapping = await manager.create("capture", "Capture", workspace)
+			for (const module of mapping.modules) await write(module.path, "file.txt", "captured\n")
+			const original = manager.diffs.bind(manager)
+			const spy = vi.spyOn(manager, "diffs").mockImplementationOnce(async (...args) => {
+				const captured = await original(...args)
+				for (const module of mapping.modules) await write(module.path, "file.txt", "later\n")
+				return captured
+			})
+			await manager.bring("capture")
+			spy.mockRestore()
+			for (const module of mapping.modules) expect(await read(module.workspacePath)).toBe("captured\n")
+			expect((await manager.remove("capture")).warning).toContain("never copied here")
+			for (const module of mapping.modules) expect(await read(module.path)).toBe("later\n")
+		},
+		60_000,
+	)
+}
+
+for (const mode of ["git", "mm"] as const) {
+	it.skipIf(mode === "mm" && !hasRealMm)(
+		`${mode}: removal preserves staged-only versions even after bringing working files`,
+		async () => {
+			if (mode === "mm") {
+				await manager.configure({ mode: "git", mmPath, nodePath: "node" })
+				await fs.rm(workspace, { recursive: true, force: true })
+				await repo(path.join(workspace, "api"))
+				await repo(path.join(workspace, "web"))
+				await write(workspace, ".mmrc", "api\nweb\n")
+			}
+			const mapping = await manager.create("staged-only", "Staged", workspace)
+			for (const module of mapping.modules) {
+				await write(module.path, "file.txt", "staged only\n")
+				git(module.path, "add", "file.txt")
+				await write(module.path, "file.txt", "base\n")
+			}
+			expect((await manager.remove("staged-only")).warning).toContain("never copied here")
+			for (const module of mapping.modules) await write(module.path, "file.txt", "working files\n")
+			await manager.bring("staged-only")
+			expect((await manager.remove("staged-only")).warning).toContain("never copied here")
+			for (const module of mapping.modules) expect(git(module.path, "show", ":file.txt")).toBe("staged only")
+		},
+		60_000,
+	)
+}
+
+for (const mode of ["git", "mm"] as const) {
+	it.skipIf(mode === "mm" && !hasRealMm)(
+		`${mode}: shared leases block every destructive action and serialize journals`,
+		async () => {
+			if (mode === "mm") {
+				await manager.configure({ mode: "git", mmPath, nodePath: "node" })
+				await fs.rm(workspace, { recursive: true, force: true })
+				await repo(path.join(workspace, "api"))
+				await repo(path.join(workspace, "web"))
+				await write(workspace, ".mmrc", "api\nweb\n")
+			}
+			const mapping = await manager.create("shared", "Shared", workspace)
+			const other = new ThreadWorktreeManager(storage)
+			const release = await manager.acquireSessionLease("shared")
+			try {
+				await expect(other.acquireSessionLease("shared")).rejects.toThrow("active in another window")
+				for (const action of [
+					() => other.remove("shared"),
+					() => other.bring("shared"),
+					() => other.undo("shared"),
+					() => other.takeOver("shared"),
+				]) {
+					await expect(action()).rejects.toThrow("active in another window")
+				}
+			} finally {
+				await release()
+			}
+			for (const module of mapping.modules) await write(module.path, "file.txt", "shared\n")
+			await Promise.all([manager.bring("shared"), other.bring("shared")])
+			expect((await manager.get("shared"))!.bringIns).toHaveLength(1)
+			await Promise.all([manager.undo("shared"), other.undo("shared")])
+			for (const module of mapping.modules) expect(await read(module.workspacePath)).toBe("base\n")
+		},
+		60_000,
+	)
 }
 it("serializes separate processes and recovers dead lock owners", async () => {
 	const modulePath = path.resolve(import.meta.dirname, "storage-lock.ts")
@@ -726,14 +760,15 @@ it("serializes separate processes and recovers dead lock owners", async () => {
 	await release()
 }, 60_000)
 it("refreshes a session lease and recovers a dead owner", async () => {
-	const release = await manager.acquireSessionLease("heartbeat")
+	const fastManager = new ThreadWorktreeManager(storage, () => [], 50)
+	const release = await fastManager.acquireSessionLease("heartbeat")
 	const files = await fs.readdir(path.join(storage, "leases"))
 	const file = path.join(storage, "leases", files[0])
 	const before = JSON.parse(await fs.readFile(file, "utf8"))
 	try {
 		await vi.waitFor(
 			async () => expect(JSON.parse(await fs.readFile(file, "utf8")).timestamp).toBeGreaterThan(before.timestamp),
-			{ timeout: 10_000, interval: 100 },
+			{ timeout: 5_000, interval: 20 },
 		)
 	} finally {
 		await release()
@@ -744,33 +779,39 @@ it("refreshes a session lease and recovers a dead owner", async () => {
 }, 60_000)
 
 for (const mode of ["git", "mm"] as const) {
-	it(`${mode}: removal requires confirmation when the real index cannot be inspected`, async () => {
-		if (mode === "mm") {
-			await fs.rm(workspace, { recursive: true, force: true })
-			await repo(path.join(workspace, "api"))
-			await repo(path.join(workspace, "web"))
-			await write(workspace, ".mmrc", "api\nweb\n")
-		}
-		const mapping = await manager.create("index-error", "Index error", workspace)
-		for (const module of mapping.modules) await write(module.path, "file.txt", "brought\n")
-		await manager.bring("index-error")
-		const module = mapping.modules[0]
-		await fs.writeFile(path.resolve(module.path, git(module.path, "rev-parse", "--git-path", "index")), "invalid index")
-		expect((await manager.remove("index-error")).warning).toContain("never copied here")
-		expect(await manager.get("index-error")).toBeDefined()
-		await fs.access(mapping.cwd)
-	}, 60_000)
+	it.skipIf(mode === "mm" && !hasRealMm)(
+		`${mode}: removal requires confirmation when the real index cannot be inspected`,
+		async () => {
+			if (mode === "mm") {
+				await manager.configure({ mode: "git", mmPath, nodePath: "node" })
+				await fs.rm(workspace, { recursive: true, force: true })
+				await repo(path.join(workspace, "api"))
+				await repo(path.join(workspace, "web"))
+				await write(workspace, ".mmrc", "api\nweb\n")
+			}
+			const mapping = await manager.create("index-error", "Index error", workspace)
+			for (const module of mapping.modules) await write(module.path, "file.txt", "brought\n")
+			await manager.bring("index-error")
+			const module = mapping.modules[0]
+			await fs.writeFile(path.resolve(module.path, git(module.path, "rev-parse", "--git-path", "index")), "invalid index")
+			expect((await manager.remove("index-error")).warning).toContain("never copied here")
+			expect(await manager.get("index-error")).toBeDefined()
+			await fs.access(mapping.cwd)
+		},
+		60_000,
+	)
 }
 
 it("renews and releases leases while a long mutation holds the global lock", async () => {
-	const release = await manager.acquireSessionLease("renewal")
+	const fastManager = new ThreadWorktreeManager(storage, () => [], 50)
+	const release = await fastManager.acquireSessionLease("renewal")
 	const file = path.join(storage, "leases", (await fs.readdir(path.join(storage, "leases")))[0])
 	const before = JSON.parse(await fs.readFile(file, "utf8"))
 	const unlock = await storageLock(storage)
 	try {
 		await vi.waitFor(
 			async () => expect(JSON.parse(await fs.readFile(file, "utf8")).timestamp).toBeGreaterThan(before.timestamp),
-			{ timeout: 10_000 },
+			{ timeout: 5_000, interval: 20 },
 		)
 		await release()
 		expect(await fs.readdir(path.join(storage, "leases"))).toEqual([])
@@ -798,19 +839,6 @@ it("does not reclaim an old lease belonging to a live child process", async () =
 	}
 	const recovered = await manager.acquireSessionLease("live-child")
 	await recovered()
-}, 60_000)
-
-it("recognizes PID reuse and fences a replaced lock owner", async () => {
-	expect(await alive({ ...owner(), processStart: `${process.platform === "win32" ? "ticks" : "ps-utc"}:different` })).toBe(
-		false,
-	)
-	const release = await storageLock(storage)
-	await fs.rm(path.join(storage, "mutation.lock"), { recursive: true })
-	const successor = await storageLock(storage)
-	expect(() => release.assertOwned()).toThrow("ownership was lost")
-	await release()
-	await successor.assertOwned()
-	await successor()
 }, 60_000)
 
 it("fences removal if ownership changes during worktree inspection", async () => {

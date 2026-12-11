@@ -276,6 +276,7 @@ export class ThreadWorktreeManager {
 	constructor(
 		readonly storageDir: string,
 		private readonly dirtyDocuments: () => DirtyDocument[] = () => [],
+		private readonly leaseHeartbeatMs = heartbeatMs,
 	) {}
 	async exclusive<T>(action: () => Promise<T>): Promise<T> {
 		const result = this.queue.then(async () => {
@@ -358,7 +359,7 @@ export class ThreadWorktreeManager {
 							}),
 						)
 						.catch(() => {})
-				}, heartbeatMs)
+				}, this.leaseHeartbeatMs)
 				timer.unref()
 				return async () => {
 					clearInterval(timer)

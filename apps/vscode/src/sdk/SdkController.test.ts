@@ -28,7 +28,7 @@ import { SdkSessionLifecycle } from "./sdk-session-lifecycle"
 import { SdkTaskControlCoordinator } from "./sdk-task-control-coordinator"
 import { createTaskProxy, type TaskProxy } from "./task-proxy"
 import { resolveWorkspaceManagerPaths, resolveWorkspaceRootPath } from "./workspace-root"
-import { worktreeProject } from "./worktrees/temp-project.test-support"
+import { hasRealMm, worktreeProject } from "./worktrees/temp-project.test-support"
 import { taskWorktreeKey } from "./worktrees/thread-worktree-manager"
 
 describe("isClineManagedProvider", () => {
@@ -3029,56 +3029,60 @@ it("refuses task worktree mutations from another workspace", async () => {
 })
 
 for (const mode of ["git", "mm"] as const) {
-	it(`${mode}: Remove retires the local idle runtime and records the original workspace`, async () => {
-		const temp = await fs.mkdtemp(path.join(os.tmpdir(), "cline-controller-remove-"))
-		try {
-			const { manager, workspace } = await worktreeProject(temp, mode)
-			const mapping = await manager.create("idle", "Idle", workspace)
-			let resident = { isRunning: false, cwd: mapping.cwd } as { isRunning: boolean; cwd: string } | undefined
-			const release = vi.fn()
-			const workspaceNotices = new Map<string, string>()
-			const controller = controllerFixture({
-				threadWorktrees: manager,
-				getWorkspaceRoot: async () => workspace,
-				taskHistory: { findHistoryItem: async () => undefined },
-				stateManager: { getWorkspaceStateKey: () => undefined },
-				sessions: {
-					getSession: () => resident,
-					beginTaskDeletion: () => release,
-					removeSession: vi.fn(async () => {
-						await fs.access(mapping.cwd)
-						resident = undefined
-					}),
-				},
-				resolveSlashCommands: async (text: string) => text,
-				resolveReferenceMentions: async (text: string) => text,
-				workspaceNotices,
-				seenWorktreeRemovals: new Map<string, number>(),
-				sessionWorktrees: new Map(),
-			})
-			const result = await SdkController.prototype.threadWorktreeAction.call(controller as never, {
-				action: "remove",
-				threadId: "idle",
-				json: "",
-				confirmed: false,
-			})
-			expect(resident).toBeUndefined()
-			expect(result.message).toContain("next turn runs in your workspace")
-			expect(release).toHaveBeenCalledOnce()
-			const resolveWorkspace = Reflect.get(SdkController.prototype, "resolveSessionWorkspace")
-			expect(await resolveWorkspace.call(controller, "idle")).toBe(workspace)
-			expect(workspaceNotices.get("idle")).toContain(workspace)
-			workspaceNotices.clear()
-			await resolveWorkspace.call(controller, "idle")
-			expect(workspaceNotices.size).toBe(0)
-			const relative = mode === "mm" ? "api/file.txt" : "file.txt"
-			await fs.writeFile(path.join(workspace, relative), "Original workspace context\n")
-			const resolveMentions = Reflect.get(SdkController.prototype, "resolveContextMentions")
-			expect(await resolveMentions.call(controller, `@/${relative}`, "idle")).toContain("Original workspace context")
-		} finally {
-			await fs.rm(temp, { recursive: true, force: true })
-		}
-	}, 60_000)
+	it.skipIf(mode === "mm" && !hasRealMm)(
+		`${mode}: Remove retires the local idle runtime and records the original workspace`,
+		async () => {
+			const temp = await fs.mkdtemp(path.join(os.tmpdir(), "cline-controller-remove-"))
+			try {
+				const { manager, workspace } = await worktreeProject(temp, mode)
+				const mapping = await manager.create("idle", "Idle", workspace)
+				let resident = { isRunning: false, cwd: mapping.cwd } as { isRunning: boolean; cwd: string } | undefined
+				const release = vi.fn()
+				const workspaceNotices = new Map<string, string>()
+				const controller = controllerFixture({
+					threadWorktrees: manager,
+					getWorkspaceRoot: async () => workspace,
+					taskHistory: { findHistoryItem: async () => undefined },
+					stateManager: { getWorkspaceStateKey: () => undefined },
+					sessions: {
+						getSession: () => resident,
+						beginTaskDeletion: () => release,
+						removeSession: vi.fn(async () => {
+							await fs.access(mapping.cwd)
+							resident = undefined
+						}),
+					},
+					resolveSlashCommands: async (text: string) => text,
+					resolveReferenceMentions: async (text: string) => text,
+					workspaceNotices,
+					seenWorktreeRemovals: new Map<string, number>(),
+					sessionWorktrees: new Map(),
+				})
+				const result = await SdkController.prototype.threadWorktreeAction.call(controller as never, {
+					action: "remove",
+					threadId: "idle",
+					json: "",
+					confirmed: false,
+				})
+				expect(resident).toBeUndefined()
+				expect(result.message).toContain("next turn runs in your workspace")
+				expect(release).toHaveBeenCalledOnce()
+				const resolveWorkspace = Reflect.get(SdkController.prototype, "resolveSessionWorkspace")
+				expect(await resolveWorkspace.call(controller, "idle")).toBe(workspace)
+				expect(workspaceNotices.get("idle")).toContain(workspace)
+				workspaceNotices.clear()
+				await resolveWorkspace.call(controller, "idle")
+				expect(workspaceNotices.size).toBe(0)
+				const relative = mode === "mm" ? "api/file.txt" : "file.txt"
+				await fs.writeFile(path.join(workspace, relative), "Original workspace context\n")
+				const resolveMentions = Reflect.get(SdkController.prototype, "resolveContextMentions")
+				expect(await resolveMentions.call(controller, `@/${relative}`, "idle")).toContain("Original workspace context")
+			} finally {
+				await fs.rm(temp, { recursive: true, force: true })
+			}
+		},
+		60_000,
+	)
 }
 
 describe("thread reference authorization", () => {

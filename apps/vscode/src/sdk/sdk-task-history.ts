@@ -77,6 +77,8 @@ export interface TaskUsage {
 export interface SdkTaskHistoryOptions {
 	/** Database directory to observe when the host uses custom storage. */
 	databaseDir?: string
+	/** Optional file watcher factory for deterministic tests. */
+	watchFiles?: typeof watch
 	canPrewarmTranscripts?: () => boolean
 	/**
 	 * Where metadata writes take their cross-window locks (default: `locks` next to the database). Every
@@ -448,7 +450,8 @@ export class SdkTaskHistory {
 
 	/** Trigger a state post when another extension host changes the shared store. */
 	watchHistory(onChange: () => void): FSWatcher {
-		this.historyWatcher ??= watch(this.historyPaths(), { ignoreInitial: true, persistent: false })
+		const watchFiles = this.options.watchFiles ?? watch
+		this.historyWatcher ??= watchFiles(this.historyPaths(), { ignoreInitial: true, persistent: false })
 			.on("all", () => {
 				this.requestTranscriptWarmup()
 				onChange()

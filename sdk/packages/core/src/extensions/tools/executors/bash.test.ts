@@ -13,7 +13,7 @@ import {
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import type { AgentToolContext } from "@cline/shared";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
 	CommandExitError,
 	CommandSpawnError,
@@ -1224,17 +1224,19 @@ describe("createShellExecutor with inherited stdio", () => {
 			expect(logPath).toBeDefined();
 
 			const completedAtPath = join(dirname(logPath as string), "completed-at");
-			const deadline = Date.now() + 10_000;
-			while (!(await fileExists(completedAtPath)) && Date.now() < deadline) {
-				await new Promise((resolve) => setTimeout(resolve, 100));
-			}
-			const logText = await readFile(logPath as string, "utf8");
-			expect(logText).toContain(
-				terminateBySignal
-					? "[Command terminated by signal SIGTERM]"
-					: "[Command exited with code 0]",
+			const expectedMarker = terminateBySignal
+				? "[Command terminated by signal SIGTERM]"
+				: "[Command exited with code 0]";
+			// `completed-at` is written synchronously before `stream.end()` finishes
+			// flushing the exit record to `output.log`; wait for both to land on disk.
+			await vi.waitFor(
+				async () => {
+					expect(await fileExists(completedAtPath)).toBe(true);
+					const logText = await readFile(logPath as string, "utf8");
+					expect(logText).toContain(expectedMarker);
+				},
+				{ timeout: 10_000, interval: 50 },
 			);
-			expect(await fileExists(completedAtPath)).toBe(true);
 		},
 	);
 });

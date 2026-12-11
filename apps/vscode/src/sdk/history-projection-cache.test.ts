@@ -1,3 +1,4 @@
+import { EventEmitter } from "node:events"
 import { promises as fs } from "node:fs"
 import os from "node:os"
 import path from "node:path"
@@ -165,11 +166,17 @@ describe("history projection cache", () => {
 	it.each(["settled", "stashed"] as const)("pushes batched %s changes to a window sharing the history store", async (kind) => {
 		const f = await fixture()
 		const dir = path.dirname(f.store.sessionDbPath())
-		const peerPath = path.join(dir, "peer")
-		await fs.symlink(dir, peerPath, "dir")
-		const peerStore = new SqliteSessionStore({ sessionsDir: peerPath })
+		const peerStore = new SqliteSessionStore({ sessionsDir: dir })
+		let watchedPaths: string[] = []
+		const fakeWatcher = Object.assign(new EventEmitter(), {
+			close: vi.fn(async () => {}),
+		})
 		const peerHistory = new SdkTaskHistory({
-			databaseDir: peerPath,
+			databaseDir: dir,
+			watchFiles: ((paths: string | string[]) => {
+				watchedPaths = Array.isArray(paths) ? paths : [paths]
+				return fakeWatcher as never
+			}) as never,
 			sessions: { getActiveSession: () => ({ sdkHost: { listHistory: async () => peerStore.list(100) } }) },
 		} as never)
 		const peer = { ...f.controller, taskHistory: peerHistory }
@@ -177,20 +184,24 @@ describe("history projection cache", () => {
 			f.create("another")
 			const initial = await peer.getStateToPostToWebview()
 			const delivered = vi.fn(async () => peer.getStateToPostToWebview())
-			const watcher = peerHistory.watchHistory(() => void delivered())
-			await new Promise<void>((resolve) => watcher.once("ready", resolve))
+			peerHistory.watchHistory(() => void delivered())
+			expect(watchedPaths).toContain(path.join(dir, "sessions.db"))
+			expect(watchedPaths).toContain(path.join(dir, "sessions.db-wal"))
+			fakeWatcher.emit("ready")
+			await delivered.mock.results.at(-1)?.value
+			delivered.mockClear()
+
 			if (kind === "settled") await f.history.setTasksSettled(["root", "another"], true)
 			else await f.history.setTasksStashed(["root", "another"], true)
-			await vi.waitFor(async () => {
-				expect(delivered).toHaveBeenCalled()
-				const update = await delivered.mock.results.at(-1)?.value
-				expect(update.taskHistoryVersion).not.toBe(initial.taskHistoryVersion)
-				expect(update.taskHistory).toHaveLength(2)
-				for (const item of update.taskHistory) {
-					expect(kind === "settled" ? item.isSettled : item.isStashed).toBe(true)
-				}
-				// File-watcher events between windows can take over a second when the machine is busy.
-			}, 5_000)
+
+			fakeWatcher.emit("all", "change", path.join(dir, "sessions.db-wal"))
+			expect(delivered).toHaveBeenCalledTimes(1)
+			const update = await delivered.mock.results[0]?.value
+			expect(update.taskHistoryVersion).not.toBe(initial.taskHistoryVersion)
+			expect(update.taskHistory).toHaveLength(2)
+			for (const item of update.taskHistory) {
+				expect(kind === "settled" ? item.isSettled : item.isStashed).toBe(true)
+			}
 		} finally {
 			await peerHistory.dispose()
 			peerStore.close()

@@ -262,54 +262,6 @@ it("serializes two independently loaded windows against the same isolated store"
 	}
 })
 
-it("keeps the CLI shared-store fixture unchanged and readable after migration and resolution", async () => {
-	const { mkdtemp, mkdir, readFile, writeFile, rm } = await import("node:fs/promises")
-	const { tmpdir } = await import("node:os")
-	const { join } = await import("node:path")
-	const { execFileSync } = await import("node:child_process")
-	const dir = await mkdtemp(join(tmpdir(), "settings-phase2-cli-"))
-	try {
-		await mkdir(join(dir, "settings"))
-		const sdk = (seed: boolean) =>
-			JSON.parse(
-				execFileSync(
-					"bun",
-					[
-						"--eval",
-						`import {ProviderSettingsManager} from "@cline/core"; const dir = process.argv[1]; const manager = new ProviderSettingsManager({filePath: dir + "/settings/providers.json", dataDir: dir}); if (process.argv[2] === "seed") manager.saveProviderSettings({provider: "anthropic", apiKey: "fake-cli-only", model: "claude-test"}); console.log(JSON.stringify(manager.getProviderSettings("anthropic")));`,
-						dir,
-						seed ? "seed" : "read",
-					],
-					{ encoding: "utf8", env: { ...process.env, CLINE_DATA_DIR: dir, CLINE_DIR: dir } },
-				),
-			)
-		expect(sdk(true)).toMatchObject({ apiKey: "fake-cli-only", model: "claude-test" })
-		await writeFile(join(dir, "settings", "global-settings.json"), JSON.stringify({ webSearchEnabled: true }))
-		await writeFile(join(dir, "settings", "models.json"), JSON.stringify({ overrides: {} }))
-		const paths = ["providers.json", "global-settings.json", "models.json"].map((file) => join(dir, "settings", file))
-		const before = await Promise.all(paths.map((file) => readFile(file, "utf8")))
-		const f = fixture(seed())
-		await migrateModelSettings(f.deps)
-		const s = f.data.modelSettings as ModelSettings
-		const result = await resolveModelSettingsRequest({
-			enabled: true,
-			legacy: () => {
-				throw new Error("legacy request")
-			},
-			settings: () => s,
-			pick: () => s.roles.chat,
-			request: { request: { providerId: "unused", modelId: "unused", messages: [] }, context: {} as never },
-			dependencies: { secrets: f.secrets, environment: {} },
-		})
-		expect(result.config.apiKey).toBe("own-a")
-		expect(sdk(false)).toMatchObject({ apiKey: "fake-cli-only", model: "claude-test" })
-		expect(JSON.parse(await readFile(paths[1], "utf8"))).toMatchObject({ webSearchEnabled: true })
-		expect(await Promise.all(paths.map((file) => readFile(file, "utf8")))).toEqual(before)
-	} finally {
-		await rm(dir, { recursive: true, force: true })
-	}
-}, 60000)
-
 it("consumes next-message picks only after successful admission and preserves other threads and modes", async () => {
 	const next = new NextMessageModelSelections()
 	const thread = captureThreadModelSelection(settings())

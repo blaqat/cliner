@@ -45,10 +45,6 @@ export default defineConfig({
 		// (seen in catalog.test.ts and resolveModelInfo.test.ts). Raise the per-test
 		// timeout so import cost attributed to the first test doesn't cause flakes.
 		testTimeout: 20000,
-		// Some matched files are intentionally-empty placeholders that point to
-		// where the real suite lives (e.g. sdk-control-plane.test.ts), so an
-		// empty file should not fail the run.
-		passWithNoTests: true,
 	},
 	resolve: {
 		alias: [
