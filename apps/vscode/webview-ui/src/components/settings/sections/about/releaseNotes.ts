@@ -27,8 +27,8 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "test builds fork.64–90",
-		date: "2026-12-10",
+		builds: "test builds fork.64–91",
+		date: "2026-12-11",
 		features: [
 			{
 				heading: "Skillsets",
@@ -50,9 +50,9 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 			{
 				heading: "Automations",
 				notes: [
-					"Build one on a canvas of connected steps, or describe it and Cline drafts it. Start it with /name. They replace Scripts",
+					"Build one on a canvas of connected steps, or describe it and Cline drafts it. Start it with /name. They replace Scripts, which are gone: files in .clinerules/scripts are no longer offered as tools",
 					"Steps: prompt threads with their own models, threads that run together, Ask you, For each, and find or open a task for a ticket",
-					"A run is one thread in your list, with a pill per step and its step threads under it. It pauses, resumes after a restart, stops, retries from any step, settles and stashes like any thread",
+					"A run is one thread in your list, with a pill per step and its step threads under it. It pauses, resumes after a restart, stops, retries from any step, settles and stashes like any thread. Run and control automations from one VS Code window at a time",
 					"Arguments are chips in the composer (Tab between them), and text under them is the run's context. A ticket argument fills itself from the thread's or task's tags, or the chip says why it can't",
 					"Steps can name outputs that later steps use ({{steps.research.plan}}), and Change with a prompt… shows its edit as a diff to Keep or Drop",
 					"Threads that run together show as one group under their step: in the run, in the thread list and in This thread",
