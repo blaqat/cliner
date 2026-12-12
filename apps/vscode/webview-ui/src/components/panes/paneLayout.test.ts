@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest"
 import {
 	dropPreviewRect,
 	dropZoneAt,
+	fitSizes,
 	layoutDividers,
 	layoutFits,
 	leaf,
@@ -137,5 +138,15 @@ describe("pane layout tree", () => {
 			{ path: [], index: 0, dir: "row", splitRect: { x: 0, y: 0, w: 1, h: 1 }, at: 0.5 },
 			{ path: [1], index: 0, dir: "column", splitRect: { x: 0.5, y: 0, w: 0.5, h: 1 }, at: 0.5 },
 		])
+	})
+})
+
+describe("fitSizes", () => {
+	it("refits a split that halved one of two panes into a layout layoutFits accepts", () => {
+		// Two even columns at 1167 px; splitting the right one leaves it two quarter-width panes (~291 px).
+		const split = splitPane(two(), "b", "c", "right")
+		expect(layoutFits(split, 1167, 797)).toBe(false)
+		const fitted = fitSizes(split, 1167, 797)
+		expect(layoutFits(fitted, 1167, 797)).toBe(true)
 	})
 })

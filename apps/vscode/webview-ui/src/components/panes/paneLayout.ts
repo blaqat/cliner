@@ -284,9 +284,11 @@ export function fitSizes(node: PaneNode, width: number, height: number): PaneNod
 	const span = (row ? width : height) - DIVIDER_SIZE * (node.children.length - 1)
 	let sizes = node.sizes
 	if (span > 0) {
+		// One divider's width of slack: layoutFits takes half a divider off each inner edge of a pane, so
+		// a share at the bare minimum would refit into a layout that doesn't fit (three columns at ~1170 px).
 		const mins = node.children.map((child) => {
 			const min = minimumSize(child)
-			return (row ? min.width : min.height) / span
+			return ((row ? min.width : min.height) + DIVIDER_SIZE) / span
 		})
 		const deficit = sizes.reduce((sum, size, index) => sum + Math.max(0, mins[index] - size), 0)
 		if (deficit > 0.0001 && mins.reduce((sum, min) => sum + min, 0) <= 1) {

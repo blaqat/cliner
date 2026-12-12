@@ -7,7 +7,7 @@ import {
 	UpdateSideThreadRequest,
 } from "@shared/proto/cline/side_thread"
 import type { SideThreadKind } from "@shared/sideThreads"
-import { layoutFits, splitPane } from "@/components/panes/paneLayout"
+import { fitSizes, layoutFits, splitPane } from "@/components/panes/paneLayout"
 import {
 	findThreadPane,
 	focusPane,
@@ -94,7 +94,9 @@ export async function openSideThread(sideId: string): Promise<void> {
 			return
 		}
 		const { width, height } = panes.size
-		const nextLayout = paneToReplace(panes) ? panes.root : splitPane(panes.root, panes.focusedId, "new-side-pane", "right")
+		// The store refits shares to each pane's minimum after a split, so judge the layout as refitted.
+		const split = paneToReplace(panes) ? panes.root : splitPane(panes.root, panes.focusedId, "new-side-pane", "right")
+		const nextLayout = fitSizes(split, width, height)
 		if (panes.room && layoutFits(nextLayout, width, height) && openInNewPane({ kind: "thread", id: sideId })) return
 		retargetFocusedPane({ kind: "thread", id: sideId })
 	}

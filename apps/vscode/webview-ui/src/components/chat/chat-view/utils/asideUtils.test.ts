@@ -64,6 +64,23 @@ describe("/side", () => {
 		expect(mocks.askResponse).not.toHaveBeenCalled()
 	})
 
+	it("opens a third pane beside two when the refitted layout fits, even if halving the focused pane wouldn't", async () => {
+		// 1167 px (the smoke test's view): halving one of two 50% panes gives ~291 px, under the 300 px
+		// minimum, but the store refits three columns to ~389 px each.
+		setPaneRoom(1167, 797)
+		splitPaneAt("right")
+		const before = getPanesState()
+		expect(paneIds(before.root)).toHaveLength(2)
+
+		await startSideThread({ taskId: "main", messageTs: 1, text: "Investigate this" })
+
+		const state = getPanesState()
+		expect(paneIds(state.root)).toHaveLength(3)
+		expect(state.room).toBe(true)
+		expect(paneLocation(state.panes[state.focusedId])).toEqual({ kind: "thread", id: "side-1" })
+		expect(mocks.showTaskWithId).not.toHaveBeenCalled()
+	})
+
 	it("uses the ordinary least-recently-focused replacement at the four-pane limit", async () => {
 		const oldest = splitPaneAt("right", { focus: false })!
 		splitPaneAt("bottom", { focus: false })
