@@ -10,7 +10,7 @@ import { ROW_META_CLASS, RowActions, RowTagChips, threadRowActions } from "@/com
 import { ThreadCwdTag } from "@/components/inbox/ThreadCwdTag"
 import { threadStatusLabel } from "@/components/inbox/threadStatus"
 import { treeRowStyle } from "@/components/inbox/treeGeometry"
-import { OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
+import { OPEN_IN_PANE_HINT, OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
 import { useOtherPaneThreadIds } from "@/components/panes/paneStore"
 import type { SearchRow } from "@/components/search/searchUtils"
 import type { EffectiveTag } from "@/components/taskGroup/effectiveThreadTags"
@@ -189,7 +189,8 @@ const PlainThreadRow = ({ row, now, current, onOpen, hit, query = "", tags = [] 
 			onKeyDown={activate(open)}
 			role="button"
 			style={treeRowStyle("minmax(0,1fr)")}
-			tabIndex={0}>
+			tabIndex={0}
+			title={inOtherPane ? `${title} · ${OPEN_IN_PANE_HINT}` : undefined}>
 			<div className="flex h-4.5 items-center justify-center">
 				<RowStatusIcon row={row} />
 			</div>

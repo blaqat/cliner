@@ -533,6 +533,16 @@ describe("ThreadList › Open in new pane", () => {
 		expect(screen.queryByTestId("row-context-menu")).toBeNull()
 	})
 
+	it("marks a thread an unfocused pane shows, with a tooltip saying so", () => {
+		setUpPanes()
+		openInNewPane({ kind: "thread", id: "done" }, { focus: false })
+		renderList()
+		expect(rowFor("done")).toHaveAttribute("data-in-other-pane", "true")
+		expect(rowFor("done")).toHaveAttribute("title", "Fix CRLF diffs · Open in another pane")
+		expect(rowFor("wait")).not.toHaveAttribute("data-in-other-pane")
+		expect(rowFor("wait")).not.toHaveAttribute("title")
+	})
+
 	it("right-clicking a task row opens the task page in a new pane", () => {
 		setUpPanes()
 		const { onOpenTaskGroup } = renderList()

@@ -2,7 +2,7 @@ import type { AutomationRun } from "@shared/automations"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { type KeyboardEvent, type ReactNode, useState } from "react"
 import { renameTask } from "@/components/inbox/sessionActions"
-import { OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
+import { OPEN_IN_PANE_HINT, OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
 import { useOtherPaneThreadIds } from "@/components/panes/paneStore"
 import { cn } from "@/lib/utils"
 import { AutomationDeleteConfirm, useDeleteConfirmOpen } from "./AutomationDeleteConfirm"
@@ -125,7 +125,8 @@ export function AutomationThreadRow({
 			}}
 			onKeyDown={onKeyDown}
 			role="button"
-			tabIndex={0}>
+			tabIndex={0}
+			title={inOtherPane ? `${title} · ${OPEN_IN_PANE_HINT}` : undefined}>
 			<div className="flex h-5 min-w-0 items-center gap-1.5">
 				{run ? <RunDot run={run} /> : <span className="size-3 shrink-0" />}
 				<AutomationGlyph />
@@ -146,7 +147,9 @@ export function AutomationThreadRow({
 					/>
 				) : (
 					<>
-						<span className="ph-no-capture min-w-0 truncate text-[13px] text-foreground" title={title}>
+						<span
+							className="ph-no-capture min-w-0 truncate text-[13px] text-foreground"
+							title={inOtherPane ? `${title} · ${OPEN_IN_PANE_HINT}` : title}>
 							{titleNode ?? title}
 						</span>
 						{/* Runs of the same automation read alike: its argument values, or when it started. */}
