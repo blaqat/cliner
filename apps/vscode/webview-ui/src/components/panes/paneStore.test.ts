@@ -12,6 +12,7 @@ import {
 	moveBlockedReason,
 	movePaneBy,
 	openInNewPane,
+	otherPaneThreadIds,
 	PANE_SWITCH_FAILED,
 	PANE_THREAD_MISMATCH,
 	paneActionBlocked,
@@ -405,5 +406,22 @@ describe("persistence", () => {
 		syncFocusedPane([HOME, thread("a"), { kind: "settings" }], { kind: "settings" })
 		resetPanesState({ restore: true })
 		expect(getPanesState().panes.p1.stack).toEqual([HOME, thread("a")])
+	})
+})
+
+describe("threads open in other panes", () => {
+	beforeEach(() => {
+		resetPanesState()
+		setPaneRoom(1400, 900)
+	})
+
+	it("lists the threads unfocused panes show, not the focused pane's", () => {
+		expect(otherPaneThreadIds()).toEqual([])
+		openInNewPane({ kind: "thread", id: "a" })
+		expect(focusedPaneLocation()).toEqual({ kind: "thread", id: "a" })
+		expect(otherPaneThreadIds()).toEqual([])
+		openInNewPane({ kind: "thread", id: "b" }, { focus: false })
+		openInNewPane({ kind: "task", id: "t1" }, { focus: false })
+		expect(otherPaneThreadIds()).toEqual(["b"])
 	})
 })

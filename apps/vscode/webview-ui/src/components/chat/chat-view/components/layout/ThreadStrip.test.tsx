@@ -1,6 +1,8 @@
 import type { HistoryItem } from "@shared/HistoryItem"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { openInNewPane } from "@/components/panes/paneStore"
+import { focusedPaneLocation, paneLocations, setUpPanes } from "@/components/panes/paneTestUtils"
 import ThreadStrip from "./ThreadStrip"
 
 const mocks = vi.hoisted(() => ({
@@ -150,5 +152,42 @@ describe("ThreadStrip", () => {
 			// You were inside it, so you go back to Main (where buildThreadItems drops the closed group).
 			expect(mocks.showTaskWithId).toHaveBeenCalledWith(expect.objectContaining({ value: "root" }))
 		})
+	})
+})
+
+describe("ThreadStrip › panes", () => {
+	beforeEach(() => {
+		// The right-click menu is a Radix popover.
+		vi.stubGlobal(
+			"ResizeObserver",
+			class {
+				observe() {}
+				unobserve() {}
+				disconnect() {}
+			},
+		)
+		setUpPanes()
+		mocks.showTaskWithId.mockReset().mockResolvedValue({})
+		mocks.state = { currentTaskItem: root, taskHistory: [root, aside, child], sessionStatuses: {} }
+	})
+
+	it("right-clicking a session tab offers Open in new pane", () => {
+		render(<ThreadStrip />)
+		fireEvent.contextMenu(screen.getByRole("button", { name: "Side thread: why?" }))
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-new-pane"))
+		expect(focusedPaneLocation()).toEqual({ kind: "thread", id: "aside" })
+		expect(paneLocations()).toHaveLength(2)
+		expect(mocks.showTaskWithId).not.toHaveBeenCalled()
+	})
+
+	it("marks a tab open in another pane apart from the focused one and unopened ones", () => {
+		// The aside opens in a second pane; focus stays on Main's pane.
+		openInNewPane({ kind: "thread", id: "aside" }, { focus: false })
+		render(<ThreadStrip />)
+		const [main, asideChip] = screen.getAllByTestId("thread-chip")
+		expect(main).toHaveAttribute("aria-current", "true")
+		expect(main).not.toHaveAttribute("data-in-other-pane")
+		expect(asideChip).toHaveAttribute("data-in-other-pane", "true")
+		expect(asideChip).toHaveAttribute("title", "Side thread: why? · Open in another pane")
 	})
 })

@@ -1,6 +1,8 @@
 import type { AutomationRun } from "@shared/automations"
 import { fireEvent, render, screen, waitFor, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
+import { openInNewPane } from "@/components/panes/paneStore"
+import { focusedPaneLocation, setUpPanes } from "@/components/panes/paneTestUtils"
 import { setAutomationRunsForTest } from "@/hooks/useAutomationRuns"
 import { AutomationThreadRow } from "./AutomationThreadRow"
 import {
@@ -339,5 +341,26 @@ describe("AutomationThreadRow", () => {
 		const run = runningRun()
 		render(<AutomationThreadRow history={[]} item={automationItem(run)} onOpen={vi.fn()} runs={[]} />)
 		expect(screen.getByTestId("automation-row-no-run")).toHaveTextContent("/ticket-to-pr · its run isn’t loaded")
+	})
+})
+
+describe("AutomationThreadRow › panes", () => {
+	beforeEach(() => setUpPanes())
+
+	it("right-clicking a step's thread offers Open in new pane, without opening it here", () => {
+		const { row, onOpen } = renderRow(runningRun())
+		fireEvent.click(within(row).getByTestId("automation-row-fold"))
+		fireEvent.contextMenu(within(row).getByTitle("Open Plan B"))
+		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-new-pane"))
+		expect(focusedPaneLocation()).toEqual({ kind: "thread", id: "t-plan-b" })
+		expect(onOpen).not.toHaveBeenCalled()
+	})
+
+	it("marks a step thread open in another pane", () => {
+		openInNewPane({ kind: "thread", id: "t-plan-b" }, { focus: false })
+		const { row } = renderRow(runningRun())
+		fireEvent.click(within(row).getByTestId("automation-row-fold"))
+		expect(within(row).getByTitle("Open Plan B · Open in another pane")).toHaveAttribute("data-in-other-pane", "true")
+		expect(within(row).getByTitle("Open Plan A")).not.toHaveAttribute("data-in-other-pane")
 	})
 })

@@ -3,6 +3,8 @@ import { AutomationGlyph } from "@/components/automations/AutomationRunParts"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import { usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
 import type { InboxRow } from "@/components/inbox/inboxUtils"
+import { OPEN_IN_PANE_CHIP, OPEN_IN_PANE_HINT } from "@/components/panes/paneHighlight"
+import { useOtherPaneThreadIds } from "@/components/panes/paneStore"
 import { cn } from "@/lib/utils"
 import { RowStatusIcon } from "./ThreadListRows"
 import { fitStripEntries, type StripEntry } from "./threadListModel"
@@ -148,6 +150,8 @@ const StripChip = ({
 	const title = row.item.title?.trim() || row.item.task
 	const paneEntry = usePaneEntry(useMemo(() => ({ kind: "thread" as const, id: row.item.id }), [row.item.id]))
 	const { onContextMenu, menu } = useRowContextMenu([paneEntry])
+	const otherPaneIds = useOtherPaneThreadIds()
+	const inOtherPane = !current && otherPaneIds.has(row.item.id)
 	return (
 		<>
 			<button
@@ -157,12 +161,15 @@ const StripChip = ({
 					inGroup ? "h-4.5" : "h-5.5",
 					current
 						? "border-(--vscode-focusBorder) bg-selection/40 text-foreground"
-						: "border-editor-group-border bg-input-background/50 text-description hover:bg-list-hover hover:text-foreground",
+						: inOtherPane
+							? OPEN_IN_PANE_CHIP
+							: "border-editor-group-border bg-input-background/50 text-description hover:bg-list-hover hover:text-foreground",
 				)}
+				data-in-other-pane={inOtherPane || undefined}
 				data-testid="one-view-strip-chip"
 				onClick={() => onOpenThread(row.item.id)}
 				onContextMenu={onContextMenu}
-				title={title}
+				title={inOtherPane ? `${title} · ${OPEN_IN_PANE_HINT}` : title}
 				type="button">
 				<RowStatusIcon row={row} />
 				{row.item.automation && <AutomationGlyph className="text-[11px]!" />}

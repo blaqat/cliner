@@ -2,6 +2,8 @@ import type { AutomationRun } from "@shared/automations"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { type KeyboardEvent, type ReactNode, useState } from "react"
 import { renameTask } from "@/components/inbox/sessionActions"
+import { OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
+import { useOtherPaneThreadIds } from "@/components/panes/paneStore"
 import { cn } from "@/lib/utils"
 import { AutomationDeleteConfirm, useDeleteConfirmOpen } from "./AutomationDeleteConfirm"
 import { AutomationRunMenu } from "./AutomationRunMenu"
@@ -95,6 +97,8 @@ export function AutomationThreadRow({
 		}
 	}
 	const showLine = !open && run && run.status === "running" && !question
+	const otherPaneIds = useOtherPaneThreadIds()
+	const inOtherPane = !current && otherPaneIds.has(item.id)
 	return (
 		<div
 			{...rowAttrs}
@@ -104,10 +108,12 @@ export function AutomationThreadRow({
 				"group relative my-px cursor-pointer rounded-xs border bg-(--vscode-editorWidget-background)/40 px-2 py-1 outline-none hover:bg-list-hover focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-(--vscode-focusBorder)",
 				question ? "border-warning/50" : run?.status === "failed" ? "border-error/40" : "border-editor-group-border",
 				current && "bg-selection/40",
+				inOtherPane && OPEN_IN_PANE_ROW,
 				settled && "opacity-55 hover:opacity-90",
 				className,
 			)}
 			data-current={current || undefined}
+			data-in-other-pane={inOtherPane || undefined}
 			data-run-status={run?.status}
 			data-testid={testId}
 			data-thread-id={item.id}

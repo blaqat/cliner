@@ -10,6 +10,8 @@ import { ROW_META_CLASS, RowActions, RowTagChips, threadRowActions } from "@/com
 import { ThreadCwdTag } from "@/components/inbox/ThreadCwdTag"
 import { threadStatusLabel } from "@/components/inbox/threadStatus"
 import { treeRowStyle } from "@/components/inbox/treeGeometry"
+import { OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
+import { useOtherPaneThreadIds } from "@/components/panes/paneStore"
 import type { SearchRow } from "@/components/search/searchUtils"
 import type { EffectiveTag } from "@/components/taskGroup/effectiveThreadTags"
 import { noteFileAction } from "@/components/taskGroup/useTaskGroup"
@@ -164,12 +166,21 @@ const PlainThreadRow = ({ row, now, current, onOpen, hit, query = "", tags = [] 
 	})
 	const paneEntry = usePaneEntry(useMemo(() => ({ kind: "thread" as const, id: item.id }), [item.id]))
 	const { onContextMenu, menu } = useRowContextMenu([paneEntry, ...rowActionEntries(actions, title)])
+	const otherPaneIds = useOtherPaneThreadIds()
+	const inOtherPane = !current && otherPaneIds.has(item.id)
 	return (
 		<div
 			{...{ [ROW_ATTR]: "" }}
 			aria-current={current ? "true" : undefined}
-			className={cn(ROW_CLASS, "grid gap-x-2 py-1", current && "bg-selection/40", settled && "opacity-55 hover:opacity-90")}
+			className={cn(
+				ROW_CLASS,
+				"grid gap-x-2 py-1",
+				current && "bg-selection/40",
+				inOtherPane && OPEN_IN_PANE_ROW,
+				settled && "opacity-55 hover:opacity-90",
+			)}
 			data-current={current || undefined}
+			data-in-other-pane={inOtherPane || undefined}
 			data-status={row.status}
 			data-testid="one-view-row"
 			data-thread-id={item.id}

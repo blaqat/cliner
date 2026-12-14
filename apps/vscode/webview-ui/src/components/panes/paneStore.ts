@@ -1,4 +1,4 @@
-import { useRef, useSyncExternalStore } from "react"
+import { useMemo, useRef, useSyncExternalStore } from "react"
 import { HOME, locationKey, type NavLocation, pushLocation, sameLocation } from "@/components/navigation/navHistory"
 import {
 	type DockZone,
@@ -212,6 +212,32 @@ export function visiblePaneThreadIds(current: PanesState = getPanesState()): str
 		if (location.kind === "thread") ids.add(location.id)
 	}
 	return [...ids]
+}
+
+/**
+ * Threads open in a pane other than the focused one (with two or more panes). Lists and tabs mark
+ * them apart from the focused thread (the blue one) and from threads no pane shows.
+ */
+export function otherPaneThreadIds(current: PanesState = getPanesState()): string[] {
+	if (!current.available || paneCount(current.root) < 2) return []
+	const focused = paneLocation(current.panes[current.focusedId])
+	const ids = new Set<string>()
+	for (const id of paneIds(current.root)) {
+		if (id === current.focusedId) continue
+		const location = paneLocation(current.panes[id])
+		if (location.kind !== "thread") continue
+		if (focused.kind === "thread" && focused.id === location.id) continue
+		ids.add(location.id)
+	}
+	return [...ids].sort()
+}
+
+const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, at) => id === b[at])
+
+/** {@link otherPaneThreadIds}, rendering again only when that set changes. */
+export function useOtherPaneThreadIds(): ReadonlySet<string> {
+	const ids = usePanesSelector(otherPaneThreadIds, sameIds)
+	return useMemo(() => new Set(ids), [ids])
 }
 
 // ---- Focus ----

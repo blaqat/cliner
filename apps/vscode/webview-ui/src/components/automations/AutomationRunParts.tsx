@@ -1,9 +1,12 @@
 import { type AutomationRun, type AutomationRunStepStatus, isLiveRun } from "@shared/automations"
 import type { HistoryItem } from "@shared/HistoryItem"
-import { type ReactNode, useState } from "react"
+import { type ReactNode, useMemo, useState } from "react"
 import { LinkButton } from "@/components/common/LinkButton"
+import { usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
 import { openTask } from "@/components/inbox/sessionActions"
 import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
+import { OPEN_IN_PANE_HINT, OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
+import { useOtherPaneThreadIds } from "@/components/panes/paneStore"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useAutomationRuns } from "@/hooks/useAutomationRuns"
 import { cn } from "@/lib/utils"
@@ -452,6 +455,41 @@ export function OutputChip({
 	)
 }
 
+/** A thread under a step: click opens it; right-click offers Open in new pane, like any thread row. */
+function StepThreadButton({
+	threadId,
+	className,
+	title,
+	onOpen,
+	children,
+}: {
+	threadId: string
+	className: string
+	title: string
+	onOpen: () => void
+	children: ReactNode
+}) {
+	const paneEntry = usePaneEntry(useMemo(() => ({ kind: "thread" as const, id: threadId }), [threadId]))
+	const { onContextMenu, menu } = useRowContextMenu([paneEntry])
+	const otherPaneIds = useOtherPaneThreadIds()
+	const inOtherPane = otherPaneIds.has(threadId)
+	return (
+		<>
+			<button
+				className={cn(className, inOtherPane && OPEN_IN_PANE_ROW)}
+				data-in-other-pane={inOtherPane || undefined}
+				data-testid="automation-step-thread"
+				onClick={onOpen}
+				onContextMenu={onContextMenu}
+				title={inOtherPane ? `${title} · ${OPEN_IN_PANE_HINT}` : title}
+				type="button">
+				{children}
+			</button>
+			{menu}
+		</>
+	)
+}
+
 /**
  * The unfolded row: each step with a status square, its title and its threads nested (click to open). The
  * running step also shows its live subthreads (Together members and the step thread's subagents). A For each
@@ -517,38 +555,38 @@ export function RunStepList({
 									return (
 										<li key={thread.id}>
 											{(step.threads.length > 1 || step.kind !== "thread") && (
-												<button
+												<StepThreadButton
 													className={nestedClass}
-													onClick={() => onOpenThread(thread.threadId as string)}
-													title={`Open ${thread.title}`}
-													type="button">
+													onOpen={() => onOpenThread(thread.threadId as string)}
+													threadId={thread.threadId as string}
+													title={`Open ${thread.title}`}>
 													<StatusSquare small status={thread.status} />
 													<span className="ph-no-capture min-w-0 truncate">{thread.title}</span>
-												</button>
+												</StepThreadButton>
 											)}
 											{step.kind === "thread" && step.threads.length === 1 && (
-												<button
+												<StepThreadButton
 													className={nestedClass}
-													onClick={() => onOpenThread(thread.threadId as string)}
-													title={`Open ${thread.title}`}
-													type="button">
+													onOpen={() => onOpenThread(thread.threadId as string)}
+													threadId={thread.threadId as string}
+													title={`Open ${thread.title}`}>
 													<span aria-hidden className="codicon codicon-comment text-[10px]!" />
 													<span className="min-w-0 truncate">
 														{thread.status === "waiting" && thread.question
 															? `Asks: ${thread.question.text}`
 															: "Open its thread"}
 													</span>
-												</button>
+												</StepThreadButton>
 											)}
 											{agents.length > 0 && (
 												<ul className="m-0 list-none py-0 pr-0 pl-4">
 													{agents.map((agent) => (
 														<li key={agent.id}>
-															<button
+															<StepThreadButton
 																className={nestedClass}
-																onClick={() => onOpenThread(agent.id)}
-																title={`Open ${agent.title || agent.task}`}
-																type="button">
+																onOpen={() => onOpenThread(agent.id)}
+																threadId={agent.id}
+																title={`Open ${agent.title || agent.task}`}>
 																<span
 																	aria-hidden
 																	className="codicon codicon-hubot text-[10px]!"
@@ -556,7 +594,7 @@ export function RunStepList({
 																<span className="ph-no-capture min-w-0 truncate">
 																	{agent.title?.trim() || firstLine(agent.task, 80)}
 																</span>
-															</button>
+															</StepThreadButton>
 														</li>
 													))}
 												</ul>
