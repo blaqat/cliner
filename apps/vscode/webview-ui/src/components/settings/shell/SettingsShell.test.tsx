@@ -669,20 +669,14 @@ describe("What's new", () => {
 				.getAllByRole("heading")
 				.map((heading) => heading.textContent),
 		).toEqual([
-			"Skillsets",
-			"Cline proposes skills, workflows, rules, hooks and automations",
+			"Skillsets and Cline proposals",
 			"Automations",
-			"Faster",
-			"Chat",
-			"Markdown in the composer",
-			"Minimap",
-			"This thread panel",
-			"Workspaces and worktrees",
-			"/side and /btw",
-			"Notes and About you",
-			"Walkthroughs",
-			"Models",
-			"MCP",
+			"Panes",
+			"Chat, composer and minimap",
+			"This thread panel, /side and /btw",
+			"Faster and worktrees",
+			"Notes, walkthroughs and About you",
+			"Models and MCP",
 			"Fixes",
 		])
 		const fixes = within(release).getAllByTestId("about-release-feature").at(-1) as HTMLElement
