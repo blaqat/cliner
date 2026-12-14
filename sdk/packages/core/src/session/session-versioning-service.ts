@@ -319,11 +319,20 @@ export class SessionVersioningService {
 					"Restored session did not return a session id",
 				);
 			}
-			await (input.retainCheckpointRefs ?? defaultRetainCheckpointRefs)(
+			const retainRefs =
+				input.retainCheckpointRefs ?? defaultRetainCheckpointRefs;
+			await retainRefs(
 				plan.cwd,
 				newSessionId,
 				restoredCheckpointMetadata?.history ?? [],
 			);
+			if (restoredCheckpointMetadata?.endHistory?.length) {
+				await retainRefs(
+					plan.cwd,
+					`${newSessionId}/ends`,
+					restoredCheckpointMetadata.endHistory,
+				);
+			}
 			const restoredSession = input.readRestoredSession
 				? await input.readRestoredSession(newSessionId)
 				: undefined;

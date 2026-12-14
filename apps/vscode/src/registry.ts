@@ -12,6 +12,7 @@ const prefix = name === "claude-dev" ? "cline" : name
 const ClineCommands = {
 	PlusButton: prefix + ".plusButtonClicked",
 	McpButton: prefix + ".mcpButtonClicked",
+	RulesButton: prefix + ".rulesButtonClicked",
 	MarketplaceButton: prefix + ".marketplaceButtonClicked",
 	SettingsButton: prefix + ".settingsButtonClicked",
 	HistoryButton: prefix + ".historyButtonClicked",
@@ -23,7 +24,15 @@ const ClineCommands = {
 	ExplainCode: prefix + ".explainCode",
 	ImproveCode: prefix + ".improveCode",
 	FocusChatInput: prefix + ".focusChatInput",
+	SearchShortcut: prefix + ".searchShortcut",
+	StashShortcut: prefix + ".stashShortcut",
+	SplitPaneRight: prefix + ".splitPaneRight",
+	SplitPaneDown: prefix + ".splitPaneDown",
+	ClosePane: prefix + ".closePane",
+	FocusNextPane: prefix + ".focusNextPane",
+	FocusPreviousPane: prefix + ".focusPreviousPane",
 	Walkthrough: prefix + ".openWalkthrough",
+	AddSkillset: prefix + ".addSkillset",
 	GenerateCommit: prefix + ".generateGitCommitMessage",
 	AbortCommit: prefix + ".abortGitCommitMessage",
 	// Jupyter Notebook commands

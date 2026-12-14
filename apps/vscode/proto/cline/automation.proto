@@ -1,0 +1,207 @@
+syntax = "proto3";
+
+package cline;
+
+import "cline/common.proto";
+
+option go_package = "github.com/cline/grpc-go/cline";
+option java_multiple_files = true;
+option java_package = "bot.cline.proto";
+
+// Automations: recipes of steps (open a task, prompt threads, threads together,
+// ask you) that only the user starts, with `/name` in the composer. Definitions
+// and runs travel as JSON matching src/shared/automations.ts, so the builder,
+// the start form and the run block share one set of types with the host.
+service AutomationService {
+  // Lists automation files (workspace first) with their definitions and problems
+  rpc listAutomations(EmptyRequest) returns (AutomationList);
+  // Writes a definition as its readable file and trusts that version
+  rpc saveAutomation(SaveAutomationRequest) returns (AutomationList);
+  // Deletes an automation file
+  rpc deleteAutomation(StringRequest) returns (AutomationList);
+  // Trusts a file someone else changed, if it is still the version shown
+  rpc trustAutomation(TrustAutomationRequest) returns (AutomationList);
+  // The readable file for a definition (JSON in, Markdown out), for "View file"
+  rpc previewAutomationFile(StringRequest) returns (String);
+  // Asks a model to draft a definition from a description the user typed
+  rpc draftAutomation(StringRequest) returns (DraftAutomationResponse);
+  rpc proposeAutomationEdit(ProposeAutomationEditRequest) returns (ProposeAutomationEditResponse);
+  // Starts a run the user asked for in the composer
+  rpc startAutomationRun(StartAutomationRunRequest) returns (StartAutomationRunResponse);
+  // Stops a run; finished steps and their threads stay
+  rpc stopAutomationRun(StringRequest) returns (Empty);
+  rpc answerMissingAutomationOutputs(AnswerMissingAutomationOutputsRequest) returns (Empty);
+  rpc readAutomationOutput(ReadAutomationOutputRequest) returns (String);
+  // Streams every run (current and recent) whenever one changes
+  rpc subscribeToAutomationRuns(EmptyRequest) returns (stream AutomationRuns);
+  // Goes on with a finished run (retry the step that didn't finish, or from a step) or runs it again fresh
+  rpc resumeAutomationRun(ResumeAutomationRunRequest) returns (StartAutomationRunResponse);
+  // What must be fixed before starting or resuming a run
+  rpc checkAutomationRun(CheckAutomationRunRequest) returns (AutomationCheck);
+  // A draft automation made from a task's threads (their prompts, models and modes); no model call
+  rpc draftAutomationFromTask(StringRequest) returns (DraftAutomationResponse);
+  // Pauses a run: no new step starts, running steps finish their turn. Resume goes on from the next step.
+  rpc pauseAutomationRun(StringRequest) returns (Empty);
+  // Answers a run's Ask you step from outside its thread (the list row, the composer's automations chip):
+  // a choice, or typed text. Inside the automation thread the composer answers through askResponse.
+  rpc answerAutomationQuestion(AnswerAutomationQuestionRequest) returns (Empty);
+  // Answers a step thread's pending ask_followup_question from outside it, through the thread's own
+  // response path, so the thread sees the answer as if it was given there.
+  rpc answerStepQuestion(AnswerStepQuestionRequest) returns (Empty);
+  // The user opened the run's automation thread (clears an unseen failure). Value: run id.
+  rpc markAutomationRunSeen(StringRequest) returns (Empty);
+  // Deletes an automation thread the user confirmed in the webview (no native dialog): stops its run if
+  // active, deletes its step threads and their subagents, and removes its run record. Value: thread id.
+  rpc deleteAutomationThread(StringRequest) returns (Empty);
+}
+
+message AnswerAutomationQuestionRequest {
+  Metadata metadata = 1;
+  string run_id = 2;
+  string step_id = 3;
+  string text = 4;
+  // True when text is one of the step's choices; false for a typed answer.
+  bool choice = 5;
+  repeated string images = 6;
+  repeated string files = 7;
+  // The round the user saw (the step's decisionId); an answer meant for an earlier round is refused.
+  optional string decision_id = 2002;
+}
+
+message AnswerStepQuestionRequest {
+  Metadata metadata = 1;
+  string run_id = 2;
+  // The step thread that asked.
+  string thread_id = 3;
+  string text = 4;
+  // The question the user saw (the thread question's decisionId); an answer meant for another one is refused.
+  optional string decision_id = 2003;
+}
+
+message AutomationInfo {
+  string name = 1;
+  string description = 2;
+  string path = 3;
+  // "global" | "workspace"
+  string scope = 4;
+  // Problems that keep it from running; empty when valid.
+  repeated string errors = 5;
+  // The file is the version the user saved or trusted.
+  bool trusted = 6;
+  string fingerprint = 7;
+  // AutomationDefinition as JSON; empty when the file is invalid.
+  string definition_json = 8;
+  // The file as it is on disk.
+  string content = 9;
+}
+
+message AutomationList {
+  repeated AutomationInfo automations = 1;
+  // Where saveAutomation wrote the file.
+  string saved_path = 2;
+  // "global" | "workspace" folders, for the empty state.
+  string global_dir = 3;
+  string workspace_dir = 4;
+}
+
+message SaveAutomationRequest {
+  Metadata metadata = 1;
+  string definition_json = 2;
+  string scope = 3;
+  // The file being edited, so a rename moves it.
+  optional string previous_path = 4;
+  // Set together when keeping the exact file shown in a proposal.
+  optional string expected_fingerprint = 1760;
+  optional string proposed_file = 1761;
+}
+
+message TrustAutomationRequest {
+  Metadata metadata = 1;
+  string path = 2;
+  string fingerprint = 3;
+}
+
+message DraftAutomationResponse {
+  // AutomationDefinition as JSON (possibly with problems the builder shows).
+  string definition_json = 1;
+  // What the model couldn't tell from the description.
+  repeated string guesses = 2;
+  string model = 3;
+}
+
+message StartAutomationRunRequest {
+  Metadata metadata = 1;
+  string name = 2;
+  map<string, string> values = 3;
+  // The task the composer is in; empty lets the run find or make one.
+  optional string task_group_id = 4;
+  // The version the start form showed.
+  string fingerprint = 5;
+  // Extra context the user typed after the arguments; threads get it as "Context from you".
+  optional string context = 1900;
+  // Images (data URLs) and files (paths) attached with that context.
+  repeated string context_images = 1901;
+  repeated string context_files = 1902;
+}
+
+message ProposeAutomationEditRequest {
+  Metadata metadata = 1;
+  string path = 2;
+  string request = 3;
+  // The editor’s definition if it has unsaved changes.
+  optional string editor_definition_json = 4;
+  // The disk revision the editor loaded before those changes.
+  optional string editor_base_fingerprint = 1762;
+}
+
+message ProposeAutomationEditResponse {
+  string fingerprint = 1;
+  string proposed_file = 2;
+  string diff = 3;
+  repeated string errors = 4;
+  repeated string guesses = 5;
+}
+
+message AnswerMissingAutomationOutputsRequest {
+  Metadata metadata = 1;
+  string run_id = 2;
+  string thread_id = 3;
+  bool ask_again = 4;
+}
+
+message ReadAutomationOutputRequest {
+  Metadata metadata = 1;
+  string run_id = 2;
+  string step_id = 3;
+  string name = 4;
+}
+
+message StartAutomationRunResponse {
+  string run_id = 1;
+  string task_group_id = 2;
+}
+
+message AutomationRuns {
+  // AutomationRun[] as JSON.
+  string runs_json = 1;
+}
+
+message ResumeAutomationRunRequest {
+  Metadata metadata = 1;
+  string run_id = 2;
+  // The step to go on from; empty retries the first step that didn't finish.
+  string step_id = 3;
+  // A fresh run with the same values in the same task.
+  bool fresh = 4;
+}
+
+message CheckAutomationRunRequest {
+  string value = 2; // Automation name. Field 2 matches the previous StringRequest.
+  optional string task_group_id = 3;
+  ResumeAutomationRunRequest resume = 4;
+}
+
+message AutomationCheck {
+  // AutomationProblem[] as JSON; empty when it can run.
+  string problems_json = 1;
+}

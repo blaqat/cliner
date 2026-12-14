@@ -13,6 +13,11 @@ import {
 	SUPPORTED_IMAGE_MEDIA_TYPES,
 	validateAndReserveImageMedia,
 } from "./media";
+import {
+	type ImageContent,
+	readImageContent,
+	type TextContent,
+} from "./messages";
 
 /**
  * Sanitizes unpaired/lone Unicode surrogates in text content.
@@ -102,10 +107,7 @@ export type AiSdkMessage = {
 	content: string | AiSdkMessagePart[];
 };
 
-type AiSdkContentBlock =
-	| { type: "text"; text: string }
-	| { type: "image"; data: string; mediaType: string };
-type AiSdkImageContentBlock = Extract<AiSdkContentBlock, { type: "image" }>;
+type AiSdkContentBlock = TextContent | ImageContent;
 
 /**
  * AI SDK 7 tool-result media part (`LanguageModelV4`-era canonical shape).
@@ -139,29 +141,25 @@ function pushAiSdkMessage(result: AiSdkMessage[], message: AiSdkMessage): void {
 }
 
 /**
- * Type guard for tool-output content blocks that should be passed to the model
- * as native multimodal parts (rather than JSON-encoded). We accept the cline
- * `image` and `text` block shapes used by `formatStructuredToolResult`.
+ * Read the tool-output content blocks forwarded as native multimodal parts.
  */
-function isAiSdkContentBlockArray(
+function readAiSdkContentBlockArray(
 	value: unknown,
-): value is AiSdkContentBlock[] {
+): AiSdkContentBlock[] | undefined {
 	if (!Array.isArray(value) || value.length === 0) {
-		return false;
+		return undefined;
 	}
-	return value.every((block) => {
-		if (!block || typeof block !== "object") {
-			return false;
+	const blocks: AiSdkContentBlock[] = [];
+	for (const block of value) {
+		if (block?.type === "text" && typeof block.text === "string") {
+			blocks.push(block);
+			continue;
 		}
-		const b = block as Record<string, unknown>;
-		if (b.type === "text") {
-			return typeof b.text === "string";
-		}
-		if (b.type === "image") {
-			return typeof b.data === "string" && typeof b.mediaType === "string";
-		}
-		return false;
-	});
+		const image = readImageContent(block);
+		if (!image) return undefined;
+		blocks.push(image);
+	}
+	return blocks;
 }
 
 function imageOmittedTextPart(): { type: "text"; text: string } {
@@ -199,7 +197,7 @@ function parseUrlProtocol(value: string): string | undefined {
  * runtime shim but log a deprecation warning on every request.
  */
 function toToolResultImagePart(
-	image: AiSdkImageContentBlock,
+	image: ImageContent,
 	state: MediaBudgetState,
 ): ToolResultImagePart | { type: "text"; text: string } {
 	const validation = validateAndReserveImageMedia(
@@ -407,7 +405,7 @@ interface StripImagesOptions {
  */
 function stripImagesFromOutput(
 	value: unknown,
-	images: AiSdkImageContentBlock[],
+	images: ImageContent[],
 	state: MediaBudgetState,
 	options: StripImagesOptions,
 ): StripImagesResult {
@@ -423,22 +421,20 @@ function stripImagesFromOutput(
 		for (const item of value) {
 			if (item && typeof item === "object") {
 				const obj = item as Record<string, unknown>;
-				if (
-					obj.type === "image" &&
-					typeof obj.data === "string" &&
-					typeof obj.mediaType === "string"
-				) {
+				if (obj.type === "image") {
+					const image = readImageContent(obj);
+					if (!image) {
+						out.push(IMAGE_OMITTED_PLACEHOLDER);
+						changed = true;
+						mediaChanged = true;
+						continue;
+					}
 					if (!hoistImages) {
 						out.push(inlineImagePlaceholder);
 						changed = true;
 						mediaChanged = true;
 						continue;
 					}
-					const image = {
-						type: "image",
-						data: obj.data,
-						mediaType: obj.mediaType,
-					} satisfies AiSdkImageContentBlock;
 					const part = toToolResultImagePart(image, state);
 					if (part.type === "file") {
 						images.push({
@@ -449,12 +445,6 @@ function stripImagesFromOutput(
 					} else {
 						out.push(part.text);
 					}
-					changed = true;
-					mediaChanged = true;
-					continue;
-				}
-				if (obj.type === "image") {
-					out.push(IMAGE_OMITTED_PLACEHOLDER);
 					changed = true;
 					mediaChanged = true;
 					continue;
@@ -475,7 +465,8 @@ function stripImagesFromOutput(
 
 	const obj = value as Record<string, unknown>;
 	if (obj.type === "image") {
-		if (typeof obj.data === "string" && typeof obj.mediaType === "string") {
+		const image = readImageContent(obj);
+		if (image) {
 			if (!hoistImages) {
 				return {
 					value: inlineImagePlaceholder,
@@ -483,11 +474,6 @@ function stripImagesFromOutput(
 					mediaChanged: true,
 				};
 			}
-			const image = {
-				type: "image",
-				data: obj.data,
-				mediaType: obj.mediaType,
-			} satisfies AiSdkImageContentBlock;
 			const part = toToolResultImagePart(image, state);
 			if (part.type === "file") {
 				images.push({
@@ -564,10 +550,11 @@ export function toAiSdkToolResultOutput(
 	// When the target model does not support image input, the image blocks
 	// are substituted with placeholder text instead so the model knows an
 	// image was there.
-	if (!isError && isAiSdkContentBlockArray(output)) {
+	const blocks = isError ? undefined : readAiSdkContentBlockArray(output);
+	if (blocks) {
 		return {
 			type: "content",
-			value: output.map((block) =>
+			value: blocks.map((block) =>
 				block.type === "image"
 					? supportsImages
 						? toToolResultImagePart(block, mediaState)
@@ -588,7 +575,7 @@ export function toAiSdkToolResultOutput(
 	// For models without image input support, images are replaced inline
 	// with placeholder text instead of being hoisted.
 	if (output !== null && typeof output === "object") {
-		const images: AiSdkImageContentBlock[] = [];
+		const images: ImageContent[] = [];
 		const stripped = stripImagesFromOutput(output, images, mediaState, {
 			hoistImages: !isError && supportsImages,
 			inlineImagePlaceholder: supportsImages

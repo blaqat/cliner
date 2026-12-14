@@ -166,16 +166,19 @@ const baseConfig = {
 // Extension-specific configuration
 const extensionConfig = {
 	...baseConfig,
-	entryPoints: ["src/extension.ts"],
-	outfile: `${destDir}/extension.js`,
+	entryPoints: { extension: "src/extension.ts", "thread-transcript-worker": "src/sdk/thread-transcript-worker.ts" },
+	outdir: destDir,
 	external: ["vscode"],
 }
 
 // Standalone-specific configuration
 const standaloneConfig = {
 	...baseConfig,
-	entryPoints: ["src/standalone/cline-core.ts"],
-	outfile: `${destDir}/cline-core.js`,
+	entryPoints: {
+		"cline-core": "src/standalone/cline-core.ts",
+		"thread-transcript-worker": "src/sdk/thread-transcript-worker.ts",
+	},
+	outdir: destDir,
 	// These modules need to load files from the module directory at runtime,
 	// so they cannot be bundled.
 	external: ["vscode", "@grpc/reflection", "grpc-health-check", "better-sqlite3"],

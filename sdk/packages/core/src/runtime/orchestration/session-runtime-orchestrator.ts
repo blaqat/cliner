@@ -1,3 +1,4 @@
+import { workToolsOnly } from "../../extensions/tools/team/subagent-policy";
 /**
  * Per-session `SessionRuntime` orchestrator.
  *
@@ -87,7 +88,10 @@ import {
 } from "../config/connection-update";
 import { LoopDetectionTracker } from "../safety/loop-detection";
 import { MistakeTracker } from "../safety/mistake-tracker";
-import { RuntimeEventAdapter } from "./runtime-event-adapter";
+import {
+	formatToolResultError,
+	RuntimeEventAdapter,
+} from "./runtime-event-adapter";
 
 export const SESSION_RUN_IN_PROGRESS_ERROR_CODE = "session_run_in_progress";
 
@@ -110,20 +114,6 @@ export class SessionRunInProgressError extends Error {
 			}`,
 		);
 		this.name = "SessionRunInProgressError";
-	}
-}
-
-function formatToolResultError(output: unknown): string {
-	if (typeof output === "string") {
-		return output;
-	}
-	if (output instanceof Error) {
-		return output.message;
-	}
-	try {
-		return JSON.stringify(output);
-	} catch {
-		return String(output);
 	}
 }
 
@@ -990,7 +980,11 @@ export class SessionRuntime {
 			Array.from(mergedToolsByName.values()),
 			this.config.toolPolicies,
 		);
-		const tools = toolCallingDisabled ? [] : availableTools;
+		const tools = toolCallingDisabled
+			? []
+			: this.parentAgentId
+				? workToolsOnly(availableTools)
+				: availableTools;
 		const systemPrompt = await this.composeSystemPrompt(
 			new Set(tools.map((tool) => tool.name)),
 		);
@@ -1492,9 +1486,18 @@ export class SessionRuntime {
 	}
 
 	private emitLegacyEvent(event: AgentEvent): void {
+		// The legacy adapter only translates content. Stamp the session identity
+		// here, including notices/errors emitted outside the adapter, so child
+		// events cannot be mistaken for their parent's stream.
+		const identifiedEvent: AgentEvent = {
+			...event,
+			agentId: this.agentId,
+			conversationId: this.getConversationId(),
+			parentAgentId: this.parentAgentId,
+		};
 		for (const listener of this.listeners) {
 			try {
-				listener(event);
+				listener(identifiedEvent);
 			} catch (error) {
 				this.logger?.error?.("SessionRuntime event listener threw", {
 					agentId: this.agentId,

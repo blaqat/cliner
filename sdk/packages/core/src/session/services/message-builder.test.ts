@@ -1619,7 +1619,10 @@ describe("MessageBuilder default-on truncation", () => {
 		expect(formattedPayload.length).toBeLessThan(1_000);
 	});
 
-	it("preserves nested image data that the formatter hoists natively", () => {
+	it.each([
+		"mediaType",
+		"mimeType",
+	])("preserves nested image data with %s that the formatter hoists natively", (mediaTypeKey) => {
 		const builder = new MessageBuilder({ maxToolResultChars: 100 });
 		const imageData = "i".repeat(5_000);
 		const messages: Message[] = [
@@ -1649,7 +1652,7 @@ describe("MessageBuilder default-on truncation", () => {
 									{
 										type: "image",
 										data: imageData,
-										mediaType: "image/png",
+										[mediaTypeKey]: "image/png",
 									},
 									{ type: "text", text: "h".repeat(5_000) },
 								],

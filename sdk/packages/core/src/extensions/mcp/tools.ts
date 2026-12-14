@@ -1,7 +1,29 @@
-import { type AgentTool, createTool } from "@cline/shared";
+import {
+	type AgentTool,
+	AgentToolExecutionResult,
+	createTool,
+} from "@cline/shared";
 import { isMcpToolVisibleToModel } from "./apps";
 import { defaultMcpToolNameTransform } from "./name-transform";
-import type { CreateMcpToolsOptions, McpToolDescriptor } from "./types";
+import { normalizeMcpToolResult } from "./tool-result";
+import type {
+	CreateMcpToolsOptions,
+	McpToolAnnotations,
+	McpToolDescriptor,
+} from "./types";
+
+/**
+ * Key under which MCP provenance is stored on `AgentTool.metadata`. Hooks and
+ * gates (e.g. the Ask-mode MCP approval gate) use it to distinguish MCP tools
+ * from builtins and to read the server's declared annotations.
+ */
+export const MCP_TOOL_METADATA_KEY = "mcp";
+
+export interface McpToolMetadata {
+	serverName: string;
+	toolName: string;
+	annotations?: McpToolAnnotations;
+}
 
 function defaultMcpDescription(
 	serverName: string,
@@ -31,11 +53,18 @@ export async function createMcpTools(
 			resultPolicy: "cache-oversized",
 			description: defaultMcpDescription(options.serverName, descriptor),
 			inputSchema: descriptor.inputSchema,
+			metadata: {
+				[MCP_TOOL_METADATA_KEY]: {
+					serverName: options.serverName,
+					toolName: descriptor.name,
+					annotations: descriptor.annotations,
+				} satisfies McpToolMetadata,
+			},
 			timeoutMs: options.timeoutMs,
 			retryable: options.retryable,
 			maxRetries: options.maxRetries,
-			execute: async (input: unknown, context) =>
-				options.provider.callTool({
+			execute: async (input: unknown, context) => {
+				const response = await options.provider.callTool({
 					serverName: options.serverName,
 					toolName: descriptor.name,
 					arguments:
@@ -43,7 +72,12 @@ export async function createMcpTools(
 							? (input as Record<string, unknown>)
 							: undefined,
 					context,
-				}),
+				});
+				const result = normalizeMcpToolResult(response);
+				return result
+					? new AgentToolExecutionResult(result.output, result.isError)
+					: response;
+			},
 		});
 	});
 }

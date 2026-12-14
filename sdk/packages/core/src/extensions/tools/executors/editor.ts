@@ -4,11 +4,18 @@
  * Built-in implementation for filesystem editing operations.
  */
 
+import * as fsSync from "node:fs";
 import * as fs from "node:fs/promises";
 import * as path from "node:path";
 import type { AgentToolContext } from "@cline/shared";
 import type { EditFileInput } from "../schemas";
 import type { EditorExecutor } from "../types";
+import {
+	contentHash,
+	createFileExclusive,
+	throwIfAborted,
+	validateSnapshot,
+} from "./edit-validation";
 import {
 	detectLineEnding,
 	normalizeLineEndings,
@@ -24,6 +31,9 @@ export interface EditorExecutorOptions {
 	 * @default "utf-8"
 	 */
 	encoding?: BufferEncoding;
+
+	/** Host path policy, rechecked synchronously before reads and mutations. */
+	validatePath?: (filePath: string) => void;
 
 	/**
 	 * Restrict relative-path file operations to paths inside cwd.
@@ -142,11 +152,17 @@ async function createFile(
 	filePath: string,
 	fileText: string,
 	encoding: BufferEncoding,
+	signal?: AbortSignal,
+	validatePath?: (filePath: string) => void,
 ): Promise<string> {
-	await fs.mkdir(path.dirname(filePath), { recursive: true });
-	await fs.writeFile(filePath, normalizeNewFileLineEndings(fileText), {
-		encoding,
-	});
+	throwIfAborted(signal);
+	validatePath?.(filePath);
+	validateSnapshot(filePath, undefined);
+	fsSync.mkdirSync(path.dirname(filePath), { recursive: true });
+	const content = normalizeNewFileLineEndings(fileText);
+	validatePath?.(filePath);
+	validateSnapshot(filePath, undefined);
+	createFileExclusive(filePath, content, encoding);
 	return `File created successfully at: ${filePath}`;
 }
 
@@ -165,8 +181,17 @@ async function replaceInFile(
 	newStr: string | null | undefined,
 	encoding: BufferEncoding,
 	maxDiffLines: number,
+	signal?: AbortSignal,
+	validatePath?: (filePath: string) => void,
 ): Promise<string> {
-	const content = await fs.readFile(filePath, encoding);
+	validatePath?.(filePath);
+	// A guarded read cannot yield between the host's path check and opening the file.
+	const bytes = validatePath
+		? fsSync.readFileSync(filePath)
+		: await fs.readFile(filePath);
+	throwIfAborted(signal);
+	const snapshot = contentHash(bytes);
+	const content = bytes.toString(encoding);
 	const eol = detectLineEnding(content);
 	const normalizedOldStr = normalizeLineEndings(oldStr, eol);
 	const normalizedNewStr = normalizeLineEndings(newStr ?? "", eol);
@@ -185,7 +210,10 @@ async function replaceInFile(
 	// Replacer function so "$"-sequences in new_text ($&, $', $`, $$, $n)
 	// are inserted literally instead of being expanded by String.replace.
 	const updated = content.replace(normalizedOldStr, () => normalizedNewStr);
-	await fs.writeFile(filePath, updated, { encoding });
+	throwIfAborted(signal);
+	validatePath?.(filePath);
+	validateSnapshot(filePath, snapshot);
+	fsSync.writeFileSync(filePath, updated, { encoding });
 
 	const diff = createLineDiff(content, updated, maxDiffLines);
 	return `Edited ${filePath}\n${diff}`;
@@ -196,8 +224,17 @@ async function insertInFile(
 	insertLineOneBased: number,
 	newStr: string,
 	encoding: BufferEncoding,
+	signal?: AbortSignal,
+	validatePath?: (filePath: string) => void,
 ): Promise<string> {
-	const content = await fs.readFile(filePath, encoding);
+	validatePath?.(filePath);
+	// A guarded read cannot yield between the host's path check and opening the file.
+	const bytes = validatePath
+		? fsSync.readFileSync(filePath)
+		: await fs.readFile(filePath);
+	throwIfAborted(signal);
+	const snapshot = contentHash(bytes);
+	const content = bytes.toString(encoding);
 	const eol = detectLineEnding(content);
 	const lines = content.split(/\r\n|\n/);
 	const maxBoundaryLine = lines.length + 1;
@@ -209,8 +246,16 @@ async function insertInFile(
 	}
 
 	const insertLine = insertLineOneBased - 1;
-	lines.splice(insertLine, 0, ...newStr.split(/\r\n|\n/));
-	await fs.writeFile(filePath, lines.join(eol), { encoding });
+	// Avoid spreading model-produced lines into function arguments. Large inserts
+	// otherwise exceed the engine's argument limit before writing anything.
+	const updated = lines
+		.slice(0, insertLine)
+		.concat(newStr.split(/\r\n|\n/), lines.slice(insertLine))
+		.join(eol);
+	throwIfAborted(signal);
+	validatePath?.(filePath);
+	validateSnapshot(filePath, snapshot);
+	fsSync.writeFileSync(filePath, updated, { encoding });
 
 	return `Inserted content at line ${insertLineOneBased} in ${filePath}.`;
 }
@@ -225,14 +270,17 @@ export function createEditorExecutor(
 		encoding = "utf-8",
 		restrictToCwd = true,
 		maxDiffLines = 200,
+		validatePath,
 	} = options;
 
 	return async (
 		input: EditFileInput,
 		cwd: string,
-		_context: AgentToolContext,
+		context: AgentToolContext,
 	): Promise<string> => {
+		throwIfAborted(context.signal);
 		const filePath = resolveFilePath(cwd, input.path, restrictToCwd);
+		validatePath?.(filePath);
 
 		if (input.insert_line != null) {
 			return insertInFile(
@@ -240,11 +288,21 @@ export function createEditorExecutor(
 				input.insert_line, // One-based index
 				input.new_text,
 				encoding,
+				context.signal,
+				validatePath,
 			);
 		}
 
-		if (!(await fileExists(filePath))) {
-			return createFile(filePath, input.new_text, encoding);
+		const exists = await fileExists(filePath);
+		throwIfAborted(context.signal);
+		if (!exists) {
+			return createFile(
+				filePath,
+				input.new_text,
+				encoding,
+				context.signal,
+				validatePath,
+			);
 		}
 		if (input.old_text == null) {
 			// Models that fill optional params with null hit this repeatedly and
@@ -263,6 +321,8 @@ export function createEditorExecutor(
 			input.new_text,
 			encoding,
 			maxDiffLines,
+			context.signal,
+			validatePath,
 		);
 	};
 }

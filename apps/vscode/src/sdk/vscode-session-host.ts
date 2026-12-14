@@ -34,28 +34,44 @@ import {
 	type ToolExecutors,
 	toClineCoreStartInput,
 } from "@cline/core"
-import { RUNTIME_CONFIG_EXTENSION_KINDS, type ToolApprovalRequest, type ToolApprovalResult, type ToolPolicy } from "@cline/shared"
+import {
+	RUNTIME_CONFIG_EXTENSION_KINDS,
+	type ToolApprovalRequest,
+	type ToolApprovalResult,
+	type ToolDefinition,
+	type ToolPolicy,
+} from "@cline/shared"
+import { SKILL_DRAFTS_ID } from "@shared/skillsets"
+import { ABOUT_YOU_ID } from "@shared/task-groups"
 import { StateManager } from "@/core/storage/StateManager"
 import type { VscodeTerminalManager } from "@/hosts/vscode/terminal/VscodeTerminalManager"
 import { getDistinctId } from "@/services/logging/distinctId"
 import type { McpHub } from "@/services/mcp/McpHub"
 import { Logger } from "@/shared/services/Logger"
+import { type AutomationOutputContext, automationOutputPrompt } from "./automations/automation-output-tool"
+import { appendTaskNotebookPrompt } from "./cline-session-factory"
 import { type VscodeGitTelemetry, VscodeGitTelemetryManager } from "./git-telemetry"
 import type { SdkForegroundCommandCoordinator } from "./sdk-foreground-command-coordinator"
 import type { SdkSessionHost } from "./session-host"
+import { type SideThreadContext, withSideThreadNotes } from "./side-thread-tools"
+import type { AboutYouContext } from "./task-groups/about-you"
+import type { TaskNotebookContext } from "./task-groups/notebook-context"
+import type { ThreadTranscriptToolsContext } from "./task-groups/thread-transcript-tool"
 import { createVscodeExtraTools } from "./vscode-runtime-builder"
 import { getEffectiveTerminalExecutionMode } from "./vscode-terminal-execution-mode"
 
 export interface VscodeSessionHostOptions {
 	mcpHub: McpHub
 	requestToolApproval?: (request: {
+		signal?: AbortSignal
+		sessionId: string
 		agentId: string
 		conversationId: string
 		iteration: number
 		toolCallId: string
 		toolName: string
 		input: unknown
-		policy: { enabled: boolean; autoApprove: boolean }
+		policy: { enabled: boolean; autoApprove: boolean; requireApproval?: boolean }
 	}) => Promise<{ approved: boolean; reason?: string }>
 	/** Executor for the SDK's built-in ask_question tool (equivalent to classic ask_followup_question). */
 	askQuestion?: AskQuestionExecutor
@@ -76,6 +92,13 @@ export interface VscodeSessionHostOptions {
 	readFileExecutor?: ToolExecutors["readFile"]
 	/** Per-tool approval policies derived from the user's auto-approval settings. */
 	toolPolicies?: Record<string, ToolPolicy>
+	resolveSideThread?: (input: ClineCoreStartInput) => Promise<SideThreadContext | undefined>
+	resolveNotebook?: (input: ClineCoreStartInput) => Promise<TaskNotebookContext | undefined>
+	resolveAutomationOutput?: (input: ClineCoreStartInput) => AutomationOutputContext | undefined
+	/** About you: the user's global notes (added to the system prompt) and the tool that proposes changes to them. */
+	resolveAboutYou?: (input: ClineCoreStartInput) => Promise<(AboutYouContext & { prompt?: string }) | undefined>
+	/** Adds the grep_threads/read_thread transcript tools, gated by the conversation's user-mentioned thread ids. */
+	resolveThreadTranscript?: (input: ClineCoreStartInput) => Promise<ThreadTranscriptToolsContext | undefined>
 	/** Shared SDK telemetry service owned by SdkController. */
 	telemetry?: ITelemetryService
 	/** Resolves once the applicable remote config is ready for a new SDK session. */
@@ -102,6 +125,7 @@ export class VscodeSessionHost implements SdkSessionHost {
 		inner: ClineCore,
 		prepareStartSessionInput: (input: ClineCoreStartInput) => Promise<ClineCoreStartInput>,
 		options: VscodeSessionHostOptions,
+		private readonly modelPrefixes: Map<string, { systemPrompt: string; tools: ToolDefinition[] }>,
 	) {
 		this.inner = inner
 		this.runtimeAddress = inner.runtimeAddress
@@ -117,6 +141,7 @@ export class VscodeSessionHost implements SdkSessionHost {
 		// When a terminal manager is available, suppress the SDK's built-in run_commands
 		// tool by setting bash to undefined. Our custom run_commands (provided via
 		// extraTools) replaces it with foreground/background terminal support.
+		const modelPrefixes = new Map<string, { systemPrompt: string; tools: ToolDefinition[] }>()
 		const toolExecutors: Partial<ToolExecutors> = {}
 		if (options.askQuestion) {
 			toolExecutors.askQuestion = options.askQuestion
@@ -147,19 +172,111 @@ export class VscodeSessionHost implements SdkSessionHost {
 				? await remoteConfigIntegration.applyToStartSessionInput(input)
 				: input
 			const requestedTerminalExecutionMode = StateManager.get().getGlobalStateKey("vscodeTerminalExecutionMode")
+			const sideThread = await options.resolveSideThread?.(inputWithRemoteConfig)
+			const notebook = await options.resolveNotebook?.(inputWithRemoteConfig)
+			const aboutYou = await options.resolveAboutYou?.(inputWithRemoteConfig)
+			const threadTranscript = await options.resolveThreadTranscript?.(inputWithRemoteConfig)
+			const automationOutput = options.resolveAutomationOutput?.(inputWithRemoteConfig)
 			const extraTools = await createVscodeExtraTools(options.mcpHub, {
+				notebook,
+				aboutYou,
+				sideThread,
+				threadTranscript,
+				automationOutput,
 				cwd: inputWithRemoteConfig.config.cwd,
 				getTerminalManager: options.getTerminalManager,
 				vscodeTerminalExecutionMode: getEffectiveTerminalExecutionMode(requestedTerminalExecutionMode),
 				foregroundCommands: options.foregroundCommands,
 			})
+			// Notices (the user discarded or edited a staged change) reach the agent before its next step.
+			const noticeSources = [
+				...(notebook ? [{ store: notebook.store, groupId: notebook.group.id, threadId: notebook.rootThreadId }] : []),
+				...(aboutYou ? [{ store: aboutYou.store, groupId: ABOUT_YOU_ID, threadId: aboutYou.rootThreadId }] : []),
+				...(aboutYou ? [{ store: aboutYou.store, groupId: SKILL_DRAFTS_ID, threadId: aboutYou.rootThreadId }] : []),
+			]
+			const consumeNotices = async () =>
+				(await Promise.all(noticeSources.map((source) => source.store.consumeNotices(source.groupId, source.threadId))))
+					.filter(Boolean)
+					.join("\n\n") || undefined
+			let systemPrompt = inputWithRemoteConfig.config.systemPrompt ?? ""
+			if (notebook) systemPrompt = appendTaskNotebookPrompt(systemPrompt, notebook.group)
+			if (aboutYou?.prompt) systemPrompt = `${systemPrompt}\n\n${aboutYou.prompt}`
 			const config: ClineCoreStartInput["config"] = {
 				...inputWithRemoteConfig.config,
+				...(notebook || aboutYou?.prompt ? { systemPrompt } : {}),
+				hooks: noticeSources.length
+					? {
+							...inputWithRemoteConfig.config.hooks,
+							beforeRun: async (context) => {
+								const result = await inputWithRemoteConfig.config.hooks?.beforeRun?.(context)
+								const notice = await consumeNotices()
+								return {
+									...result,
+									appendContext: [result?.appendContext, notice].filter(Boolean).join("\n\n") || undefined,
+								}
+							},
+							beforeTool: async (context) => {
+								const result = await inputWithRemoteConfig.config.hooks?.beforeTool?.(context)
+								const notice = await consumeNotices()
+								return {
+									...result,
+									appendContext: [result?.appendContext, notice].filter(Boolean).join("\n\n") || undefined,
+								}
+							},
+						}
+					: inputWithRemoteConfig.config.hooks,
 				telemetry: inputWithRemoteConfig.config.telemetry ?? options.telemetry,
 				extraTools: [...(inputWithRemoteConfig.config.extraTools ?? []), ...extraTools],
 			}
+			if (sideThread) config.hooks = withSideThreadNotes(config.hooks, sideThread)
+			const beforeModel = config.hooks?.beforeModel
+			config.hooks = {
+				...config.hooks,
+				beforeModel: async (context) => {
+					const result = await beforeModel?.(context)
+					let scoped = result
+					if (automationOutput) {
+						const missing =
+							automationOutput.active() && !context.snapshot.parentAgentId ? automationOutput.missing() : []
+						scoped = {
+							...result,
+							tools: (result?.tools ?? context.request.tools).flatMap((tool) => {
+								if (tool.name !== "automation_output") return [tool]
+								if (!missing.length) return []
+								return [{ ...tool, description: `${tool.description}\n\n${automationOutputPrompt(missing)}` }]
+							}),
+						}
+					}
+					const metadata = context.request.options?.metadata as { sessionId?: string } | undefined
+					const id = metadata?.sessionId ?? config.sessionId
+					if (id && !scoped?.stop && !context.snapshot.parentAgentId)
+						modelPrefixes.set(id, {
+							systemPrompt: context.request.systemPrompt ?? "",
+							tools: structuredClone([...(scoped?.tools ?? context.request.tools)]),
+						})
+					return scoped
+				},
+			}
+
 			return {
 				...inputWithRemoteConfig,
+				toolPolicies: {
+					...inputWithRemoteConfig.toolPolicies,
+					notebook: { enabled: true, autoApprove: true },
+					...(automationOutput ? { automation_output: { enabled: true, autoApprove: true } } : {}),
+					// Only stages a proposal; the user keeps or drops it in the review row.
+					about_you: { enabled: true, autoApprove: true },
+					// Read-only transcript access is auto-approved in every mode (Ask
+					// included): the allow-list itself is the guard — only thread ids
+					// the user mentioned are ever readable.
+					grep_threads: { enabled: true, autoApprove: true },
+					read_thread: { enabled: true, autoApprove: true },
+					present_walkthrough: { enabled: true, autoApprove: true },
+					// Only revises a walkthrough document; no files change.
+					update_walkthrough: { enabled: true, autoApprove: true },
+					read_main_thread: { enabled: true, autoApprove: true },
+					send_to_main_thread: { enabled: true, autoApprove: true },
+				},
 				source: inputWithRemoteConfig.source ?? "vscode",
 				// The extension runs file hooks through its own hooks adapter
 				// (status chips, hooksEnabled setting, HookFactory discovery).
@@ -193,7 +310,7 @@ export class VscodeSessionHost implements SdkSessionHost {
 		if (options.getTerminalManager) {
 			Logger.log("[VscodeSessionHost] SDK run_commands suppressed; using custom foreground/background terminal tool")
 		}
-		return new VscodeSessionHost(inner, prepareStartSessionInput, options)
+		return new VscodeSessionHost(inner, prepareStartSessionInput, options, modelPrefixes)
 	}
 
 	async start(input: StartSessionInput): Promise<StartSessionResult>
@@ -245,12 +362,22 @@ export class VscodeSessionHost implements SdkSessionHost {
 		}
 	}
 
+	async stopSubagent(sessionId: string, toolCallId: string): Promise<boolean> {
+		return this.inner.abortSubAgent(sessionId, toolCallId)
+	}
+
+	readModelPrefix(sessionId: string) {
+		return structuredClone(this.modelPrefixes.get(sessionId))
+	}
+
 	async stop(sessionId: string): Promise<void> {
+		this.modelPrefixes.delete(sessionId)
 		this.gitTelemetry.stop(sessionId)
 		return this.inner.stop(sessionId)
 	}
 
 	async dispose(reason?: string): Promise<void> {
+		this.modelPrefixes.clear()
 		this.gitTelemetry.dispose()
 		return this.inner.dispose(reason)
 	}
@@ -265,6 +392,11 @@ export class VscodeSessionHost implements SdkSessionHost {
 
 	async listHistory(options: ClineCoreListHistoryOptions = {}): Promise<SessionHistoryRecord[]> {
 		return this.inner.listHistory(options)
+	}
+
+	/** Every session record, subagents included, with no listing limit (not hydrated). */
+	async listAllHistory(): Promise<SessionHistoryRecord[]> {
+		return this.inner.listAllHistory()
 	}
 
 	async delete(sessionId: string): Promise<boolean> {

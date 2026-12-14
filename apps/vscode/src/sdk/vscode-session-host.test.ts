@@ -61,6 +61,134 @@ describe("VscodeSessionHost telemetry wiring", () => {
 		mockCreateVscodeExtraTools.mockReset().mockResolvedValue([])
 	})
 
+	it("captures the system/tool cache prefix without credentials, preserving the existing hook", async () => {
+		const beforeModel = vi.fn(async () => undefined)
+		const host = await VscodeSessionHost.create({ mcpHub: {} as never })
+		await host.start({ ...gitStartInput, config: { ...gitStartInput.config, hooks: { beforeModel } } })
+		const hook = mockInnerStart.mock.calls[0][0].config.hooks.beforeModel
+		const tools = [{ name: "editor", description: "Edit files", inputSchema: { type: "object" } }]
+		await hook({
+			snapshot: { agentId: "main" },
+			request: { systemPrompt: "Thread system", messages: [], tools, options: { metadata: { sessionId: "git-task" } } },
+		})
+		expect(beforeModel).toHaveBeenCalledOnce()
+		expect(host.readModelPrefix("git-task")).toEqual({ systemPrompt: "Thread system", tools })
+		await hook({
+			snapshot: { agentId: "helper", parentAgentId: "main" },
+			request: { systemPrompt: "Helper system", messages: [], tools: [], options: { metadata: { sessionId: "git-task" } } },
+		})
+		expect(host.readModelPrefix("git-task")).toEqual({ systemPrompt: "Thread system", tools })
+		const prefix = host.readModelPrefix("git-task")!
+		prefix.tools[0].name = "changed"
+		expect(host.readModelPrefix("git-task")?.tools[0].name).toBe("editor")
+		await host.stop("git-task")
+		expect(host.readModelPrefix("git-task")).toBeUndefined()
+		await host.dispose()
+	})
+
+	it("holds side context until beforeRun, preserves existing hooks, and skips helper runs", async () => {
+		const consumeNotes = vi.fn(async () => "side context")
+		const beforeRun = vi.fn(async () => ({ appendContext: "existing context" }))
+		const sideThread = { sessionId: "git-task", consumeNotes, readMessages: vi.fn(), sendNote: vi.fn() }
+		const host = await VscodeSessionHost.create({ mcpHub: {} as never, resolveSideThread: async () => sideThread })
+		await host.start({ ...gitStartInput, config: { ...gitStartInput.config, hooks: { beforeRun } } })
+		expect(consumeNotes).not.toHaveBeenCalled()
+		const hook = mockInnerStart.mock.calls[0][0].config.hooks.beforeRun
+		expect(await hook({ snapshot: { agentId: "main", parentAgentId: "parent" } })).toEqual({
+			appendContext: "existing context",
+		})
+		expect(consumeNotes).not.toHaveBeenCalled()
+		expect(await hook({ snapshot: { agentId: "main" } })).toEqual({ appendContext: "existing context\n\nside context" })
+		expect(consumeNotes).toHaveBeenCalledTimes(1)
+		await host.dispose()
+	})
+
+	it("adds the notebook tool context and task prompt only for grouped sessions, including Ask mode", async () => {
+		const notebook = {
+			group: {
+				id: "group",
+				title: "Fix",
+				tags: [{ kind: "ticket", value: "PROJ-1", source: "user" }],
+				createdAt: 1,
+				updatedAt: 1,
+			},
+			threadId: "root",
+			rootThreadId: "root",
+			store: {},
+		}
+		const resolveNotebook = vi.fn().mockResolvedValueOnce(notebook).mockResolvedValueOnce(undefined)
+		const host = await VscodeSessionHost.create({ mcpHub: {} as never, resolveNotebook })
+		await host.start({ ...gitStartInput, mode: "plan" })
+		expect(mockCreateVscodeExtraTools).toHaveBeenLastCalledWith(expect.anything(), expect.objectContaining({ notebook }))
+		expect(mockInnerStart.mock.calls[0][0].config.systemPrompt).toContain(
+			'# Task notebook\n\nThis thread is part of the task "Fix" (PROJ-1).',
+		)
+		expect(mockInnerStart.mock.calls[0][0].toolPolicies.notebook).toEqual({ enabled: true, autoApprove: true })
+		expect(mockInnerStart.mock.calls[0][0].toolPolicies.present_walkthrough).toEqual({ enabled: true, autoApprove: true })
+		await host.start(gitStartInput)
+		expect(mockCreateVscodeExtraTools).toHaveBeenLastCalledWith(
+			expect.anything(),
+			expect.objectContaining({ notebook: undefined }),
+		)
+		expect(mockInnerStart.mock.calls[1][0].config.systemPrompt).toBe("test")
+		expect(mockInnerStart.mock.calls[1][0].toolPolicies.present_walkthrough).toEqual({ enabled: true, autoApprove: true })
+		await host.dispose()
+	})
+
+	it("only asks for outstanding automation outputs on requests that can record them", async () => {
+		const outputs = [{ name: "findings", description: "The findings" }]
+		let active = true
+		let missing = outputs
+		const host = await VscodeSessionHost.create({
+			mcpHub: {} as never,
+			resolveAutomationOutput: () => ({ outputs, active: () => active, missing: () => missing, record: vi.fn() }),
+		})
+		await host.start(gitStartInput)
+		const { config } = mockInnerStart.mock.calls[0][0]
+		const tools = [{ name: "automation_output", description: "Record an output", inputSchema: { type: "object" } }]
+		const request = { systemPrompt: config.systemPrompt, messages: [], tools }
+		const hook = (parentAgentId?: string) => config.hooks.beforeModel({ snapshot: { parentAgentId }, request })
+		expect(config.systemPrompt).toBe("test")
+		expect((await hook()).tools[0].description).toContain("findings: The findings")
+		expect((await hook("main")).tools).toEqual([])
+		missing = []
+		expect((await hook()).tools).toEqual([])
+		missing = outputs
+		active = false
+		expect((await hook()).tools).toEqual([])
+		expect(request.systemPrompt).toBe("test")
+		await host.dispose()
+	})
+
+	it("delivers notebook notices at the next turn or tool boundary and preserves existing hook context", async () => {
+		const consumeNotices = vi.fn().mockResolvedValueOnce("user edited Plan").mockResolvedValueOnce("user discarded Plan")
+		const host = await VscodeSessionHost.create({
+			mcpHub: {} as never,
+			resolveNotebook: async () =>
+				({
+					group: { id: "group", title: "Task", tags: [], createdAt: 1, updatedAt: 1 },
+					threadId: "root",
+					rootThreadId: "root",
+					store: { consumeNotices },
+				}) as never,
+		})
+		await host.start({
+			...gitStartInput,
+			config: {
+				...gitStartInput.config,
+				hooks: {
+					beforeRun: async () => ({ appendContext: "existing run" }),
+					beforeTool: async () => ({ appendContext: "existing tool" }),
+				},
+			},
+		})
+		const hooks = mockInnerStart.mock.calls[0][0].config.hooks
+		expect(await hooks.beforeRun({})).toEqual({ appendContext: "existing run\n\nuser edited Plan" })
+		expect(await hooks.beforeTool({})).toEqual({ appendContext: "existing tool\n\nuser discarded Plan" })
+		expect(consumeNotices).toHaveBeenCalledWith("group", "root")
+		await host.dispose()
+	})
+
 	it("passes shared telemetry to Core and injects it into session config", async () => {
 		const telemetry = makeTelemetry()
 		const host = await VscodeSessionHost.create({ mcpHub: {} as never, telemetry })
@@ -100,7 +228,7 @@ describe("VscodeSessionHost telemetry wiring", () => {
 		})
 		const config = mockInnerStart.mock.calls[0][0].config
 		expect(config.providerConfig.fetch).toBe(fetch)
-		expect(config.hooks?.beforeModel).toBeUndefined()
+		expect(config.hooks?.beforeModel).toEqual(expect.any(Function))
 		expect(typeof config.hooks?.afterModel).toBe(providerId === "anthropic" ? "undefined" : "function")
 		await host.dispose()
 	})

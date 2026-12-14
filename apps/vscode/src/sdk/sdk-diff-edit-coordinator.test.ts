@@ -1,10 +1,26 @@
-import type { AgentToolContext, ApplyPatchExecutor, EditFileInput, EditorExecutor } from "@cline/core"
+import {
+	type AgentToolContext,
+	type ApplyPatchExecutor,
+	createApplyPatchExecutor,
+	createEditorExecutor,
+	type EditFileInput,
+	type EditorExecutor,
+} from "@cline/core"
+import * as diff from "diff"
 import * as fs from "fs/promises"
 import * as os from "os"
 import * as path from "path"
 import { afterEach, beforeEach, describe, expect, it, type Mock, vi } from "vitest"
-import { buildEditPreviewAnimation, EditPreview, type EditPreviewContent } from "@/integrations/editor/EditPreview"
+import {
+	buildEditPreviewAnimation,
+	canAnimateEditPreview,
+	EditPreview,
+	type EditPreviewContent,
+} from "@/integrations/editor/EditPreview"
 import { computeNewEditorContent, SdkDiffEditCoordinator } from "./sdk-diff-edit-coordinator"
+import { hasRealMm, worktreeProject } from "./worktrees/temp-project.test-support"
+
+vi.mock("diff", { spy: true })
 
 /** Records open/close calls; previews are purely visual so no other behavior is needed. */
 class FakeEditPreview extends EditPreview {
@@ -118,6 +134,25 @@ describe("computeNewEditorContent", () => {
 })
 
 describe("buildEditPreviewAnimation", () => {
+	it.each([
+		[Array.from({ length: 20_000 }, (_, i) => `old ${i}`).join("\n"), "small"],
+		["prefix\n" + "x".repeat(2 * 1024 * 1024), "prefix\nchanged"],
+		[
+			Array.from({ length: 2_500 }, (_, i) => `old ${i}`).join("\n"),
+			Array.from({ length: 2_500 }, (_, i) => `new ${i}`).join("\n"),
+		],
+	])("bounds diff work before allocating animation frames", (left, right) => {
+		// Assert the deterministic early-exit guard; heartbeat timing lives in the profiler.
+		const canAnimate = canAnimateEditPreview(left, right)
+		const diffSpy = vi.spyOn(diff, "diffLines")
+		const animation = buildEditPreviewAnimation(left, right)
+		if (canAnimate) expect(diffSpy).toHaveBeenCalledWith(left, right, { maxEditLength: 1_000 })
+		else expect(diffSpy).not.toHaveBeenCalled()
+		diffSpy.mockRestore()
+		expect(animation.frames).toHaveLength(1)
+		expect(animation.frames[0].content).toBe(right)
+	})
+
 	it("types fully-changed content in line by line and ends exactly at rightContent", () => {
 		const left = "one\ntwo\nthree\nfour"
 		const right = "ONE\nTWO\nTHREE\nFOUR"
@@ -254,6 +289,7 @@ describe("SdkDiffEditCoordinator", () => {
 		return new SdkDiffEditCoordinator({
 			getCwd: async () => tempDir,
 			isBackgroundEditEnabled: () => backgroundEdit,
+			isSessionVisible: () => true,
 			createEditPreview: () => {
 				const preview = new FakeEditPreview()
 				previewTweak?.(preview)
@@ -266,6 +302,79 @@ describe("SdkDiffEditCoordinator", () => {
 			showEditedFile,
 			...overrides,
 		})
+	}
+
+	it.each([
+		{ tool: "editor", create: false },
+		{ tool: "editor", create: true },
+		{ tool: "apply_patch", create: false },
+		{ tool: "apply_patch", create: true },
+	])("blocks a symlink planted after automation approval for $tool, new file=$create", async ({ tool, create }) => {
+		backgroundEdit = true
+		coordinator = makeCoordinator({ fallbackEditorExecutor: undefined, fallbackApplyPatchExecutor: undefined })
+		const root = path.join(tempDir, "wt")
+		const outside = path.join(tempDir, "outside")
+		await fs.mkdir(root)
+		await fs.mkdir(outside)
+		await fs.writeFile(path.join(outside, "config.json"), "original")
+		const input =
+			tool === "editor"
+				? {
+						path: create ? "link/new/deep.json" : "link/config.json",
+						old_text: create ? undefined : "original",
+						new_text: "changed",
+					}
+				: {
+						input: create
+							? "*** Begin Patch\n*** Add File: link/new/deep.json\n+changed\n*** End Patch"
+							: "*** Begin Patch\n*** Update File: link/config.json\n@@\n-original\n+changed\n*** End Patch",
+					}
+		expect(coordinator.approveInWorktree("auto", tool, input, root, "automation")).toBe(true)
+		await fs.symlink(outside, path.join(root, "link"), "dir")
+		const context = { agentId: "a", iteration: 1, toolCallId: "auto", sessionId: "automation" }
+		const write =
+			tool === "editor"
+				? coordinator.executeEditorTool(input as EditFileInput, root, context)
+				: coordinator.executeApplyPatchTool(input as { input: string }, root, context)
+		await expect(write).rejects.toThrow(/worktree|symlink/)
+		expect(await fs.readFile(path.join(outside, "config.json"), "utf8")).toBe("original")
+		await expect(fs.access(path.join(outside, "new"))).rejects.toThrow()
+	})
+
+	for (const mode of ["git", "mm"] as const) {
+		it.skipIf(mode === "mm" && !hasRealMm)(
+			`${mode}: previews and reveals follow the calling session when focus changes`,
+			async () => {
+				const { manager, workspace } = await worktreeProject(tempDir, mode)
+				const calling = await manager.create("calling", "Calling", workspace)
+				const focused = await manager.create("focused", "Focused", workspace)
+				const relative = mode === "mm" ? "api/file.txt" : "file.txt"
+				await fs.writeFile(path.join(calling.cwd, relative), "calling content\n")
+				await fs.writeFile(path.join(focused.cwd, relative), "focused content\n")
+				const getCwd = vi.fn(async (id?: string) => (id === "calling" ? calling.cwd : focused.cwd))
+				coordinator = makeCoordinator({ getCwd })
+				const edit = { path: relative, old_text: "calling content", new_text: "changed" }
+				await coordinator.openForApproval("manual", "editor", edit, "calling")
+				expect(previews.at(-1)?.opened?.absolutePath).toBe(path.join(calling.cwd, relative))
+				expect(previews.at(-1)?.opened?.leftContent).toBe("calling content\n")
+				await coordinator.executeEditorTool(edit, calling.cwd, makeContext("manual"))
+				expect(showEditedFile).toHaveBeenLastCalledWith(path.join(calling.cwd, relative))
+				getCwd.mockClear()
+				await coordinator.executeEditorTool(edit, calling.cwd, makeContext("auto"))
+				expect(getCwd).not.toHaveBeenCalled()
+				expect(previews.at(-1)?.opened?.absolutePath).toBe(path.join(calling.cwd, relative))
+				const patch = {
+					input: `*** Begin Patch\n*** Update File: ${relative}\n@@\n-calling content\n+patched\n*** End Patch`,
+				}
+				await coordinator.openForApproval("patch-manual", "apply_patch", patch, "calling")
+				expect(previews.at(-1)?.opened?.leftContent).toBe("calling content\n")
+				await coordinator.executeApplyPatchTool(patch, calling.cwd, makeContext("patch-manual"))
+				await coordinator.executeApplyPatchTool(patch, calling.cwd, makeContext("patch-auto"))
+				expect(previews.at(-1)?.opened?.absolutePath).toBe(path.join(calling.cwd, relative))
+				expect(showEditedFile).toHaveBeenLastCalledWith(path.join(calling.cwd, relative))
+			},
+			60_000,
+		)
 	}
 
 	beforeEach(async () => {
@@ -289,6 +398,94 @@ describe("SdkDiffEditCoordinator", () => {
 		return absolutePath
 	}
 
+	for (const tool of ["editor", "apply_patch"] as const) {
+		const input =
+			tool === "editor"
+				? { path: "background.ts", new_text: "new" }
+				: { input: "*** Begin Patch\n*** Add File: background.ts\n+new\n*** End Patch" }
+		const context = { ...makeContext("background"), sessionId: "background" }
+		const execute = () =>
+			tool === "editor"
+				? coordinator.executeEditorTool(input as EditFileInput, tempDir, context)
+				: coordinator.executeApplyPatchTool(input as { input: string }, tempDir, context)
+
+		it.each([false, true])(`${tool}: background edits apply without editors, manual approval = %s`, async (manual) => {
+			let visible = false
+			coordinator = makeCoordinator({
+				isSessionVisible: () => visible,
+				fallbackEditorExecutor: createEditorExecutor(),
+				fallbackApplyPatchExecutor: createApplyPatchExecutor(),
+			})
+			if (manual) {
+				await coordinator.openForApproval("background", tool, input, "background")
+				await coordinator.discardAllPreviews("another thread completed")
+				// Opening the thread to approve it must not replay the suppressed preview.
+				visible = true
+				coordinator.onFocusChanged()
+			}
+			await execute()
+			expect(await fs.readFile(path.join(tempDir, "background.ts"), "utf8")).toMatch(/^new/)
+			expect(previews).toHaveLength(0)
+			expect(showEditedFile).not.toHaveBeenCalled()
+		})
+
+		it(`${tool}: switching away during a write prevents a late reveal, including after switching back`, async () => {
+			let started!: () => void
+			let finish!: () => void
+			const writing = new Promise<void>((resolve) => {
+				started = resolve
+			})
+			const gate = new Promise<void>((resolve) => {
+				finish = resolve
+			})
+			const write = async () => {
+				started()
+				await gate
+				return "written"
+			}
+			coordinator = makeCoordinator({ fallbackEditorExecutor: write, fallbackApplyPatchExecutor: write })
+			const operation = execute()
+			await writing
+			expect(previews).toHaveLength(1)
+			coordinator.onFocusChanged()
+			coordinator.onFocusChanged()
+			finish()
+			expect(await operation).toBe("written")
+			expect(previews[0].closed).toBe(1)
+			expect(showEditedFile).not.toHaveBeenCalled()
+		})
+
+		it(`${tool}: rechecks visibility after preparing the preview`, async () => {
+			let resolveCwd!: (cwd: string) => void
+			coordinator = makeCoordinator({
+				getCwd: () =>
+					new Promise((resolve) => {
+						resolveCwd = resolve
+					}),
+			})
+			const opening = coordinator.openForApproval("background", tool, input, "background")
+			coordinator.onFocusChanged()
+			resolveCwd(tempDir)
+			await opening
+			await execute()
+			expect(previews).toHaveLength(0)
+			expect(showEditedFile).not.toHaveBeenCalled()
+		})
+	}
+
+	it("closes a preview that finishes opening after a thread switch", async () => {
+		previewTweak = (preview) => {
+			preview.hangOpen = true
+		}
+		const opening = coordinator.openForApproval("late", "editor", { path: "late.ts", new_text: "new" })
+		await vi.waitFor(() => expect(previews).toHaveLength(1))
+		coordinator.onFocusChanged()
+		previews[0].finishOpen()
+		await opening
+		expect(previews[0].closed).toBe(1)
+		expect(showEditedFile).not.toHaveBeenCalled()
+	})
+
 	it("opens a populated preview before approval for an existing-file edit", async () => {
 		await writeFile("a.ts", "line1\nline2\n")
 		await coordinator.openForApproval("tc1", "editor", { path: "a.ts", old_text: "line1", new_text: "changed" })
@@ -301,6 +498,17 @@ describe("SdkDiffEditCoordinator", () => {
 			rightContent: "changed\nline2\n",
 			title: "a.ts: Original ↔ Cline's Changes (Preview)",
 		})
+	})
+
+	it("names the worktree in the preview title when the thread runs outside this window's workspace", async () => {
+		await writeFile("a.ts", "line1\n")
+		coordinator = makeCoordinator({ getWorkspaceRoot: async () => "/somewhere/else" })
+		await coordinator.openForApproval("tc1", "editor", { path: "a.ts", old_text: "line1", new_text: "changed" })
+		expect(previews[0].opened?.title).toBe(`a.ts (worktree ${path.basename(tempDir)}): Original ↔ Cline's Changes (Preview)`)
+
+		coordinator = makeCoordinator({ getWorkspaceRoot: async () => tempDir })
+		await coordinator.openForApproval("tc2", "editor", { path: "a.ts", old_text: "line1", new_text: "again" })
+		expect(previews[1].opened?.title).toBe("a.ts: Original ↔ Cline's Changes (Preview)")
 	})
 
 	it("opens a preview for a multi-line edit in a CRLF file (issue #13296)", async () => {

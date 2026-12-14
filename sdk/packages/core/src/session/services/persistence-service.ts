@@ -445,20 +445,24 @@ export class UnifiedSessionPersistenceService {
 	private async reconcileDeadRunningSession(
 		row: SessionRow,
 	): Promise<SessionRow | undefined> {
-		if (
-			isNonTerminalSessionStatus(row.status) === false ||
-			this.isPidAlive(row.pid)
-		) {
+		if (row.status !== "running" || this.isPidAlive(row.pid)) {
 			return row;
 		}
 
 		const detectedAt = nowIso();
-		const reason = UnifiedSessionPersistenceService.STALE_REASON;
+		// An interactive host exiting interrupts work; it does not prove a turn failed.
+		const interrupted = row.interactive || row.isSubagent;
+		const status = interrupted ? "cancelled" : "failed";
+		const exitCode = interrupted ? 0 : 1;
+		const reason = interrupted
+			? "interrupted_external_process_exit"
+			: UnifiedSessionPersistenceService.STALE_REASON;
 
 		for (let attempt = 0; attempt < OCC_MAX_RETRIES; attempt++) {
 			const latest = await this.adapter.getSession(row.sessionId);
 			if (!latest) return undefined;
-			if (isNonTerminalSessionStatus(latest.status) === false) return latest;
+			if (latest.status !== "running" || this.isPidAlive(latest.pid))
+				return latest;
 
 			const nextMetadata = {
 				...(latest.metadata ?? {}),
@@ -470,23 +474,27 @@ export class UnifiedSessionPersistenceService {
 
 			const changed = await this.adapter.updateSession({
 				sessionId: latest.sessionId,
-				status: "failed",
+				status,
 				endedAt: detectedAt,
-				exitCode: 1,
+				exitCode,
 				metadata: nextMetadata,
 				expectedStatusLock: latest.statusLock,
 			});
 			if (!changed.updated) continue;
 
-			await this.teamChildren.applyStatusToRunningChildSessions(
-				latest.sessionId,
-				"failed",
-			);
+			// Interactive children reconcile their own persisted turn state.
+			// A parent exiting must not overwrite an idle or waiting child.
+			if (!interrupted) {
+				await this.teamChildren.applyStatusToRunningChildSessions(
+					latest.sessionId,
+					"failed",
+				);
+			}
 
 			const manifest = buildManifestFromRow(latest, {
-				status: "failed",
+				status,
 				endedAt: detectedAt,
-				exitCode: 1,
+				exitCode,
 				metadata: nextMetadata,
 			});
 			const { path: manifestPath } = this.manifestStore.readManifestFile(
@@ -502,15 +510,36 @@ export class UnifiedSessionPersistenceService {
 			);
 			return {
 				...latest,
-				status: "failed",
+				status,
 				endedAt: detectedAt,
-				exitCode: 1,
+				exitCode,
 				metadata: nextMetadata,
 				statusLock: changed.statusLock,
 				updatedAt: detectedAt,
 			};
 		}
 		return await this.adapter.getSession(row.sessionId);
+	}
+
+	/**
+	 * One session, shaped as {@link listSessions} shapes each row (dead-process check, manifest title).
+	 * Looking one session up by listing them all read every session's manifest, ~250 ms per lookup with a
+	 * few hundred sessions on Windows.
+	 */
+	async getSession(sessionId: string): Promise<SessionRow | undefined> {
+		const id = sessionId.trim();
+		if (!id) return undefined;
+		const stored = await this.adapter.getSession(id);
+		const row = stored && (await this.reconcileDeadRunningSession(stored));
+		if (!row) return undefined;
+		const meta = sanitizeMetadata(row.metadata ?? undefined);
+		const manifestTitle = normalizeTitle(
+			await this.manifestStore.readSessionManifestTitle(row.sessionId),
+		);
+		return {
+			...row,
+			metadata: manifestTitle ? { ...(meta ?? {}), title: manifestTitle } : meta,
+		};
 	}
 
 	async listSessions(
@@ -553,12 +582,12 @@ export class UnifiedSessionPersistenceService {
 	 */
 	async listSessionMetadata(
 		limit = Number.MAX_SAFE_INTEGER,
-	): Promise<Array<{ sessionId: string; metadata?: Record<string, unknown> }>> {
+	): Promise<SessionRow[]> {
 		const rows = await this.adapter.listSessions({
 			limit: Math.max(1, Math.floor(limit)),
 		});
 		return rows.map((row) => ({
-			sessionId: row.sessionId,
+			...row,
 			metadata: sanitizeMetadata(row.metadata ?? undefined),
 		}));
 	}

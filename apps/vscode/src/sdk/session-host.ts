@@ -20,7 +20,7 @@ import type {
 	StartSessionInput,
 	StartSessionResult,
 } from "@cline/core"
-import type { AgentResult } from "@cline/shared"
+import type { AgentResult, ToolDefinition } from "@cline/shared"
 
 export interface SdkSessionHost {
 	readonly runtimeAddress: string | undefined
@@ -29,6 +29,12 @@ export interface SdkSessionHost {
 	send(input: SendSessionInput): Promise<AgentResult | undefined>
 	getAccumulatedUsage(sessionId: string): Promise<SessionAccumulatedUsage | undefined>
 	abort(sessionId: string, reason?: unknown): Promise<void>
+	/**
+	 * Aborts a single in-flight subagent run, identified by its spawn_agent tool
+	 * call id, without aborting the parent run. Optional: hosts without live
+	 * per-child abort support resolve false.
+	 */
+	stopSubagent?(sessionId: string, toolCallId: string): Promise<boolean>
 	stop(sessionId: string): Promise<void>
 	dispose(reason?: string): Promise<void>
 	get(sessionId: string): Promise<SessionRecord | undefined>
@@ -42,6 +48,7 @@ export interface SdkSessionHost {
 	 * lost to the persisted transcript lagging behind.
 	 */
 	readLiveMessages?(sessionId: string): Promise<SdkInitialMessages>
+	readModelPrefix?(sessionId: string): { systemPrompt: string; tools: ToolDefinition[] } | undefined
 	updateSessionCompactionState?(sessionId: string, state: SessionCompactionState): Promise<{ updated: boolean }>
 	restore(input: RestoreInput): Promise<RestoreResult>
 	/** Diffs a checkpoint snapshot against the current working tree. */

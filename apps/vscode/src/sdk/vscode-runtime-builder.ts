@@ -3,8 +3,18 @@ import type { AgentTool, AgentToolContext } from "@cline/shared"
 import type { VscodeTerminalManager } from "@/hosts/vscode/terminal/VscodeTerminalManager"
 import type { McpHub } from "@/services/mcp/McpHub"
 import { resolveMcpServerTimeoutMs } from "@/services/mcp/timeout"
+import { createPresentWalkthroughTool } from "@/services/walkthrough/authored-tool"
+import { createUpdateWalkthroughTool } from "@/services/walkthrough/update-tool"
 import { Logger } from "@/shared/services/Logger"
+import { type AutomationOutputContext, createAutomationOutputTool } from "./automations/automation-output-tool"
 import type { SdkForegroundCommandCoordinator } from "./sdk-foreground-command-coordinator"
+import { createSideThreadTools, type SideThreadContext } from "./side-thread-tools"
+import { createSkillDraftTool } from "./skills/skill-drafts"
+import { vscodeSkillDraftPlaces } from "./skills/vscode-skillset-env"
+import { type AboutYouContext, createAboutYouTool } from "./task-groups/about-you"
+import type { TaskNotebookContext } from "./task-groups/notebook-context"
+import { createNotebookTool } from "./task-groups/notebook-tool"
+import { createThreadTranscriptTools, type ThreadTranscriptToolsContext } from "./task-groups/thread-transcript-tool"
 import { createVscodeRunCommandsTool, VSCODE_FOREGROUND_RUN_COMMANDS_TIMEOUT_MS } from "./vscode-run-commands-tool"
 
 interface McpToolDescriptor {
@@ -12,6 +22,10 @@ interface McpToolDescriptor {
 	description?: string
 	inputSchema: Record<string, unknown>
 	_meta?: Record<string, unknown>
+	annotations?: {
+		readOnlyHint?: boolean
+		[key: string]: unknown
+	}
 }
 
 export class McpHubToolProvider {
@@ -33,6 +47,7 @@ export class McpHubToolProvider {
 				properties: {},
 			},
 			...(tool._meta ? { _meta: tool._meta } : {}),
+			annotations: tool.annotations,
 		}))
 	}
 
@@ -52,6 +67,12 @@ export class McpHubToolProvider {
 }
 
 export interface VscodeExtraToolsOptions {
+	automationOutput?: AutomationOutputContext
+	notebook?: TaskNotebookContext
+	aboutYou?: AboutYouContext
+	sideThread?: SideThreadContext
+	/** Mentioned-thread transcript access (grep_threads/read_thread), allow-listed per conversation. */
+	threadTranscript?: ThreadTranscriptToolsContext
 	cwd?: string
 	/**
 	 * Lazy factory for the VscodeTerminalManager.
@@ -91,7 +112,26 @@ export async function createVscodeExtraTools(mcpHub: McpHub, options?: VscodeExt
 	// No completion tool is exposed: the agent simply ends its turn with a text
 	// response, and the turn-end inference in message-translator.ts styles that
 	// final text as the completion feedback row.
-	const tools: AgentTool[] = [...mcpTools.flat()]
+	const tools: AgentTool[] = [
+		...mcpTools.flat(),
+		createPresentWalkthroughTool() as AgentTool,
+		createUpdateWalkthroughTool() as AgentTool,
+	]
+	tools.push(...createSideThreadTools(options?.sideThread))
+	tools.push(await createNotebookTool(options?.notebook))
+	if (options?.aboutYou) {
+		tools.push(createAboutYouTool(options.aboutYou))
+		// Skill drafts are reviewed in the same thread as About you (a subagent's root thread).
+		tools.push(
+			await createSkillDraftTool({
+				rootThreadId: options.aboutYou.rootThreadId,
+				store: options.aboutYou.store,
+				places: vscodeSkillDraftPlaces(options.cwd),
+			}),
+		)
+	}
+	if (options?.threadTranscript) tools.push(...(await createThreadTranscriptTools(options.threadTranscript)))
+	if (options?.automationOutput) tools.push(createAutomationOutputTool(options.automationOutput) as AgentTool)
 
 	// Add the custom run_commands tool when a terminal manager is available.
 	// This replaces the SDK's built-in run_commands, which is suppressed via

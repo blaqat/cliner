@@ -175,10 +175,10 @@ export class HookDiscoveryCache {
 				}
 
 				// Scan each directory for this hook
-				const scriptPromises = hooksDirs.map((dir) => HookFactory.findHookInHooksDir(hookName, dir))
+				const scriptPromises = hooksDirs.map((dir) => HookFactory.findHooksInDir(hookName, dir))
 
 				const results = await Promise.all(scriptPromises)
-				const scripts = results.filter((path): path is string => path !== undefined)
+				const scripts = results.flat()
 
 				this.log(`Found ${scripts.length} scripts for ${hookName}`)
 

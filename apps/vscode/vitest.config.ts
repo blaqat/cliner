@@ -11,19 +11,25 @@ export default defineConfig({
 			"src/hosts/vscode/VscodeEditPreview.test.ts",
 			"src/shared/vsCodeSelectorUtils.test.ts",
 			"src/shared/net.test.ts",
+			"src/shared/message-links.test.ts",
+			"src/shared/composer-provenance.test.ts",
+			"src/shared/message-references.test.ts",
+			"src/shared/terminal-environment.test.ts",
+			"src/utils/terminal-env.test.ts",
 			"src/shared/proto-conversions/models/**/*.test.ts",
 			"src/core/storage/remote-config/**/*.test.ts",
 			"src/core/controller/account/setUserOrganization.test.ts",
+			"src/core/controller/automation/**/*.test.ts",
 			"src/services/cloud/workspace-cloud-defaults.test.ts",
 			"src/core/controller/remoteConfig/**/*.test.ts",
 			"src/core/controller/state/**/*.test.ts",
 			"src/core/controller/slash/**/*.test.ts",
 			"src/core/controller/task/newTask.test.ts",
+			"src/core/controller/doc/**/*.test.ts",
 			"src/services/ClineClientIdentity.test.ts",
 			"src/services/mcp/__tests__/settingsLock.test.ts",
 			"src/shared/model-catalog/provider-helpers.test.ts",
 			"src/core/controller/models/__tests__/providerCatalogHandlers.test.ts",
-			"src/core/controller/models/__tests__/providerSwitchNormalization.test.ts",
 			"src/core/controller/models/__tests__/resolveModelInfo.test.ts",
 			"src/core/controller/models/__tests__/providerCatalogSmoke.test.ts",
 			"src/core/controller/models/__tests__/refreshClineRecommendedModels.test.ts",
@@ -39,10 +45,6 @@ export default defineConfig({
 		// (seen in catalog.test.ts and resolveModelInfo.test.ts). Raise the per-test
 		// timeout so import cost attributed to the first test doesn't cause flakes.
 		testTimeout: 20000,
-		// Some matched files are intentionally-empty placeholders that point to
-		// where the real suite lives (e.g. sdk-control-plane.test.ts), so an
-		// empty file should not fail the run.
-		passWithNoTests: true,
 	},
 	resolve: {
 		alias: [
@@ -53,7 +55,15 @@ export default defineConfig({
 				find: /^@cline\/core\/cloud$/,
 				replacement: path.resolve(__dirname, "node_modules/@cline/core/dist/cloud/index.js"),
 			},
+			{
+				find: "@cline/core/transcript-display",
+				replacement: path.resolve(__dirname, "node_modules/@cline/core/dist/session/transcript-display.js"),
+			},
 			{ find: "@cline/core", replacement: path.resolve(__dirname, "src/test/cline-core-vitest-stub.ts") },
+			{
+				find: "@cline/llms/browser",
+				replacement: path.resolve(__dirname, "node_modules/@cline/llms/dist/index.browser.js"),
+			},
 			{ find: "@cline/llms", replacement: path.resolve(__dirname, "node_modules/@cline/llms/dist/index.js") },
 			// Map @cline/shared subpath exports explicitly. The bare "@cline/shared"
 			// alias below does not cover subpaths (e.g. "@cline/shared/storage"), and

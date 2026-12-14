@@ -1,3 +1,4 @@
+import { readFileSync } from "node:fs"
 import {
 	type ApplyPatchExecutor,
 	type ApplyPatchInput,
@@ -14,6 +15,7 @@ import * as path from "path"
 import { HostProvider } from "@/hosts/host-provider"
 import type { EditPreview } from "@/integrations/editor/EditPreview"
 import { Logger } from "@/shared/services/Logger"
+import { staysInWorktree, toolPaths, worktreePathGuard } from "./automations/automation-approvals"
 
 /**
  * How long an auto-approved edit's preview stays visible after the write, so the
@@ -31,9 +33,11 @@ const PREVIEW_OPEN_TIMEOUT_MS = 5_000
 
 export interface SdkDiffEditCoordinatorOptions {
 	/** Workspace root used to resolve relative tool paths. */
-	getCwd: () => Promise<string>
+	getCwd: (sessionId?: string) => Promise<string>
 	/** When Background Edit is enabled, edits apply headlessly with no preview. */
 	isBackgroundEditEnabled: () => boolean
+	/** Only the thread currently on screen may open or reveal editors. */
+	isSessionVisible: (sessionId?: string, agentId?: string) => boolean
 	/** Injectable for tests. Defaults to the host-registered factory. */
 	createEditPreview?: () => EditPreview
 	/** Injectable for tests. Defaults to the SDK's disk-writing editor executor. */
@@ -46,6 +50,11 @@ export interface SdkDiffEditCoordinatorOptions {
 	previewOpenTimeoutMs?: number
 	/** Injectable for tests. Defaults to opening the file via the host's showTextDocument. */
 	showEditedFile?: (absolutePath: string) => Promise<void>
+	/**
+	 * The window's own workspace folder. When a thread runs elsewhere (its own worktree), preview
+	 * titles name that folder, so an edit there can't be mistaken for one to the same-named file here.
+	 */
+	getWorkspaceRoot?: () => Promise<string | undefined>
 }
 
 interface DiffEditSession {
@@ -77,6 +86,9 @@ interface DiffEditSession {
  */
 export class SdkDiffEditCoordinator {
 	private readonly sessions = new Map<string, DiffEditSession>()
+	private readonly approvalVisibility = new Map<string, () => boolean>()
+	private focusGeneration = 0
+	private readonly worktreeApprovals = new Map<string, (filePath: string) => void>()
 	private readonly fallbackEditorExecutor: EditorExecutor
 	private readonly fallbackApplyPatchExecutor: ApplyPatchExecutor
 	private readonly autoApprovePreviewLingerMs: number
@@ -89,25 +101,74 @@ export class SdkDiffEditCoordinator {
 		this.previewOpenTimeoutMs = options.previewOpenTimeoutMs ?? PREVIEW_OPEN_TIMEOUT_MS
 	}
 
+	/** Keep automation approval's path policy through preview and every executor await. */
+	approveInWorktree(toolCallId: string, toolName: string, input: unknown, cwd: string, sessionId = ""): boolean {
+		if (!staysInWorktree(toolName, input, cwd)) return false
+		if (toolName === "editor" || toolName === "apply_patch") {
+			try {
+				return this.approveWithPathGuard(sessionId, toolCallId, worktreePathGuard(cwd))
+			} catch {
+				return false
+			}
+		}
+		return true
+	}
+
+	approveWithPathGuard(sessionId: string, toolCallId: string, guard: (filePath: string) => void): boolean {
+		if (!toolCallId) return false
+		this.worktreeApprovals.set(`${sessionId}:${toolCallId}`, guard)
+		return true
+	}
+
 	/**
 	 * Opens the diff preview for an edit tool BEFORE its approval ask is shown, so the
 	 * user decides while looking at the actual change. Never throws; on any failure the
 	 * approval flow proceeds without a preview and the executor still applies the edit.
 	 */
-	async openForApproval(toolCallId: string, toolName: string, input: unknown): Promise<void> {
-		if (this.options.isBackgroundEditEnabled() || this.sessions.has(toolCallId)) {
-			return
-		}
+	async openForApproval(
+		toolCallId: string,
+		toolName: string,
+		input: unknown,
+		sessionId?: string,
+		agentId?: string,
+	): Promise<void> {
+		if (toolName !== "editor" && toolName !== "apply_patch") return
+		const mayShow = this.approvalVisibility.get(toolCallId) ?? this.visibilityGuard(sessionId, agentId)
+		this.approvalVisibility.set(toolCallId, mayShow)
+		if (!mayShow() || this.sessions.has(toolCallId)) return
 		try {
 			if (toolName === "editor") {
-				await this.openEditorPreview(toolCallId, input as EditFileInput)
+				await this.openEditorPreview(toolCallId, input as EditFileInput, await this.options.getCwd(sessionId), mayShow)
 			} else if (toolName === "apply_patch") {
-				await this.openPatchPreview(toolCallId, input as ApplyPatchInput)
+				await this.openPatchPreview(toolCallId, input as ApplyPatchInput, await this.options.getCwd(sessionId), mayShow)
 			}
 		} catch (error) {
 			Logger.warn(`[SdkDiffEditCoordinator] Failed to open diff preview for ${toolName}: ${error}`)
 			await this.discardPreview(toolCallId)
+			this.approvalVisibility.set(toolCallId, mayShow)
 		}
+	}
+
+	/** Invalidate late previews/reveals even if the user switches back before an edit completes. */
+	onFocusChanged(): void {
+		this.focusGeneration++
+		for (const session of this.sessions.values()) {
+			const preview = session.preview
+			session.preview = undefined
+			void preview
+				?.close()
+				.catch((error) => Logger.warn(`[SdkDiffEditCoordinator] Failed to close hidden preview: ${error}`))
+		}
+	}
+
+	private visibilityGuard(sessionId?: string, agentId?: string): () => boolean {
+		const generation = this.focusGeneration
+		const visible = this.options.isSessionVisible(sessionId, agentId) && !this.options.isBackgroundEditEnabled()
+		return () =>
+			visible &&
+			generation === this.focusGeneration &&
+			this.options.isSessionVisible(sessionId, agentId) &&
+			!this.options.isBackgroundEditEnabled()
 	}
 
 	/**
@@ -117,28 +178,34 @@ export class SdkDiffEditCoordinator {
 	 */
 	async executeEditorTool(input: EditFileInput, cwd: string, context: AgentToolContext): Promise<string> {
 		const toolCallId = context.toolCallId ?? ""
+		const mayShow = this.approvalVisibility.get(toolCallId) ?? this.visibilityGuard(context.sessionId, context.agentId)
+		const approvalKey = `${context.sessionId ?? ""}:${toolCallId}`
 		const hadPreApprovalPreview = this.sessions.has(toolCallId)
 		try {
-			if (!hadPreApprovalPreview && !this.options.isBackgroundEditEnabled()) {
+			this.worktreeApprovals.get(approvalKey)?.(path.resolve(cwd, input.path))
+			if (!hadPreApprovalPreview && mayShow()) {
 				// Auto-approved (or hook-approved) edit: no preview was opened at approval
 				// time, so show one now. Best-effort — never blocks the edit.
 				try {
-					await this.openEditorPreview(toolCallId, input)
+					await this.openEditorPreview(toolCallId, input, cwd, mayShow, this.worktreeApprovals.get(approvalKey))
 				} catch (error) {
 					Logger.warn(`[SdkDiffEditCoordinator] Failed to show auto-approve preview: ${error}`)
 				}
 			}
-			const result = await this.fallbackEditorExecutor(input, cwd, context)
+			const validatePath = this.worktreeApprovals.get(approvalKey)
+			const executor = validatePath ? createEditorExecutor({ validatePath }) : this.fallbackEditorExecutor
+			const result = await executor(input, cwd, context)
 			if (!hadPreApprovalPreview && this.sessions.get(toolCallId)?.preview) {
 				// Keep the auto-approve preview visible briefly after the write; an abort
 				// just cuts the linger short (the edit has already been applied).
 				await lingerDelay(this.autoApprovePreviewLingerMs, context.signal)
 			}
-			if (!context.signal?.aborted) {
+			if (!context.signal?.aborted && mayShow()) {
 				await this.showEditedFile(this.livePreviewRevealPath(toolCallId))
 			}
 			return result
 		} finally {
+			this.worktreeApprovals.delete(approvalKey)
 			await this.discardPreview(toolCallId)
 		}
 	}
@@ -150,30 +217,37 @@ export class SdkDiffEditCoordinator {
 	 */
 	async executeApplyPatchTool(input: ApplyPatchInput, cwd: string, context: AgentToolContext): Promise<string> {
 		const toolCallId = context.toolCallId ?? ""
+		const mayShow = this.approvalVisibility.get(toolCallId) ?? this.visibilityGuard(context.sessionId, context.agentId)
+		const approvalKey = `${context.sessionId ?? ""}:${toolCallId}`
 		const hadPreApprovalPreview = this.sessions.has(toolCallId)
 		// The pre-approval preview is discarded before the patch applies, so remember
 		// which file it showed for the post-edit reveal.
 		const preApprovalRevealPath = this.livePreviewRevealPath(toolCallId)
 		try {
+			const guard = this.worktreeApprovals.get(approvalKey)
+			if (guard) toolPaths("apply_patch", input)?.forEach(guard)
 			if (hadPreApprovalPreview) {
 				await this.discardPreview(toolCallId)
-			} else if (!this.options.isBackgroundEditEnabled()) {
+			} else if (mayShow()) {
 				try {
-					await this.openPatchPreview(toolCallId, input)
+					await this.openPatchPreview(toolCallId, input, cwd, mayShow, guard)
 				} catch (error) {
 					Logger.warn(`[SdkDiffEditCoordinator] Failed to show auto-approve patch preview: ${error}`)
 				}
 			}
 
-			const result = await this.fallbackApplyPatchExecutor(input, cwd, context)
+			const validatePath = this.worktreeApprovals.get(approvalKey)
+			const executor = validatePath ? createApplyPatchExecutor({ validatePath }) : this.fallbackApplyPatchExecutor
+			const result = await executor(input, cwd, context)
 			if (!hadPreApprovalPreview && this.sessions.get(toolCallId)?.preview) {
 				await lingerDelay(this.autoApprovePreviewLingerMs, context.signal)
 			}
-			if (!context.signal?.aborted) {
+			if (!context.signal?.aborted && mayShow()) {
 				await this.showEditedFile(preApprovalRevealPath ?? this.livePreviewRevealPath(toolCallId))
 			}
 			return result
 		} finally {
+			this.worktreeApprovals.delete(approvalKey)
 			await this.discardPreview(toolCallId)
 		}
 	}
@@ -220,6 +294,7 @@ export class SdkDiffEditCoordinator {
 	async discardPreview(toolCallId: string): Promise<void> {
 		const session = this.sessions.get(toolCallId)
 		this.sessions.delete(toolCallId)
+		this.approvalVisibility.delete(toolCallId)
 		if (!session?.preview) {
 			return
 		}
@@ -241,15 +316,21 @@ export class SdkDiffEditCoordinator {
 		}
 	}
 
-	private async openEditorPreview(toolCallId: string, input: EditFileInput): Promise<void> {
+	private async openEditorPreview(
+		toolCallId: string,
+		input: EditFileInput,
+		cwd: string,
+		mayShow: () => boolean,
+		validatePath?: (filePath: string) => void,
+	): Promise<void> {
 		if (typeof input?.path !== "string" || input.path.length === 0 || typeof input.new_text !== "string") {
 			throw new Error("editor input missing path or new_text")
 		}
-		const cwd = await this.options.getCwd()
 		const absolutePath = resolveEditPath(cwd, input.path)
 		let originalContent: string | undefined
 		try {
-			originalContent = await fs.readFile(absolutePath, "utf-8")
+			validatePath?.(absolutePath)
+			originalContent = validatePath ? readFileSync(absolutePath, "utf-8") : await fs.readFile(absolutePath, "utf-8")
 		} catch {
 			originalContent = undefined
 		}
@@ -261,21 +342,31 @@ export class SdkDiffEditCoordinator {
 		const editType = originalContent === undefined ? "create" : "modify"
 		const newContent = computeNewEditorContent(originalContent ?? "", input, absolutePath, editType)
 
-		await this.openPreview(toolCallId, {
-			absolutePath,
-			displayPath: input.path,
-			editType,
-			leftContent: originalContent ?? "",
-			rightContent: newContent,
-		})
+		await this.openPreview(
+			toolCallId,
+			{
+				absolutePath,
+				where: await this.elsewhereLabel(cwd),
+				displayPath: input.path,
+				editType,
+				leftContent: originalContent ?? "",
+				rightContent: newContent,
+			},
+			mayShow,
+		)
 	}
 
-	private async openPatchPreview(toolCallId: string, input: ApplyPatchInput): Promise<void> {
+	private async openPatchPreview(
+		toolCallId: string,
+		input: ApplyPatchInput,
+		cwd: string,
+		mayShow: () => boolean,
+		validatePath?: (filePath: string) => void,
+	): Promise<void> {
 		if (typeof input?.input !== "string" || input.input.length === 0) {
 			return
 		}
-		const cwd = await this.options.getCwd()
-		const { changes } = await computePatchChanges(input.input, cwd)
+		const { changes } = await computePatchChanges(input.input, cwd, { validatePath })
 		// Preview the first file the patch creates or updates. Multi-file patches are
 		// uncommon; any remaining files apply without a preview.
 		const first = Object.entries(changes).find(
@@ -287,14 +378,19 @@ export class SdkDiffEditCoordinator {
 			return
 		}
 		const [filePath, change] = first
-		await this.openPreview(toolCallId, {
-			absolutePath: resolveEditPath(cwd, filePath),
-			revealPath: resolveEditPath(cwd, change.movePath ?? filePath),
-			displayPath: filePath,
-			editType: change.type === PatchActionType.ADD ? "create" : "modify",
-			leftContent: change.oldContent ?? "",
-			rightContent: change.newContent ?? "",
-		})
+		await this.openPreview(
+			toolCallId,
+			{
+				absolutePath: resolveEditPath(cwd, filePath),
+				revealPath: resolveEditPath(cwd, change.movePath ?? filePath),
+				where: await this.elsewhereLabel(cwd),
+				displayPath: filePath,
+				editType: change.type === PatchActionType.ADD ? "create" : "modify",
+				leftContent: change.oldContent ?? "",
+				rightContent: change.newContent ?? "",
+			},
+			mayShow,
+		)
 	}
 
 	private async openPreview(
@@ -302,12 +398,16 @@ export class SdkDiffEditCoordinator {
 		content: {
 			absolutePath: string
 			revealPath?: string
+			/** Set when the edit lands outside this window's workspace, e.g. "worktree hello-4cdbc570f5". */
+			where?: string
 			displayPath: string
 			editType: "create" | "modify"
 			leftContent: string
 			rightContent: string
 		},
+		mayShow: () => boolean,
 	): Promise<void> {
+		if (!mayShow()) return
 		// A newer preview for the same file supersedes an older pending one (approvals
 		// resolve sequentially, so the older edit is already decided — its executor only
 		// needs the session entry, not the tab).
@@ -323,8 +423,9 @@ export class SdkDiffEditCoordinator {
 			}
 		}
 
+		if (!mayShow()) return
 		const preview = this.createPreview()
-		const fileName = path.basename(content.absolutePath)
+		const fileName = path.basename(content.absolutePath) + (content.where ? ` (${content.where})` : "")
 		const title =
 			content.editType === "create"
 				? `${fileName}: New File (Preview)`
@@ -355,11 +456,22 @@ export class SdkDiffEditCoordinator {
 			void opened.catch(() => {}).finally(() => preview.close().catch(() => {}))
 			throw failure
 		}
+		if (!mayShow()) {
+			await preview.close()
+			return
+		}
 		this.sessions.set(toolCallId, {
 			preview,
 			absolutePath: content.absolutePath,
 			revealPath: content.revealPath ?? content.absolutePath,
 		})
+	}
+
+	/** "worktree <folder>" when cwd isn't this window's workspace folder; undefined otherwise. */
+	private async elsewhereLabel(cwd: string): Promise<string | undefined> {
+		const root = await this.options.getWorkspaceRoot?.().catch(() => undefined)
+		if (!root || path.resolve(root) === path.resolve(cwd)) return undefined
+		return `worktree ${path.basename(cwd)}`
 	}
 
 	private createPreview(): EditPreview {
@@ -403,8 +515,11 @@ export function computeNewEditorContent(
 				`Invalid insert_line: ${input.insert_line}. insert_line must be a positive one-based boundary line in the range 1-${maxBoundaryLine}. Use ${maxBoundaryLine} to append at EOF.`,
 			)
 		}
-		lines.splice(input.insert_line - 1, 0, ...input.new_text.split(/\r\n|\n/))
-		return lines.join(eol)
+		const boundary = input.insert_line - 1
+		return lines
+			.slice(0, boundary)
+			.concat(input.new_text.split(/\r\n|\n/), lines.slice(boundary))
+			.join(eol)
 	}
 
 	if (editType === "create") {

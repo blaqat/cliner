@@ -11,6 +11,7 @@ const OptionButton = styled.button<{ $isSelected?: boolean; $isNotSelectable?: b
 	border: 1px solid var(--vscode-editorGroup-border);
 	border-radius: 2px;
 	cursor: ${(props) => (props.$isNotSelectable ? "default" : "pointer")};
+	opacity: ${(props) => (props.$isNotSelectable && !props.$isSelected ? 0.6 : 1)};
 	text-align: left;
 	font-size: 12px;
 
@@ -29,11 +30,21 @@ export const OptionsButtons = ({
 	selected,
 	isActive,
 	inputValue,
+	decisionId,
+	taskId,
+	onPick,
 }: {
 	options?: string[]
 	selected?: string
 	isActive?: boolean
 	inputValue?: string
+	decisionId?: string
+	taskId?: string
+	/**
+	 * Sends the pick itself, with the composer's whole draft (an automation thread's runner keeps the
+	 * option, the text and the attachments apart). Without it, the option and typed text go as one answer.
+	 */
+	onPick?: (option: string, decisionId?: string) => Promise<void>
 }) => {
 	const optionItems = options ?? []
 	const optionsKey = optionItems.join("\u0000")
@@ -76,9 +87,16 @@ export const OptionsButtons = ({
 						}
 						setOptimisticSelection({ key: optimisticSelectionKey, option })
 						try {
+							if (onPick) {
+								await onPick(option, decisionId)
+								return
+							}
 							await TaskServiceClient.askResponse(
 								AskResponseRequest.create({
+									decisionId,
+									taskId,
 									responseType: "messageResponse",
+									selectedOption: option,
 									text: option + (inputValue ? `: ${inputValue?.trim()}` : ""),
 									images: [],
 								}),

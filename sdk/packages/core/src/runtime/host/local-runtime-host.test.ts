@@ -612,6 +612,24 @@ describe("LocalRuntimeHost", () => {
 		});
 	});
 
+	it("reads one stored session by id instead of listing them all", async () => {
+		const sessionService = {
+			ensureSessionsDir: vi.fn().mockReturnValue("/tmp/sessions"),
+			getSession: vi.fn().mockResolvedValue(undefined),
+			listSessions: vi.fn().mockResolvedValue([]),
+			readSessionManifest: vi.fn().mockResolvedValue(undefined),
+		};
+		const manager = new RuntimeHostUnderTest({
+			distinctId,
+			sessionService: sessionService as never,
+		});
+
+		await expect(manager.getSession("sess-missing")).resolves.toBeUndefined();
+
+		expect(sessionService.getSession).toHaveBeenCalledWith("sess-missing");
+		expect(sessionService.listSessions).not.toHaveBeenCalled();
+	});
+
 	it("emits session lifecycle telemetry when configured", async () => {
 		const sessionId = "sess-telemetry";
 		const manifest = createManifest(sessionId);
@@ -1601,6 +1619,73 @@ describe("LocalRuntimeHost", () => {
 			sessionService.createRootSessionWithArtifacts,
 		).not.toHaveBeenCalled();
 		expect(sessionService.persistSessionMessages).not.toHaveBeenCalled();
+	});
+
+	it("keeps a metadata update on a session not written yet, and writes it with the session", async () => {
+		const sessionId = "sess-lazy-metadata";
+		const manifest = createManifest(sessionId);
+		const sessionService = {
+			ensureSessionsDir: vi.fn().mockReturnValue("/tmp/sessions"),
+			createRootSessionWithArtifacts: vi.fn().mockResolvedValue({
+				manifestPath: "/tmp/manifest.json",
+				messagesPath: "/tmp/messages.json",
+				manifest,
+			}),
+			persistSessionMessages: vi.fn(),
+			updateSession: vi.fn().mockResolvedValue({ updated: true }),
+			updateSessionStatus: vi.fn().mockResolvedValue({ updated: true }),
+			writeSessionManifest: vi.fn(),
+			listSessions: vi.fn().mockResolvedValue([]),
+			deleteSession: vi.fn().mockResolvedValue({ deleted: true }),
+		};
+		const runtimeBuilder = {
+			build: vi.fn().mockReturnValue({
+				tools: [],
+				teamRuntime: undefined,
+				teamRestoredFromPersistence: false,
+				shutdown: vi.fn(),
+			}),
+		};
+		const agent = {
+			run: vi.fn().mockResolvedValue(createResult()),
+			continue: vi.fn().mockResolvedValue(createResult()),
+			getMessages: vi.fn().mockReturnValue([]),
+			getAgentId: vi.fn().mockReturnValue("agent-root-1"),
+			getConversationId: vi.fn().mockReturnValue("conv-root-1"),
+			abort: vi.fn(),
+			subscribeEvents: vi.fn().mockReturnValue(() => {}),
+			canStartRun: vi.fn().mockReturnValue(true),
+			shutdown: vi.fn().mockResolvedValue(undefined),
+		};
+		const manager = new RuntimeHostUnderTest({
+			distinctId,
+			sessionService: sessionService as never,
+			runtimeBuilder: runtimeBuilder as never,
+			createAgent: () => agent as never,
+		});
+
+		await manager.startSession(
+			normalizeStartInput({
+				config: createConfig({ sessionId }),
+				interactive: true,
+			}),
+		);
+
+		// Before the first prompt there's no row: the update is kept, not refused.
+		await expect(
+			manager.updateSession(sessionId, { metadata: { lastLine: "kept" } }),
+		).resolves.toEqual({ updated: true });
+		expect(sessionService.updateSession).not.toHaveBeenCalled();
+		expect((await manager.getSession(sessionId))?.metadata).toMatchObject({
+			lastLine: "kept",
+		});
+
+		await manager.runTurn({ sessionId, prompt: "hello" });
+		expect(sessionService.createRootSessionWithArtifacts).toHaveBeenCalledWith(
+			expect.objectContaining({
+				metadata: expect.objectContaining({ lastLine: "kept" }),
+			}),
+		);
 	});
 
 	it("readLiveSessionMessages serves in-memory messages for resident sessions before persistence", async () => {
@@ -8641,4 +8726,107 @@ describe("LocalRuntimeHost", () => {
 			expect(agent.abort).toHaveBeenCalledTimes(1);
 		});
 	});
+});
+
+it.each([
+	"parent",
+	"old.child.grandchild",
+])("restores agent ownership from stored lineage: %s", async (parentAgentId) => {
+	const sessionId = "sess-team-resume";
+	const manifest = createManifest(sessionId);
+	const sessionService = {
+		ensureSessionsDir: vi.fn().mockReturnValue("/tmp/sessions"),
+		createRootSessionWithArtifacts: vi.fn().mockResolvedValue({
+			manifestPath: "/tmp/manifest.json",
+			messagesPath: "/tmp/messages.json",
+			manifest,
+		}),
+		persistSessionMessages: vi.fn(),
+		updateSessionStatus: vi.fn().mockResolvedValue({
+			updated: true,
+			endedAt: "2026-01-01T00:00:05.000Z",
+		}),
+		writeSessionManifest: vi.fn(),
+		listSessions: vi.fn().mockResolvedValue([
+			{
+				sessionId,
+				source: SessionSource.CLI,
+				pid: process.pid,
+				startedAt: "2026-01-01T00:00:00.000Z",
+				endedAt: null,
+				exitCode: null,
+				status: "running",
+				statusLock: 0,
+				interactive: true,
+				provider: "mock-provider",
+				model: "mock-model",
+				cwd: "/tmp/project",
+				workspaceRoot: "/tmp/project",
+				teamName: "persisted-team",
+				enableTools: true,
+				enableSpawn: true,
+				enableTeams: true,
+				parentSessionId: "root",
+				parentAgentId,
+				agentId: null,
+				conversationId: null,
+				isSubagent: true,
+				prompt: null,
+				metadata: null,
+				messagesPath: "/tmp/messages.json",
+				updatedAt: "2026-01-01T00:00:00.000Z",
+			},
+		]),
+		deleteSession: vi.fn().mockResolvedValue({ deleted: true }),
+	};
+	const runtimeBuilder = {
+		build: vi.fn().mockReturnValue({
+			tools: [],
+			teamRuntime: {
+				getTeamId: vi.fn().mockReturnValue("team_persisted-team"),
+				getTeamName: vi.fn().mockReturnValue("persisted-team"),
+			},
+			teamRestoredFromPersistence: true,
+			shutdown: vi.fn(),
+		}),
+	};
+	const agent = {
+		run: vi.fn().mockResolvedValue(createResult()),
+		continue: vi.fn().mockResolvedValue(createResult()),
+		getMessages: vi.fn().mockReturnValue([]),
+		getAgentId: vi.fn().mockReturnValue("agent-root-1"),
+		getConversationId: vi.fn().mockReturnValue("conv-root-1"),
+		abort: vi.fn(),
+		subscribeEvents: vi.fn().mockReturnValue(() => {}),
+		canStartRun: vi.fn().mockReturnValue(true),
+		shutdown: vi.fn().mockResolvedValue(undefined),
+	};
+	const createAgent = vi.fn(() => agent as never);
+	const manager = new RuntimeHostUnderTest({
+		distinctId,
+		sessionService: sessionService as never,
+		runtimeBuilder: runtimeBuilder as never,
+		createAgent,
+	});
+
+	await manager.startSession(
+		normalizeStartInput({
+			config: createConfig({ sessionId, teamName: undefined }),
+		}),
+	);
+
+	expect(runtimeBuilder.build).toHaveBeenCalledWith(
+		expect.objectContaining({
+			config: expect.objectContaining({
+				sessionId,
+				parentAgentId,
+				enableSpawnAgent: false,
+				enableAgentTeams: false,
+			}),
+		}),
+	);
+	expect(sessionService.createRootSessionWithArtifacts).not.toHaveBeenCalled();
+	expect(createAgent).toHaveBeenCalledWith(
+		expect.objectContaining({ parentAgentId }),
+	);
 });

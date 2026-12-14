@@ -1,13 +1,17 @@
+import { updateWebviewFocus } from "@core/controller/ui/setPaneCommandsAvailable"
 import { sendShowWebviewEvent } from "@core/controller/ui/subscribeToShowWebview"
+import { sendWindowFocusEvent } from "@core/controller/ui/subscribeToWindowFocus"
 import { WebviewProvider } from "@core/webview"
 import * as vscode from "vscode"
 import { handleGrpcRequest, handleGrpcRequestCancel } from "@/core/controller/grpc-handler"
+import { endWebviewDocument, noteWebviewDocument } from "@/core/controller/webview-streams"
 import { HostProvider } from "@/hosts/host-provider"
 import { ExtensionRegistryInfo } from "@/registry"
 import { telemetryService } from "@/services/telemetry"
 import type { ExtensionMessage } from "@/shared/ExtensionMessage"
 import { Logger } from "@/shared/services/Logger"
 import { WebviewMessage } from "@/shared/WebviewMessage"
+import { encodeVscodeStateMessage } from "@/shared/webview-state-payload"
 
 /*
 https://github.com/microsoft/vscode-webview-ui-toolkit-samples/blob/main/default/weather-webview/src/providers/WeatherViewProvider.ts
@@ -90,11 +94,35 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 					telemetryService.capturePanelOpened("sidebar_visible")
 					// View becoming visible should not steal editor focus.
 					await sendShowWebviewEvent(true)
+				} else {
+					// A hidden view can't hold focus, and its webview may never post the blur.
+					updateWebviewFocus(this.controller, false)
 				}
 			},
 			null,
 			this.disposables,
 		)
+
+		void sendWindowFocusEvent(vscode.window.state.focused)
+		vscode.window.onDidChangeWindowState(
+			(state) => {
+				void sendWindowFocusEvent(state.focused)
+				if (!state.focused) return
+				void this.controller.refreshCurrentBranch().catch(() => {})
+				// Another window may have stashed or removed prompts meanwhile.
+				if (this.controller.stateManager.refreshPromptStash()) void this.controller.postStateToWebview()
+			},
+			null,
+			this.disposables,
+		)
+		vscode.workspace.onDidChangeWorkspaceFolders(
+			() => {
+				void this.controller.refreshCurrentBranch().catch(() => {})
+			},
+			null,
+			this.disposables,
+		)
+		void this.controller.refreshCurrentBranch().catch(() => {})
 
 		// Listen for when the view is disposed. This happens when the user moves the
 		// view between the primary and secondary sidebars: VS Code destroys the old
@@ -174,7 +202,10 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 		switch (message.type) {
 			case "grpc_request": {
 				if (message.grpc_request) {
-					await handleGrpcRequest(this.controller, postMessageToWebview, message.grpc_request)
+					// A reloaded document's first request ends the streams its predecessor left open.
+					const ended = noteWebviewDocument(this, message.grpc_request.client_id)
+					if (ended) Logger.log(`[VscodeWebviewProvider] Webview reloaded: ended ${ended} streams of the old document`)
+					await handleGrpcRequest(this.controller, postMessageToWebview, message.grpc_request, this)
 				}
 				break
 			}
@@ -197,7 +228,7 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 	 * @returns A thenable that resolves to a boolean indicating success, or undefined if the webview is not available
 	 */
 	private async postMessageToWebview(message: ExtensionMessage): Promise<boolean | undefined> {
-		return this.webview?.webview.postMessage(message)
+		return this.webview?.webview.postMessage(encodeVscodeStateMessage(message))
 	}
 
 	/**
@@ -215,6 +246,9 @@ export class VscodeWebviewProvider extends WebviewProvider implements vscode.Web
 			}
 		}
 		this.webview = undefined
+		// The view's document is gone with it: end the streams it opened.
+		endWebviewDocument(this)
+		updateWebviewFocus(this.controller, false)
 	}
 
 	override async dispose() {

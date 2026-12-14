@@ -2,7 +2,7 @@ import type { SessionBackend } from "./session-record";
 
 type AnyMethod = (...args: unknown[]) => unknown;
 
-function getMethod(backend: SessionBackend, method: string): AnyMethod | null {
+export function getMethod(backend: SessionBackend, method: string): AnyMethod | null {
 	const callable = (backend as unknown as Record<string, unknown>)[method];
 	return typeof callable === "function" ? (callable as AnyMethod) : null;
 }

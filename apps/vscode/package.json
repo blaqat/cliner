@@ -130,31 +130,43 @@
 			{
 				"command": "cline.plusButtonClicked",
 				"title": "New Task",
+				"category": "Cline",
 				"icon": "$(add)"
 			},
 			{
 				"command": "cline.mcpButtonClicked",
 				"title": "MCP Servers",
+				"category": "Cline",
 				"icon": "$(server)"
+			},
+			{
+				"command": "cline.rulesButtonClicked",
+				"title": "Rules & Workflows",
+				"category": "Cline",
+				"icon": "$(book)"
 			},
 			{
 				"command": "cline.marketplaceButtonClicked",
 				"title": "Customize",
+				"category": "Cline",
 				"icon": "$(wrench)"
 			},
 			{
 				"command": "cline.historyButtonClicked",
 				"title": "History",
+				"category": "Cline",
 				"icon": "$(history)"
 			},
 			{
 				"command": "cline.accountButtonClicked",
 				"title": "Account",
+				"category": "Cline",
 				"icon": "$(account)"
 			},
 			{
 				"command": "cline.settingsButtonClicked",
 				"title": "Settings",
+				"category": "Cline",
 				"icon": "$(settings-gear)"
 			},
 			{
@@ -225,8 +237,41 @@
 				"icon": "$(lightbulb)"
 			},
 			{
+				"command": "cline.splitPaneRight",
+				"title": "Split Pane Right",
+				"category": "Cline",
+				"icon": "$(split-horizontal)"
+			},
+			{
+				"command": "cline.splitPaneDown",
+				"title": "Split Pane Down",
+				"category": "Cline",
+				"icon": "$(split-vertical)"
+			},
+			{
+				"command": "cline.closePane",
+				"title": "Close Pane",
+				"category": "Cline",
+				"icon": "$(close)"
+			},
+			{
+				"command": "cline.focusNextPane",
+				"title": "Focus Next Pane",
+				"category": "Cline"
+			},
+			{
+				"command": "cline.focusPreviousPane",
+				"title": "Focus Previous Pane",
+				"category": "Cline"
+			},
+			{
 				"command": "cline.openWalkthrough",
 				"title": "Open Walkthrough",
+				"category": "Cline"
+			},
+			{
+				"command": "cline.addSkillset",
+				"title": "Import skillset…",
 				"category": "Cline"
 			}
 		],
@@ -250,6 +295,48 @@
 				"win": "ctrl+'",
 				"linux": "ctrl+'",
 				"when": "!editorHasSelection"
+			},
+			{
+				"command": "cline.searchShortcut",
+				"key": "ctrl+k",
+				"mac": "cmd+k",
+				"when": "cline.webviewFocused"
+			},
+			{
+				"command": "cline.stashShortcut",
+				"key": "ctrl+s",
+				"mac": "cmd+s",
+				"when": "cline.webviewFocused"
+			},
+			{
+				"command": "cline.splitPaneRight",
+				"key": "ctrl+\\",
+				"mac": "cmd+\\",
+				"when": "cline.webviewFocused && cline.paneCommand.splitRight"
+			},
+			{
+				"command": "cline.splitPaneDown",
+				"key": "ctrl+alt+\\",
+				"mac": "cmd+alt+\\",
+				"when": "cline.webviewFocused && cline.paneCommand.splitDown"
+			},
+			{
+				"command": "cline.closePane",
+				"key": "ctrl+alt+w",
+				"mac": "cmd+alt+w",
+				"when": "cline.webviewFocused && cline.paneCommand.closePane"
+			},
+			{
+				"command": "cline.focusNextPane",
+				"key": "ctrl+alt+right",
+				"mac": "cmd+alt+right",
+				"when": "cline.webviewFocused && cline.paneCommand.focusNextPane"
+			},
+			{
+				"command": "cline.focusPreviousPane",
+				"key": "ctrl+alt+left",
+				"mac": "cmd+alt+left",
+				"when": "cline.webviewFocused && cline.paneCommand.focusPreviousPane"
 			}
 		],
 		"menus": {
@@ -257,26 +344,36 @@
 				{
 					"command": "cline.plusButtonClicked",
 					"group": "navigation@1",
-					"when": "view == claude-dev.SidebarProvider"
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.newTask"
+				},
+				{
+					"command": "cline.mcpButtonClicked",
+					"group": "navigation@2",
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.mcp"
+				},
+				{
+					"command": "cline.rulesButtonClicked",
+					"group": "navigation@3",
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.rules"
 				},
 				{
 					"command": "cline.marketplaceButtonClicked",
-					"group": "navigation@2",
-					"when": "view == claude-dev.SidebarProvider"
+					"group": "navigation@4",
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.customize"
 				},
 				{
 					"command": "cline.historyButtonClicked",
-					"group": "navigation@3",
-					"when": "view == claude-dev.SidebarProvider"
+					"group": "navigation@5",
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.history"
 				},
 				{
 					"command": "cline.accountButtonClicked",
-					"group": "navigation@5",
-					"when": "view == claude-dev.SidebarProvider"
+					"group": "navigation@6",
+					"when": "view == claude-dev.SidebarProvider && !cline.topBarHidden.account"
 				},
 				{
 					"command": "cline.settingsButtonClicked",
-					"group": "navigation@6",
+					"group": "navigation@7",
 					"when": "view == claude-dev.SidebarProvider"
 				}
 			],
@@ -332,6 +429,26 @@
 				{
 					"command": "cline.abortGitCommitMessage",
 					"when": "config.git.enabled && cline.isGeneratingCommit"
+				},
+				{
+					"command": "cline.splitPaneRight",
+					"when": "cline.paneCommand.splitRight"
+				},
+				{
+					"command": "cline.splitPaneDown",
+					"when": "cline.paneCommand.splitDown"
+				},
+				{
+					"command": "cline.closePane",
+					"when": "cline.paneCommand.closePane"
+				},
+				{
+					"command": "cline.focusNextPane",
+					"when": "cline.paneCommand.focusNextPane"
+				},
+				{
+					"command": "cline.focusPreviousPane",
+					"when": "cline.paneCommand.focusPreviousPane"
 				}
 			]
 		},
@@ -342,6 +459,7 @@
 	},
 	"scripts": {
 		"vscode:prepublish": "bun run package",
+		"package:fork": "node scripts/package-fork.mjs",
 		"compile": "bun run check-types && bun run lint && bun esbuild.mjs",
 		"compile-standalone": "bun run check-types && bun run lint && bun esbuild.mjs --standalone",
 		"postcompile-standalone": "node scripts/package-standalone.mjs",

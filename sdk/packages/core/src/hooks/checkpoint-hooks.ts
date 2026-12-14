@@ -87,12 +87,14 @@ export interface CheckpointEntry {
 export interface CheckpointMetadata {
 	latest: CheckpointEntry;
 	history: CheckpointEntry[];
+	endHistory?: CheckpointEntry[];
 }
 
 type CreateCheckpointHooksOptions = {
 	cwd: string;
 	sessionId: string;
 	logger?: BasicLogger;
+	captureEnd?: boolean;
 	readSessionMetadata: () => Promise<Record<string, unknown> | undefined>;
 	writeSessionMetadata: (
 		metadata: Record<string, unknown>,
@@ -150,6 +152,9 @@ function readCheckpointMetadata(
 	return {
 		latest: latest as CheckpointEntry,
 		history,
+		endHistory: Array.isArray(record.endHistory)
+			? record.endHistory
+			: undefined,
 	};
 }
 
@@ -511,6 +516,8 @@ export function createCheckpointHooks(
 	// to undefined — so the durable persisted checkpoint history is what
 	// actually prevents duplicate/overwriting checkpoints.
 	let rootRunMessageStart: number | undefined;
+	let runToFinish: number | undefined;
+	let pendingEnd: Promise<void> | undefined;
 
 	const ensureGitRepository = async (): Promise<boolean> => {
 		// Only cache the positive answer: a cwd that is not a git repo can
@@ -534,6 +541,7 @@ export function createCheckpointHooks(
 
 	const createCheckpoint = async (
 		runCount: number,
+		end = false,
 	): Promise<CheckpointEntry | undefined> => {
 		if (options.createCheckpoint) {
 			return await options.createCheckpoint({
@@ -591,7 +599,7 @@ export function createCheckpointHooks(
 			}
 		};
 
-		const message = `${CHECKPOINT_STASH_MESSAGE_PREFIX}${options.sessionId} run=${runCount}`;
+		const message = `${CHECKPOINT_STASH_MESSAGE_PREFIX}${options.sessionId} run=${runCount}${end ? " end" : ""}`;
 		let ref = "";
 		try {
 			ref =
@@ -605,6 +613,10 @@ export function createCheckpointHooks(
 				options.logger,
 				`Checkpoint snapshot failed after ${Date.now() - startedAt}ms: ${error instanceof Error ? error.message : String(error)}`,
 			);
+			if (end) {
+				captureSnapshot("skipped");
+				return undefined;
+			}
 			const fallback = await createHeadCheckpoint(
 				"Checkpoint HEAD fallback failed",
 			);
@@ -627,7 +639,7 @@ export function createCheckpointHooks(
 		// ref path keeps the object reachable (GC-safe) without surfacing
 		// it to the user.  The raw SHA already works with `git stash apply`
 		// on the restore path, so no restore-side changes are needed.
-		const privateRef = `refs/cline/checkpoints/${options.sessionId}/${runCount}`;
+		const privateRef = `refs/cline/checkpoints/${options.sessionId}/${end ? "ends/" : ""}${runCount}`;
 		try {
 			await runGit(options.cwd, ["update-ref", privateRef, ref]);
 		} catch (error) {
@@ -650,8 +662,11 @@ export function createCheckpointHooks(
 
 	return {
 		beforeRun: async ({ snapshot }) => {
+			// Keep checkpoint metadata writes in order: the last run's end snapshot lands first.
+			await pendingEnd;
 			if (snapshot.parentAgentId == null) {
 				rootRunMessageStart = snapshot.messages.length;
+				runToFinish = undefined;
 			}
 			return undefined;
 		},
@@ -687,13 +702,24 @@ export function createCheckpointHooks(
 			const alreadyCheckpointed =
 				existing?.history.some((entry) => entry.runCount === runCount) ?? false;
 			if (!introducedUserRun && alreadyCheckpointed) {
+				if (options.captureEnd && !options.createCheckpoint) {
+					runToFinish = runCount;
+				}
 				return undefined;
 			}
 			const entry = await createCheckpoint(runCount);
 			if (!entry) {
 				return undefined;
 			}
-			if (existing?.latest.ref === entry.ref) {
+			if (options.captureEnd && !options.createCheckpoint) {
+				runToFinish = runCount;
+			}
+			const endHistory = existing?.endHistory?.filter(
+				(candidate) => candidate.runCount < runCount,
+			);
+			const hasStaleEnd =
+				(existing?.endHistory?.length ?? 0) !== (endHistory?.length ?? 0);
+			if (existing?.latest.ref === entry.ref && !hasStaleEnd) {
 				return undefined;
 			}
 			const history = upsertCheckpointHistory(existing?.history ?? [], entry);
@@ -702,9 +728,43 @@ export function createCheckpointHooks(
 				checkpoint: {
 					latest: entry,
 					history,
+					...(endHistory?.length ? { endHistory } : {}),
 				} satisfies CheckpointMetadata,
 			});
 			return undefined;
 		},
+		afterRun: async ({ snapshot }) => {
+			if (snapshot.parentAgentId != null || runToFinish === undefined) return;
+			const runCount = runToFinish;
+			runToFinish = undefined;
+			// The run is done; its end snapshot is git work (slow on Windows), so it's saved in the
+			// background rather than holding the reply's finish. The next run waits for it first.
+			pendingEnd = saveEnd(runCount);
+		},
 	};
+
+	async function saveEnd(runCount: number): Promise<void> {
+		try {
+			const entry = await createCheckpoint(runCount, true);
+			if (!entry) return;
+			const metadata = await options.readSessionMetadata();
+			const checkpoint = readCheckpointMetadata(metadata);
+			if (!checkpoint) return;
+			await options.writeSessionMetadata({
+				...metadata,
+				checkpoint: {
+					...checkpoint,
+					endHistory: upsertCheckpointHistory(
+						checkpoint.endHistory ?? [],
+						entry,
+					),
+				} satisfies CheckpointMetadata,
+			});
+		} catch (error) {
+			warn(
+				options.logger,
+				`Could not save end-of-run checkpoint: ${String(error)}`,
+			);
+		}
+	}
 }

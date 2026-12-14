@@ -1,4 +1,5 @@
 import type { ClineMessage } from "@shared/ExtensionMessage"
+import type { TranscriptWindowState } from "@shared/transcript-window"
 import { describe, expect, it } from "vitest"
 import { applyMessage, applyStateSnapshot, applyTurnState, createReplicaState, type ReplicaState } from "./messageReducer"
 
@@ -263,5 +264,44 @@ describe("messageReducer — deterministic", () => {
 			expect(texts(s)).toEqual(["new task", "starting", "failed", "retry offered"])
 			expect(s.turnState).toEqual({ phase: "error", seq: 12 })
 		})
+	})
+})
+
+describe("paged transcript replica", () => {
+	const window: TranscriptWindowState = {
+		threadId: "thread",
+		start: 3,
+		beforeTs: 6,
+		nextCount: 2,
+		earlierIds: [15, 3],
+		earlierTurns: [],
+		earlierUsage: [],
+		earlierSubagents: [],
+		earlierAutomationOutputs: 0,
+		earlierHasCompletion: false,
+		earlierHasSubagentReport: false,
+	}
+
+	it("ignores updates to omitted ids and allows new live rows", () => {
+		const initial = applyStateSnapshot(createReplicaState(), [msg(1, 1, 2), msg(6, 6, 2)], 2, 10, undefined, window)
+		expect(applyMessage(initial, msg(15, 11, 2))).toBe(initial)
+		expect(tsList(applyMessage(initial, msg(7, 12, 2)))).toEqual([1, 6, 7])
+	})
+
+	it("prepends in transcript order without losing a fresher live partial", () => {
+		const initial = applyStateSnapshot(createReplicaState(), [msg(1, 1, 2), msg(6, 6, 2)], 2, 10, undefined, window)
+		const live = applyMessage(applyMessage(initial, msg(6, 13, 2, true, "Streaming")), msg(20, 14, 2))
+		const expanded = applyStateSnapshot(
+			live,
+			[msg(15, 3, 2), msg(3, 4, 2), msg(6, 11, 2)],
+			2,
+			12,
+			undefined,
+			{ ...window, start: 1, earlierIds: [] },
+			[1, 15, 3, 6],
+		)
+		expect(tsList(expanded)).toEqual([1, 15, 3, 6, 20])
+		expect(expanded.messages[3].text).toBe("Streaming")
+		expect(applyStateSnapshot(expanded, [msg(4, 1, 1)], 1, 19, undefined, window)).toBe(expanded)
 	})
 })

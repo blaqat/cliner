@@ -1,6 +1,8 @@
+import type { ComposerProvenance } from "@shared/composer-provenance"
 import type { ClineMessage, TurnPhase } from "@shared/ExtensionMessage"
 import type { HistoryItem } from "@shared/HistoryItem"
 import { Logger } from "@/shared/services/Logger"
+import { openedTranscript } from "./opened-transcript"
 import type { SdkInteractionCoordinator } from "./sdk-interaction-coordinator"
 import type { SdkMessageCoordinator } from "./sdk-message-coordinator"
 import { isAbortError, type SdkSessionLifecycle } from "./sdk-session-lifecycle"
@@ -15,9 +17,15 @@ export interface SdkTaskControlCoordinatorOptions {
 	taskHistory: SdkTaskHistory
 	getTask: () => TaskProxy | undefined
 	setTask: (task: TaskProxy | undefined) => void
-	onAskResponse: (text?: string, images?: string[], files?: string[]) => Promise<void>
+	onAskResponse: (
+		text?: string,
+		images?: string[],
+		files?: string[],
+		decisionId?: string,
+		provenance?: ComposerProvenance,
+	) => Promise<void>
 	resetMessageTranslator: () => void
-	postStateToWebview: () => Promise<void>
+	postStateToWebview: (immediate?: boolean) => Promise<void>
 	rebuilds: Pick<SdkSessionRebuildScheduler, "runTaskTransition">
 	/**
 	 * Drops the StateManager's task-scoped settings overlay (persisting pending
@@ -44,6 +52,23 @@ export interface SdkTaskControlCoordinatorOptions {
 	 * suppresses its remaining DISPLAY output (usage is still accounted).
 	 */
 	raiseCancelFence?: () => void
+	focusLiveTask?: (taskId: string, historyItem?: HistoryItem) => boolean
+	refreshLiveTask?: (taskId: string) => Promise<void>
+	/**
+	 * Returns a displayable HistoryItem for a session that is still live but has
+	 * no persisted history record yet. A just-started task only reaches the
+	 * history listing once Core persists the first send, so without this the
+	 * inbox drops a backgrounded brand-new chat and it cannot be reopened.
+	 */
+	getLiveTaskItem?: (taskId: string) => HistoryItem | undefined
+	setTaskMode?: (mode: "plan" | "act") => void
+	/**
+	 * Restores the task's last-used saved-configuration selection (profile +
+	 * reasoning effort per mode) into the global per-mode keys so the composer
+	 * shows what this chat runs on. Must not notify provider-change rebuilds:
+	 * running sessions keep their own pinned selection.
+	 */
+	applyTaskApiSelection?: (historyItem: HistoryItem, mode?: "plan" | "act") => void
 }
 
 export class SdkTaskControlCoordinator {
@@ -54,6 +79,11 @@ export class SdkTaskControlCoordinator {
 	 * the next fence check so the user's latest selection always wins.
 	 */
 	private taskViewGeneration = 0
+	private openingTasks = 0
+
+	get isOpeningTask(): boolean {
+		return this.openingTasks > 0
+	}
 
 	constructor(private readonly options: SdkTaskControlCoordinatorOptions) {}
 
@@ -76,8 +106,10 @@ export class SdkTaskControlCoordinator {
 		await this.cancelTask()
 	}
 
-	async cancelTask(): Promise<void> {
+	async cancelTask(appendResume = true, interject?: { text: string; images?: string[]; files?: string[] }): Promise<void> {
 		this.options.interactions.clearPending("Task cancelled")
+		// Clearing approvals resumes their promises and can project streaming. Cancellation wins.
+		this.options.setTurnPhase?.("resumable")
 
 		const activeSession = this.options.sessions.getActiveSession()
 		if (!activeSession) {
@@ -94,7 +126,21 @@ export class SdkTaskControlCoordinator {
 		// the new epoch.
 		this.options.raiseCancelFence?.()
 
+		if (interject) {
+			this.options.sessions.fireAndForgetSend(
+				sdkHost,
+				sessionId,
+				interject.text,
+				interject.images,
+				interject.files,
+				"interject",
+			)
+			return
+		}
+
+		const wasRunning = activeSession.isRunning
 		try {
+			this.options.sessions.cancelHeldSends(sessionId)
 			await sdkHost.abort(sessionId)
 		} catch (error) {
 			if (!isAbortError(error)) {
@@ -105,6 +151,13 @@ export class SdkTaskControlCoordinator {
 		}
 
 		this.options.sessions.setRunning(false)
+		// setRunning(false) persists "done", and the SDK record only says "idle" after an abort.
+		// Persist the interruption so a reopened thread offers Resume instead of treating the
+		// partial response as a finished turn (see lastTurnCompleted).
+		if (wasRunning)
+			void this.options.taskHistory
+				.saveThreadStatus(sessionId, "stopped")
+				.catch((error) => Logger.warn("[SdkController] Failed to persist stopped thread status", error))
 
 		const resumeMessage: ClineMessage = {
 			ts: Date.now(),
@@ -113,7 +166,8 @@ export class SdkTaskControlCoordinator {
 			text: "",
 			partial: false,
 		}
-		this.options.messages.appendAndEmit([resumeMessage], { type: "status", payload: { sessionId, status: "cancelled" } })
+		if (appendResume)
+			this.options.messages.appendAndEmit([resumeMessage], { type: "status", payload: { sessionId, status: "cancelled" } })
 
 		await this.options.postStateToWebview()
 		Logger.log(`[SdkController] Task cancelled: ${sessionId}`)
@@ -130,25 +184,24 @@ export class SdkTaskControlCoordinator {
 		// after the user cleared the view (e.g. clicked New Task).
 		const generation = ++this.taskViewGeneration
 		const isSuperseded = () => generation !== this.taskViewGeneration
-		this.options.interactions.clearPending("Task cleared")
+		const activeSession = this.options.sessions.getActiveSession()
+		if (activeSession) this.options.sessions.cancelHeldSends(activeSession.sessionId)
 		await this.options.rebuilds.runTaskTransition(async () => {
 			if (generation !== this.taskViewGeneration) {
 				return
 			}
 
-			await this.options.sessions.endActiveSession("clearTask")
+			this.options.sessions.focusSession()
 
 			const task = this.options.getTask()
 			if (task) {
 				// SDK session persistence owns conversation history. Do not write classic
 				// ui_messages.json here; history viewing reloads from SDK readMessages().
 				this.options.messages.cancelPendingSave()
-				task.messageStateHandler.clear()
 				this.options.setTask(undefined)
 			}
 
 			await this.options.clearTaskSettings()
-			this.options.resetMessageTranslator()
 		})
 		return isSuperseded
 	}
@@ -167,6 +220,16 @@ export class SdkTaskControlCoordinator {
 	 * skips mutating the task view.
 	 */
 	async showTaskWithId(taskId: string): Promise<HistoryItem | undefined> {
+		this.openingTasks++
+		try {
+			return await this.openTask(taskId)
+		} finally {
+			this.openingTasks--
+		}
+	}
+
+	private async openTask(taskId: string): Promise<HistoryItem | undefined> {
+		this.options.sessions.assertTaskAvailable?.(taskId)
 		const generation = ++this.taskViewGeneration
 		const isSuperseded = (): boolean => {
 			if (generation === this.taskViewGeneration) {
@@ -176,158 +239,107 @@ export class SdkTaskControlCoordinator {
 			return true
 		}
 
-		let historyItem: HistoryItem | undefined
+		// A live child already has a transcript and lineage record. History can
+		// lag, or fail while its first checkpoint is being written.
+		let historyItem = this.options.getLiveTaskItem?.(taskId)
 		try {
-			historyItem = await this.options.taskHistory.findHistoryItem(taskId)
+			historyItem ??= await this.options.taskHistory.findHistoryItem(taskId)
 		} catch (error) {
 			Logger.error(`[SdkController] Failed to look up task in history: ${taskId}`, error)
 			return undefined
+		}
+		if (!historyItem) {
+			// A live session can outrun its persisted record (Core only writes the
+			// row when the first send lands). Focusing it through the live path
+			// keeps a backgrounded brand-new chat reopenable from the inbox.
+			historyItem = this.options.getLiveTaskItem?.(taskId)
 		}
 		if (!historyItem) {
 			Logger.error(`[SdkController] Task not found in history: ${taskId}`)
 			return undefined
 		}
 
-		// FENCE: before stopping the active session. A superseded request must
-		// not stop a session that a newer selection just started or resumed.
+		// A superseded request must not change the focus selected by a newer request.
 		if (isSuperseded()) {
 			return historyItem
 		}
 
+		const initialItem = historyItem
 		await this.options.rebuilds.runTaskTransition(async () => {
 			try {
-				// Reject any outstanding approval before tearing down the old session. Approval
-				// resolvers live on the shared interaction coordinator, so ending the session
-				// alone does not discard them; if one leaks across this task switch, the first
-				// message sent in the newly selected task is consumed as the old task's response.
-				this.options.interactions.clearPending("Task switched")
-				if (isSuperseded()) {
-					return
-				}
-
-				// When reopening the task that is currently active, wait for its stop to
-				// land so the persisted session status read below reflects how the last
-				// turn actually ended (completed vs cancelled) instead of a transient
-				// non-terminal status.
-				const activeSession = this.options.sessions.getActiveSession()
-				await this.options.sessions.endActiveSession("showTaskWithId", {
-					awaitStop: activeSession?.sessionId === taskId,
-				})
-
-				// FENCE: everything below mutates the shared task view (clearing the
-				// current task, installing the new proxy, setting the turn phase). If a
-				// newer showTaskWithId/clearTask started while this call awaited I/O,
-				// bail out so the stale request cannot clobber the newer selection.
-				if (isSuperseded()) {
+				if (isSuperseded()) return historyItem
+				await this.options.clearTaskSettings()
+				if (isSuperseded()) return historyItem
+				if (this.options.focusLiveTask?.(taskId, initialItem)) {
+					await this.options.refreshLiveTask?.(taskId)
+					if (isSuperseded()) return historyItem
+					await this.options.postStateToWebview(!(initialItem.isStashed || initialItem.stashedAt))
 					return historyItem
 				}
-
-				const currentTask = this.options.getTask()
-				if (currentTask) {
-					currentTask.messageStateHandler.clear()
-				}
-
-				// The outgoing task's settings overlay must not apply to the newly
-				// opened task (see clearTaskSettings option doc).
-				await this.options.clearTaskSettings()
-
-				this.options.resetMessageTranslator()
-
 				// Load messages before installing the new task proxy so any concurrent
 				// postStateToWebview() caller never sees the new id with empty messages.
-				const isLegacyTask = await this.options.taskHistory.isLegacyTask(taskId)
-				const sessionStatus = isLegacyTask ? undefined : await this.options.taskHistory.getSessionStatus(taskId)
-				const rawMessages = await this.options.taskHistory.getClineMessages(taskId)
-				if (isSuperseded()) {
-					return historyItem
+				const data = await this.options.taskHistory.getTaskOpenData(taskId, initialItem, isSuperseded)
+				if (isSuperseded()) return historyItem
+				if (!data) {
+					historyItem = undefined
+					return undefined
 				}
-				const messages = this.options.messages.finalizeMessagesForSave(rawMessages)
-				const cleanedMessages = isLegacyTask
-					? this.appendLegacyTaskWarningAndResumeMessage(messages)
-					: messages.length > 0
-						? this.appendFreshResumeMessage(messages, sessionStatus)
-						: []
+				historyItem = data.historyItem
+				const { isLegacyTask, sessionStatus, rawMessages, taskMode } = data
+				this.options.sessions.assertTaskAvailable?.(taskId)
+				this.options.sessions.focusSession(taskId)
+				const opened = openedTranscript({
+					rawMessages,
+					isLegacyTask,
+					sessionStatus,
+					historyItem,
+					finalize: (rows) => this.options.messages.finalizeMessagesForSave(rows),
+				})
 
 				const task = createTaskProxy(
 					taskId,
-					(text?: string, images?: string[], files?: string[]) => this.options.onAskResponse(text, images, files),
+					(text?: string, images?: string[], files?: string[], decisionId?: string, provenance?: ComposerProvenance) =>
+						this.options.onAskResponse(text, images, files, decisionId, provenance),
 					() => this.cancelTask(),
 				)
-				if (cleanedMessages.length > 0) {
-					task.messageStateHandler.addMessages(cleanedMessages)
+				if (opened.rows.length > 0) task.messageStateHandler.replaceMessages(opened.rows)
+				if (!historyItem.automation) {
+					if (taskMode) this.options.setTaskMode?.(taskMode)
+					this.options.applyTaskApiSelection?.(historyItem, taskMode)
 				}
 				this.options.setTask(task)
 
-				// Derive the turn phase from the appended resume ask. The webview
-				// renders footer buttons from the authoritative TurnState, so without
+				// The webview renders footer buttons from the authoritative TurnState, so without
 				// this the phase left over from the previous context (often "idle")
 				// hides the Resume button for interrupted/failed sessions.
-				const lastMessage = cleanedMessages.at(-1)
-				if (lastMessage?.type === "ask" && lastMessage.ask === "resume_completed_task") {
-					this.options.setTurnPhase("completed", lastMessage.ts)
-				} else if (lastMessage?.type === "ask" && lastMessage.ask === "resume_task") {
-					this.options.setTurnPhase("resumable", lastMessage.ts)
-				} else {
-					this.options.setTurnPhase("idle")
-				}
+				if (opened.anchorTs === undefined) this.options.setTurnPhase(opened.phase)
+				else this.options.setTurnPhase(opened.phase, opened.anchorTs)
 
-				if (cleanedMessages.length > 0) {
-					Logger.log(`[SdkController] Loaded ${cleanedMessages.length} messages for task: ${taskId}`)
+				if (opened.rows.length > 0) {
+					Logger.log(`[SdkController] Loaded ${opened.rows.length} messages for task: ${taskId}`)
 				} else {
 					Logger.log(`[SdkController] No messages found for task: ${taskId}`)
+				}
+
+				// A newer selection is waiting to run and will post its own state; sending this one would
+				// only delay it.
+				if (isSuperseded()) {
+					return undefined
 				}
 
 				// The final state update below includes the loaded clineMessages. Avoid pushing
 				// each historical message through the partial-message stream one-by-one; for
 				// long tasks that serial loop can dominate history-open latency.
-				await this.options.postStateToWebview()
+				await this.options.postStateToWebview(!(historyItem.isStashed || historyItem.stashedAt))
 				Logger.log(`[SdkController] Showing task: ${taskId}`)
 			} catch (error) {
-				Logger.error("[SdkController] Failed to show task:", error)
+				if (!isSuperseded()) {
+					Logger.error("[SdkController] Failed to show task:", error)
+					throw error
+				}
 			}
 			return undefined
 		})
 		return historyItem
-	}
-
-	private appendFreshResumeMessage(messages: ClineMessage[], sessionStatus?: string): ClineMessage[] {
-		// The persisted session status is the only reliable completion signal:
-		// SDK conversations do not record a completion tool call in the
-		// transcript (a completed turn and a turn interrupted mid-stream both
-		// end with plain assistant text), and history rendering appends a
-		// synthetic trailing ask:"completion_result" either way, so the message
-		// tail cannot be used. When the status is unknown (e.g. a transient
-		// read failure), default to the Resume affordance: resuming a completed
-		// task is harmless, while hiding Resume on an interrupted one is the
-		// data-loss illusion this exists to prevent.
-		const resumeAsk = sessionStatus === "completed" ? "resume_completed_task" : "resume_task"
-		const cleanedMessages = messages.filter((m) => m.ask !== "resume_task" && m.ask !== "resume_completed_task")
-		cleanedMessages.push({
-			ts: Date.now(),
-			type: "ask",
-			ask: resumeAsk,
-			text: "",
-		})
-		return cleanedMessages
-	}
-
-	private appendLegacyTaskWarningAndResumeMessage(messages: ClineMessage[]): ClineMessage[] {
-		const cleanedMessages = messages.filter((m) => m.ask !== "resume_task" && m.ask !== "resume_completed_task")
-		const now = Date.now()
-		cleanedMessages.push(
-			{
-				ts: now,
-				type: "say",
-				say: "text",
-				text: "⚠️ This is a legacy task. It may not work as well because tool names may have changed.",
-			},
-			{
-				ts: now + 1,
-				type: "ask",
-				ask: "resume_task",
-				text: "",
-			},
-		)
-		return cleanedMessages
 	}
 }

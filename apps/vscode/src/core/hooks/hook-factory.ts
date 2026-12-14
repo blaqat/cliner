@@ -8,6 +8,7 @@ import {
 	HookInput,
 	HookModelContext,
 	HookOutput,
+	McpServerStartData,
 	NotificationData,
 	PostToolUseData,
 	PreCompactData,
@@ -21,6 +22,7 @@ import {
 import { getAllHooksDirs, getWindowWorkspaceRoots } from "../storage/disk"
 import { HookExecutionError } from "./HookError"
 import { HookProcess } from "./HookProcess"
+import { hookFileEnabled, hookTypeForName, listHookFiles } from "./utils"
 
 // Hook execution timeout (30 seconds)
 const HOOK_EXECUTION_TIMEOUT_MS = 30000
@@ -99,6 +101,9 @@ function validateHookOutput(output: any): { valid: boolean; error?: string } {
 }
 
 export interface Hooks {
+	McpServerStart: {
+		mcpServerStart: McpServerStartData
+	}
 	PreToolUse: {
 		preToolUse: PreToolUseData
 	}
@@ -142,9 +147,9 @@ type HookName = keyof Hooks
  * hook system.
  */
 export type NamedHookInput<Name extends HookName> = {
-	taskId: string
 	model?: HookModelInputContext
-} & Hooks[Name]
+} & (Name extends "McpServerStart" ? { taskId?: string } : { taskId: string }) &
+	Hooks[Name]
 
 // We look up HookRunner.exec via symbol so that the combined hook runner can call
 // exec on its sub-runners without completing a new set of parameters for each one.
@@ -225,6 +230,7 @@ export abstract class HookRunner<Name extends HookName> {
 			workspaceRoots,
 			userId: getDistinctId(), // Always available: Cline User ID, machine ID, or generated UUID
 			...params,
+			taskId: params.taskId ?? "",
 			model,
 		}
 	}
@@ -466,6 +472,11 @@ class StdioHookRunner<Name extends HookName> extends HookRunner<Name> {
 				}
 			}
 
+			// MCP preparation must fail on every non-zero exit, even with valid JSON.
+			if (this.hookName === "McpServerStart" && exitCode !== 0) {
+				throw HookExecutionError.execution(this.scriptPath, exitCode ?? 1, stderr || stdout, this.hookName)
+			}
+
 			const parsedOutput = parseJsonOutput()
 
 			// If we have valid JSON, honor it regardless of exit code
@@ -680,7 +691,20 @@ class CombinedHookRunner<Name extends HookName> extends HookRunner<Name> {
 
 	override async [exec](input: HookInput): Promise<HookOutput> {
 		// Run all hooks in parallel
-		const results = await Promise.all(this.runners.map((runner) => runner[exec](input)))
+		const executions = this.runners.map((runner) => runner[exec](input))
+		let results: HookOutput[]
+		if (this.hookName === "McpServerStart") {
+			// Keep the server's attempt in flight until every script exits, even
+			// if one fails early. A retry must not overlap the remaining scripts.
+			const settled = await Promise.allSettled(executions)
+			results = []
+			for (const result of settled) {
+				if (result.status === "rejected") throw result.reason
+				results.push(result.value)
+			}
+		} else {
+			results = await Promise.all(executions)
+		}
 
 		// Merge results:
 		// - If any hook requests cancellation, set cancel to true
@@ -772,8 +796,7 @@ export class HookFactory {
 		if (!dir) {
 			return []
 		}
-		const script = await HookFactory.findHookInHooksDir(hookName, dir)
-		return script ? [script] : []
+		return HookFactory.findHooksInDir(hookName, dir)
 	}
 
 	/**
@@ -832,7 +855,9 @@ export class HookFactory {
 		const { HookDiscoveryCache } = await import("./HookDiscoveryCache")
 		const cachedScripts = await HookDiscoveryCache.getInstance().get(hookName, hooksDirs)
 		const sessionScripts = await this.findSessionScripts(hookName)
-		const scripts = [...new Set([...cachedScripts, ...sessionScripts])]
+		const candidates = [...new Set([...cachedScripts, ...sessionScripts])]
+		const enabled = await Promise.all(candidates.map(hookFileEnabled))
+		const scripts = candidates.filter((_, index) => enabled[index])
 
 		const sessionDir = this.sessionHooksDir()
 		if (sessionDir && !hooksDirs.includes(sessionDir)) {
@@ -967,9 +992,18 @@ export class HookFactory {
 	 * @throws Error if an unexpected file system error occurs
 	 */
 	static async findHookInHooksDir(hookName: HookName, hooksDir: string): Promise<string | undefined> {
-		return process.platform === "win32"
+		const file = await (process.platform === "win32"
 			? HookFactory.findWindowsHook(hookName, hooksDir)
-			: HookFactory.findUnixHook(hookName, hooksDir)
+			: HookFactory.findUnixHook(hookName, hooksDir))
+		return file && (await hookFileEnabled(file)) ? file : undefined
+	}
+
+	static async findHooksInDir(hookName: HookName, hooksDir: string): Promise<string[]> {
+		const canonical = await HookFactory.findHookInHooksDir(hookName, hooksDir)
+		const copies = (await listHookFiles(hooksDir))
+			.filter((hook) => hook.enabled && hook.name !== hookName && hookTypeForName(hook.name) === hookName)
+			.map((hook) => hook.path)
+		return canonical ? [canonical, ...copies] : copies
 	}
 
 	/**

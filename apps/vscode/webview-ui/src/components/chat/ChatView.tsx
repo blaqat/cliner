@@ -1,16 +1,44 @@
+import { isActiveRun } from "@shared/automations"
 import { combineApiRequests } from "@shared/combineApiRequests"
 import { combineCommandSequences } from "@shared/combineCommandSequences"
 import { combineHookSequences } from "@shared/combineHookSequences"
-import { getApiMetrics, getLastApiReqTotalTokens } from "@shared/getApiMetrics"
+import { getApiMetrics, getCostBreakdown, getLastApiReqTotalTokens } from "@shared/getApiMetrics"
 import { BooleanRequest, StringRequest } from "@shared/proto/cline/common"
-import { useCallback, useEffect, useMemo, useRef } from "react"
+import { isUsageRow } from "@shared/transcript-window"
+import { type KeyboardEvent, memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore } from "react"
 import { useMount } from "react-use"
+import { AutomationThreadHeader } from "@/components/automations/AutomationThreadHeader"
+import { collapseAutomationEndings, runForAutomationThread } from "@/components/automations/automationRunView"
+import {
+	peekAutomationJump,
+	requestAutomationJump,
+	subscribeAutomationJumps,
+	takeAutomationJump,
+} from "@/components/automations/automationThreadActions"
+import { useMarkAutomationThreadSeen } from "@/components/automations/useRunSeen"
+import { openTask } from "@/components/inbox/sessionActions"
+import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
+import { NewChatHero, NewChatListToggle } from "@/components/oneView/NewChatHero"
+import { setFocusedPanelData } from "@/components/panes/focusedPanel"
+import { OneViewPanes } from "@/components/panes/OneViewPanes"
+import { usePaneDebugRender } from "@/components/panes/paneDebug"
+import { usePaneScope } from "@/components/panes/paneScopeContext"
+import { PaneThreadWatch } from "@/components/panes/usePaneThreadWatch"
+import { SearchView } from "@/components/search/SearchView"
+import { OwnViewWrapUpCard, SideQuestionCard, SideThreadBanner } from "@/components/sideThreads/SideThreadCards"
+import { useSideQuestionDismissal } from "@/components/sideThreads/useSideQuestionDismissal"
+import { useClearComposerTaskOnLeavingTask } from "@/components/taskGroup/composerTaskGroup"
+import { NotebookView } from "@/components/taskGroup/NotebookView"
+import { TaskGroupView } from "@/components/taskGroup/TaskGroupView"
+import { useTaskGroupPageNavigation } from "@/components/taskGroup/useTaskGroup"
+import { type ThreadPanelData, ThreadPanelFrame } from "@/components/threadPanel/ThreadPanelHost"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useShowNavbar } from "@/context/PlatformContext"
+import { useAutomationRuns } from "@/hooks/useAutomationRuns"
 import { useNormalizedApiConfiguration } from "@/hooks/useNormalizedApiConfiguration"
-import { FileServiceClient, UiServiceClient } from "@/services/grpc-client"
+import { cn } from "@/lib/utils"
+import { FileServiceClient, TaskServiceClient, UiServiceClient } from "@/services/grpc-client"
 import { Navbar } from "../menu/Navbar"
-import AutoApproveBar from "./auto-approve-menu/AutoApproveBar"
 // Import utilities and hooks from the new structure
 import {
 	ActionButtons,
@@ -24,16 +52,27 @@ import {
 	MessagesArea,
 	QueuedPrompts,
 	TaskSection,
+	ThreadStrip,
 	useChatState,
+	useLeaveDeletedThread,
 	useMessageHandlers,
 	useScrollBehavior,
 	WelcomeSection,
+	withTaskMessage,
 } from "./chat-view"
+import { SubagentThreadFooter, SubagentThreadHeader } from "./chat-view/components/layout/SubagentThreadHeader"
+import { useTranscriptJump } from "./chat-view/hooks/useTranscriptJump"
+import { composerPlaceholder } from "./chat-view/utils/composerPlaceholder"
 import {
 	hasPendingMessageConfirmation,
 	isPendingResponseUnconfirmed,
 	withPendingUserMessage,
 } from "./chat-view/utils/pendingResponse"
+import { subagentReportText } from "./chat-view/utils/subagentReport"
+import type { LineageRow } from "./chat-view/utils/threadUtils"
+import { LOAD_EARLIER_ROW } from "./chat-view/utils/transcriptWindow"
+import { OutsideEditsSessionStatus } from "./OutsideEditsApproval"
+import { clearSubagentExpandTarget, emitSubagentExpand } from "./subagentExpand"
 
 interface ChatViewProps {
 	isHidden: boolean
@@ -46,11 +85,42 @@ interface ChatViewProps {
 const MAX_IMAGES_AND_FILES_PER_MESSAGE = CHAT_CONSTANTS.MAX_IMAGES_AND_FILES_PER_MESSAGE
 const QUICK_WINS_HISTORY_THRESHOLD = 3
 
-const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryView }: ChatViewProps) => {
+/**
+ * The chat. One view lays it out in panes ({@link OneViewPanes}), each rendering a {@link ChatPane}
+ * under its own state; Classic renders one ChatPane.
+ */
+const ChatView = (props: ChatViewProps) => {
+	const { oneViewEnabled } = useExtensionState()
+	return (
+		<>
+			<PaneThreadWatch panesEnabled={!!oneViewEnabled} />
+			{oneViewEnabled ? (
+				<OneViewPanes isHidden={props.isHidden} renderPane={() => <ChatPane {...props} />} />
+			) : (
+				<ChatPane {...props} />
+			)}
+		</>
+	)
+}
+
+const NO_MESSAGES: never[] = []
+
+/**
+ * One chat: a thread, a task page, or home, with its composer. In a pane it reads that pane's state.
+ * Memoized: the pane layout renders each pane's chat again on every focus change, and a pane whose
+ * state didn't change has nothing to redo.
+ */
+export const ChatPane = memo(function ChatPane({ isHidden, showAnnouncement, hideAnnouncement, showHistoryView }: ChatViewProps) {
+	usePaneDebugRender("ChatPane")
 	const showNavbar = useShowNavbar()
+	// In a pane, only the focused one runs the effects that act on the window (focus, shortcuts,
+	// host subscriptions); the window-level ones (side threads, deleted thread) live in OneViewPanes.
+	const pane = usePaneScope()
+	const active = !pane || pane.focused
 	const {
 		version,
 		clineMessages: messages,
+		transcriptWindow,
 		taskHistory,
 		telemetrySetting,
 		mode,
@@ -62,7 +132,14 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		cloudSessionsEnabled,
 		cloudTaskTarget,
 		currentCloudTask,
+		subagentView,
+		currentTaskItem,
+		taskGroupView,
+		oneViewEnabled,
+		hideTaskGroupView,
+		navigateToChat,
 	} = useExtensionState()
+	useSideQuestionDismissal(pane ? undefined : currentTaskItem?.id, pane ? NO_MESSAGES : messages)
 	const isProdHostedApp = userInfo?.apiBaseUrl === "https://app.cline.bot"
 	const shouldShowQuickWins = isProdHostedApp && (!taskHistory || taskHistory.length < QUICK_WINS_HISTORY_THRESHOLD)
 
@@ -85,6 +162,30 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		textAreaRef,
 	} = chatState
 
+	const [childQuotes, setChildQuotes] = useState<Record<string, string[]>>({})
+	const selectedChildQuotes = childQuotes[currentTaskItem?.id ?? ""] ?? []
+	const pendingParentQuote = useRef<{ parentTaskId: string; text: string } | undefined>(undefined)
+	useEffect(() => {
+		const pending = pendingParentQuote.current
+		if (pending && currentTaskItem?.id === pending.parentTaskId) {
+			pendingParentQuote.current = undefined
+			chatState.setQuotes((quotes) => [...quotes, { text: pending.text, note: "" }])
+		}
+	}, [currentTaskItem?.id, chatState.setQuotes])
+	const report = subagentView && subagentReportText(messages)
+	const quoteIntoParent = async () => {
+		if (!subagentView) return
+		const selected = selectedChildQuotes.join("\n\n")
+		const text =
+			selected ||
+			(transcriptWindow?.earlierHasSubagentReport && currentTaskItem
+				? (await TaskServiceClient.getSubagentReport(StringRequest.create({ value: currentTaskItem.id }))).value
+				: report)
+		if (!text) return
+		pendingParentQuote.current = { parentTaskId: subagentView.parentTaskId, text }
+		void openTask(subagentView.parentTaskId)
+	}
+
 	const displayMessages = useMemo(() => withPendingUserMessage(messages, pendingUserMessage), [messages, pendingUserMessage])
 
 	useEffect(() => {
@@ -93,12 +194,14 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		}
 	}, [messages, pendingUserMessage, setPendingUserMessage])
 
+	const earlierCount = (transcriptWindow?.start ?? 1) - 1
+	const transcriptLength = messages.length + earlierCount
 	useEffect(() => {
-		if (!pendingResponse || isPendingResponseUnconfirmed(pendingResponse, turnState, messages.length)) {
+		if (!pendingResponse || isPendingResponseUnconfirmed(pendingResponse, turnState, transcriptLength)) {
 			return
 		}
 		setPendingResponse((current) => (current?.id === pendingResponse.id ? undefined : current))
-	}, [messages.length, pendingResponse, setPendingResponse, turnState])
+	}, [transcriptLength, pendingResponse, setPendingResponse, turnState])
 
 	//const task = messages.length > 0 ? (messages[0].say === "task" ? messages[0] : undefined) : undefined) : undefined
 	const task = useMemo(() => displayMessages.at(0), [displayMessages]) // leaving this less safe version here since if the first message is not a task, then the extension is in a bad state and needs to be debugged (see Cline.abort)
@@ -109,9 +212,13 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		return combineApiRequests(combineCommandSequences(withHooks))
 	}, [displayMessages, hooksEnabled])
 	// has to be after api_req_finished are all reduced into api_req_started messages
-	const apiMetrics = useMemo(() => getApiMetrics(modifiedMessages), [modifiedMessages])
-
-	const lastApiReqTotalTokens = useMemo(() => getLastApiReqTotalTokens(modifiedMessages) || undefined, [modifiedMessages])
+	const usageRows = useMemo(() => {
+		if (!transcriptWindow?.earlierUsage.length) return modifiedMessages
+		return combineApiRequests([...transcriptWindow.earlierUsage, ...messages.filter(isUsageRow)])
+	}, [transcriptWindow?.earlierUsage, modifiedMessages, messages])
+	const apiMetrics = useMemo(() => getApiMetrics(usageRows), [usageRows])
+	const costBreakdown = useMemo(() => getCostBreakdown(usageRows), [usageRows])
+	const lastApiReqTotalTokens = useMemo(() => getLastApiReqTotalTokens(usageRows) || undefined, [usageRows])
 	const lastAppliedCheckpointRestoreSessionId = useRef<string | undefined>(checkpointRestoreInput?.sessionId)
 
 	useEffect(() => {
@@ -128,6 +235,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	}, [checkpointRestoreInput, setInputValue, setSelectedImages, setSelectedFiles, textAreaRef])
 
 	useEffect(() => {
+		if (!active) return
 		const handleCopy = async (e: ClipboardEvent) => {
 			const targetElement = e.target as HTMLElement | null
 			// If the copy event originated from an input or textarea,
@@ -212,21 +320,18 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		return () => {
 			document.removeEventListener("copy", handleCopy)
 		}
-	}, [])
+	}, [active])
 	// Button state is now managed by useButtonState hook
 
 	// handleFocusChange is already provided by chatState
 
 	// Use message handlers hook
-	const messageHandlers = useMessageHandlers(messages, chatState)
+	const messageHandlers = useMessageHandlers(messages, chatState, transcriptLength)
 
-	const { selectedModelInfo } = useNormalizedApiConfiguration(mode)
+	const { selectedModelInfo } = useNormalizedApiConfiguration(mode, true)
 
 	// Cloud sandboxes cannot read local files; only images (sent inline) can be attached.
 	const imagesOnly =
-		!!currentCloudTask || (messages.length === 0 && cloudSessionsEnabled && cloudTaskTarget?.target === "cloud")
-	// Cloud sessions always auto-approve; local auto-approve settings don't apply there.
-	const hideAutoApprove =
 		!!currentCloudTask || (messages.length === 0 && cloudSessionsEnabled && cloudTaskTarget?.target === "cloud")
 
 	const selectFilesAndImages = useCallback(async () => {
@@ -271,6 +376,7 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 
 	// Subscribe to show webview events from the backend
 	useEffect(() => {
+		if (!active) return
 		const cleanup = UiServiceClient.subscribeToShowWebview(
 			{},
 			{
@@ -290,10 +396,11 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		)
 
 		return cleanup
-	}, [isHidden])
+	}, [isHidden, active])
 
 	// Set up addToInput subscription
 	useEffect(() => {
+		if (!active) return
 		const cleanup = UiServiceClient.subscribeToAddToInput(
 			{},
 			{
@@ -324,14 +431,15 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		)
 
 		return cleanup
-	}, [])
+	}, [active])
 
 	useMount(() => {
 		// NOTE: the vscode window needs to be focused for this to work
-		textAreaRef.current?.focus()
+		if (active) textAreaRef.current?.focus()
 	})
 
 	useEffect(() => {
+		if (!active) return
 		const timer = setTimeout(() => {
 			if (!isHidden && !sendingDisabled && !enableButtons) {
 				textAreaRef.current?.focus()
@@ -340,19 +448,120 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		return () => {
 			clearTimeout(timer)
 		}
-	}, [isHidden, sendingDisabled, enableButtons])
+	}, [isHidden, sendingDisabled, enableButtons, active])
 
+	// The first message renders as the conversation's first user bubble. It joins the list only
+	// after combining, so it never reaches the metrics/combine helpers above.
+	// An automation thread's earlier endings (a resumed run ended again) fold into one line.
+	const automationRuns = useAutomationRuns(!!currentTaskItem?.automation)
+	const automationRun = runForAutomationThread(automationRuns, currentTaskItem)
+	const isAutomationThread = !!currentTaskItem?.automation
+	const automationRunActive = !!automationRun && isActiveRun(automationRun)
 	const visibleMessages = useMemo(() => {
-		return filterVisibleMessages(modifiedMessages)
-	}, [modifiedMessages])
+		const visible = withTaskMessage(earlierCount ? undefined : task, filterVisibleMessages(modifiedMessages))
+		return isAutomationThread ? collapseAutomationEndings(visible, automationRunActive) : visible
+	}, [task, modifiedMessages, isAutomationThread, automationRunActive, earlierCount])
 
 	const groupedMessages = useMemo(() => {
-		return groupLowStakesTools(groupMessages(visibleMessages))
-	}, [visibleMessages])
+		const rows = groupLowStakesTools(groupMessages(visibleMessages))
+		return earlierCount ? [LOAD_EARLIER_ROW, ...rows] : rows
+	}, [earlierCount, visibleMessages])
 
 	// Use scroll behavior hook
-	const scrollBehavior = useScrollBehavior(displayMessages, visibleMessages, groupedMessages, expandedRows, setExpandedRows)
+	// The last earlier turn that's a real prompt: a subagent's update arrives as a user message but isn't one.
+	const lastEarlierTurn = useMemo(
+		() =>
+			[...(transcriptWindow?.earlierTurns ?? [])]
+				.reverse()
+				.find((turn) => !turn.prompt?.trim().startsWith("<subagent_update")),
+		[transcriptWindow?.earlierTurns],
+	)
+	const earlierUser = useMemo(
+		() =>
+			lastEarlierTurn
+				? {
+						type: "say" as const,
+						say: "user_feedback" as const,
+						ts: lastEarlierTurn.ts,
+						text: lastEarlierTurn.prompt,
+					}
+				: undefined,
+		[lastEarlierTurn],
+	)
+	const scrollBehavior = useScrollBehavior(
+		displayMessages,
+		visibleMessages,
+		groupedMessages,
+		expandedRows,
+		setExpandedRows,
+		earlierUser,
+	)
 	const { scrollToBottomSmooth, scrollToBottomAuto, disableAutoScrollRef } = scrollBehavior
+
+	const jumpToTranscript = useTranscriptJump(displayMessages, scrollBehavior)
+	const { openMessageTarget, clearOpenMessageTarget } = useExtensionState()
+	useEffect(() => {
+		if (!openMessageTarget || currentTaskItem?.id !== openMessageTarget.threadId || !task) return
+		// The thread can still be loading: keep the link and retry on the next messages update.
+		if (jumpToTranscript(openMessageTarget, true)) clearOpenMessageTarget()
+	}, [openMessageTarget, currentTaskItem?.id, task, jumpToTranscript, clearOpenMessageTarget])
+
+	// An automation thread: opening it marks its run seen (a failure there is no longer unseen), and the
+	// list row's Output chip, Answer… and the header's Inputs & outputs land on the right row or the composer.
+	useMarkAutomationThreadSeen(automationRun, !!currentTaskItem?.automation, !isHidden && !taskGroupView && active)
+	const pendingJump = useSyncExternalStore(subscribeAutomationJumps, () => peekAutomationJump(currentTaskItem?.id))
+	useEffect(() => {
+		const threadId = currentTaskItem?.id
+		if (!active || !pendingJump || !threadId || !currentTaskItem?.automation || taskGroupView) return
+		if (pendingJump === "composer") {
+			takeAutomationJump(threadId)
+			setTimeout(() => textAreaRef.current?.focus(), 0)
+			return
+		}
+		if (displayMessages.length === 0) return // still loading
+		const say = pendingJump === "inputs" ? "task" : "automation_output"
+		let index = -1
+		displayMessages.forEach((message, at) => {
+			if (message.say === say && (index < 0 || say === "automation_output")) index = at
+		})
+		takeAutomationJump(threadId)
+		const target = index >= 0 ? displayMessages[index].ts : transcriptWindow?.lastEarlierAutomationOutputTs
+		if (target !== undefined) jumpToTranscript(target)
+	}, [
+		active,
+		pendingJump,
+		currentTaskItem,
+		taskGroupView,
+		displayMessages,
+		jumpToTranscript,
+		textAreaRef,
+		transcriptWindow?.lastEarlierAutomationOutputTs,
+	])
+	// Inputs & outputs: the first press shows the inputs, the next the output card, and so on.
+	const ioToggle = useRef<"inputs" | "output">("output")
+	const showInputsAndOutputs = useCallback(() => {
+		if (!currentTaskItem?.id) return
+		ioToggle.current = ioToggle.current === "inputs" ? "output" : "inputs"
+		const hasOutput =
+			!!transcriptWindow?.earlierAutomationOutputs || displayMessages.some((message) => message.say === "automation_output")
+		requestAutomationJump(currentTaskItem.id, hasOutput ? ioToggle.current : "inputs")
+	}, [currentTaskItem?.id, displayMessages, transcriptWindow?.earlierAutomationOutputs])
+
+	// A transcript-only subagent row in the header's subagent panel scrolls the
+	// transcript to that subagent's status row and expands its details there.
+	const openSubagentDetails = useCallback(
+		(item: LineageRow) => {
+			const [tsText, indexText] = item.id.split(":")
+			const ts = Number(tsText)
+			const itemIndex = Number(indexText)
+			if (!Number.isFinite(ts) || !Number.isFinite(itemIndex)) {
+				return
+			}
+			jumpToTranscript(ts)
+			emitSubagentExpand(ts, itemIndex)
+		},
+		[jumpToTranscript],
+	)
 
 	// When a prompt gets queued, the queue banner mounts (or grows) in the footer, which
 	// shrinks the messages area and visually covers the bottom of the conversation. No new
@@ -360,6 +569,11 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 	// bottom here so the latest content stays visible.
 	const queuedPromptCount = queuedPrompts?.length ?? 0
 	const taskTs = task?.ts
+	// A pending subagent-expand target belongs to the task it was requested in;
+	// drop it on a task switch so it can't expand a row in another conversation.
+	useEffect(() => {
+		clearSubagentExpandTarget()
+	}, [taskTs])
 	const prevQueuedPromptCountRef = useRef(queuedPromptCount)
 	const prevQueuedPromptTaskTsRef = useRef(taskTs)
 	useEffect(() => {
@@ -383,30 +597,266 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 		}, 50)
 	}, [queuedPromptCount, taskTs, scrollToBottomSmooth, scrollToBottomAuto, disableAutoScrollRef])
 
-	const placeholderText = useMemo(() => {
-		const text = task ? "Type a message..." : "Type your task here..."
-		return text
-	}, [task])
+	// Home's search view, carrying over what was typed in the search bar. null = closed.
+	const [searchQuery, setSearchQuery] = useState<string | null>(null)
+	const openSearch = useCallback((query: string) => setSearchQuery(query), [])
+	const closeSearch = useCallback(() => setSearchQuery(null), [])
+	const showSearch = !task && searchQuery !== null
+	// Back history needs ChatView's thread and search state; lend it the controls.
+	const navigation = useNavigationHistory()
+	const registerChatNavigation = navigation?.registerChat
+	const reportSearch = navigation?.reportSearch
+	useEffect(() => {
+		document.addEventListener("cline:home", closeSearch)
+		return () => document.removeEventListener("cline:home", closeSearch)
+	}, [closeSearch])
+	const closeThread = messageHandlers.handleTaskCloseButtonClick
+	useEffect(
+		() => registerChatNavigation?.({ closeThread: () => void closeThread(), openSearch, closeSearch }),
+		[registerChatNavigation, closeThread, openSearch, closeSearch],
+	)
+	useEffect(() => reportSearch?.(showSearch), [reportSearch, showSearch])
+	// Opening a thread from anywhere leaves search; coming home lands on home, not stale results.
+	useEffect(() => {
+		if (taskTs !== undefined) setSearchQuery(null)
+	}, [taskTs])
+
+	// The task (group) page replaces chat/home in the sidebar.
+	const openTaskGroup = useTaskGroupPageNavigation({
+		enabled: active,
+		taskTs,
+		closeThread: () => {
+			void messageHandlers.startNewTask("chat_new_task", false)
+		},
+		onPageOpen: closeSearch,
+	})
+
+	// Each composer (each pane's) drops its own task pick when its pane leaves the task.
+	useClearComposerTaskOnLeavingTask(taskGroupView?.id ?? currentTaskItem?.taskGroupId)
+
+	// One view: Esc in an empty new chat returns to the last thread.
+	const lastThreadIdRef = useRef<string | undefined>(undefined)
+	useEffect(() => {
+		if (currentTaskItem?.id) lastThreadIdRef.current = currentTaskItem.id
+	}, [currentTaskItem?.id])
+	// Deleting the open thread lands on its task page, else home, with the composer ready for a new thread.
+	const goHomeAfterDelete = useCallback(() => {
+		closeSearch()
+		navigateToChat()
+		setTimeout(() => textAreaRef.current?.focus(), 0)
+	}, [closeSearch, navigateToChat, textAreaRef])
+	const openTaskGroupAfterDelete = useCallback(
+		(taskGroupId: string) => {
+			openTaskGroup(taskGroupId)
+			setTimeout(() => textAreaRef.current?.focus(), 0)
+		},
+		[openTaskGroup, textAreaRef],
+	)
+	useLeaveDeletedThread({ openTaskGroup: openTaskGroupAfterDelete, goHome: goHomeAfterDelete, enabled: !pane })
+	const returnOnEscape = (event: KeyboardEvent<HTMLDivElement>) => {
+		if (event.key !== "Escape" || event.defaultPrevented || task || taskGroupView) return
+		if (event.target !== textAreaRef.current && event.target !== event.currentTarget) return
+		const hasDraft =
+			!!chatState.inputValue.trim() ||
+			selectedImages.length > 0 ||
+			selectedFiles.length > 0 ||
+			chatState.quotes.length > 0 ||
+			(chatState.messageTags?.length ?? 0) > 0
+		const previous = lastThreadIdRef.current
+		if (hasDraft || !previous || !taskHistory?.some((item) => item.id === previous)) return
+		event.preventDefault()
+		void openTask(previous)
+	}
+
+	const placeholderText = useMemo(
+		() => composerPlaceholder({ inThread: !!task, onTaskPage: !!taskGroupView }),
+		[task, taskGroupView],
+	)
+
+	const messagesArea = task && !taskGroupView && (
+		<MessagesArea
+			chatState={chatState}
+			groupedMessages={groupedMessages}
+			messageHandlers={messageHandlers}
+			modifiedMessages={modifiedMessages}
+			onJumpEarlier={jumpToTranscript}
+			onSetQuote={
+				subagentView && currentTaskItem
+					? (text) =>
+							setChildQuotes((quotes) => ({
+								...quotes,
+								[currentTaskItem.id]: [...(quotes[currentTaskItem.id] ?? []), text],
+							}))
+					: undefined
+			}
+			scrollBehavior={scrollBehavior}
+			task={task}
+		/>
+	)
+
+	const startSideThreadInComposer = useCallback(() => {
+		setInputValue("/side ")
+		setTimeout(() => textAreaRef.current?.focus(), 0)
+	}, [setInputValue, textAreaRef])
+	const panelTotalCost = apiMetrics?.totalCost
+	const panelData = useMemo<ThreadPanelData | undefined>(
+		() =>
+			task && !taskGroupView && !subagentView && currentTaskItem
+				? {
+						item: currentTaskItem,
+						messages,
+						usage: { totalCost: panelTotalCost, lastApiReqTotalTokens },
+						onNewSideThread: startSideThreadInComposer,
+						onOpenSubagentPreview: openSubagentDetails,
+					}
+				: undefined,
+		[
+			task,
+			taskGroupView,
+			subagentView,
+			currentTaskItem,
+			messages,
+			panelTotalCost,
+			lastApiReqTotalTokens,
+			startSideThreadInComposer,
+			openSubagentDetails,
+		],
+	)
+	const threadLines = task && !subagentView && !taskGroupView && (
+		<>
+			{currentTaskItem?.automation && (
+				<AutomationThreadHeader item={currentTaskItem} onShowInputsAndOutputs={showInputsAndOutputs} />
+			)}
+			<SideThreadBanner />
+			<ThreadStrip />
+		</>
+	)
+
+	const composerControls = (
+		<>
+			{task && !taskGroupView && <OutsideEditsSessionStatus />}
+			{!subagentView && task && !taskGroupView && (
+				<>
+					<SideQuestionCard />
+					<OwnViewWrapUpCard />
+				</>
+			)}
+			{(!subagentView || subagentView.pendingDecision === "approval") && (
+				<ActionButtons
+					chatState={chatState}
+					hideButtons={!!currentTaskItem?.automation}
+					messageHandlers={messageHandlers}
+					messages={messages}
+					mode={mode}
+					task={task}
+				/>
+			)}
+			{!subagentView && <QueuedPrompts items={queuedPrompts} threadId={currentTaskItem?.id} />}
+			{(!subagentView || subagentView.pendingDecision === "question") && (
+				<InputSection
+					apiMetrics={apiMetrics}
+					chatState={chatState}
+					costBreakdown={costBreakdown}
+					lastApiReqTotalTokens={lastApiReqTotalTokens}
+					messageHandlers={messageHandlers}
+					onOpenTaskGroup={openTaskGroup}
+					placeholderText={placeholderText}
+					scrollBehavior={scrollBehavior}
+					selectFilesAndImages={selectFilesAndImages}
+					shouldDisableFilesAndImages={shouldDisableFilesAndImages}
+				/>
+			)}
+			{subagentView && (
+				<SubagentThreadFooter
+					hasReport={!!report || !!transcriptWindow?.earlierHasSubagentReport || selectedChildQuotes.length > 0}
+					onQuote={() => void quoteIntoParent().catch((error) => console.error("Failed to quote the report:", error))}
+				/>
+			)}
+		</>
+	)
+
+	// "This thread" follows the focused pane.
+	useEffect(() => {
+		if (!pane?.focused) return
+		setFocusedPanelData(panelData)
+	}, [pane?.focused, panelData])
+	useEffect(() => {
+		if (!pane?.focused) return
+		return () => setFocusedPanelData(undefined)
+	}, [pane?.focused])
+
+	if (oneViewEnabled) {
+		// The list is home: no thread and no task page is the new-chat screen.
+		const isNewChat = !task && !taskGroupView
+		return (
+			// biome-ignore lint/a11y/noStaticElementInteractions: Esc in an empty new chat returns to the last thread
+			<div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden" onKeyDown={returnOnEscape}>
+				{showNavbar && active && <Navbar startNewTask={messageHandlers.startNewTask} />}
+				{/* Fixed slots (top, composer, spacer) so the composer never remounts between a new chat and a thread. */}
+				<div
+					className={cn("flex min-h-0 flex-1 flex-col", isNewChat ? "justify-end" : "overflow-hidden")}
+					data-testid={isNewChat ? "one-view-new-chat" : "one-view-content"}>
+					{isNewChat ? (
+						<>
+							<NewChatListToggle />
+							<NewChatHero />
+						</>
+					) : (
+						<>
+							{taskGroupView ? (
+								taskGroupView.page === "notebook" ? (
+									<NotebookView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
+								) : (
+									<TaskGroupView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
+								)
+							) : subagentView && currentTaskItem ? (
+								<SubagentThreadHeader item={currentTaskItem} view={subagentView} />
+							) : (
+								task && (
+									<TaskSection messageHandlers={messageHandlers} onOpenTaskGroup={openTaskGroup} task={task} />
+								)
+							)}
+							{threadLines}
+							{messagesArea}
+						</>
+					)}
+				</div>
+				<footer
+					className={cn(
+						"flex shrink-0 flex-col bg-(--vscode-sidebar-background)",
+						isNewChat && "mx-auto w-full max-w-[680px]",
+						taskGroupView?.page === "notebook" && "hidden",
+					)}
+					data-testid="one-view-composer">
+					{composerControls}
+				</footer>
+				<div aria-hidden className={isNewChat ? "min-h-0 flex-1" : "hidden"} />
+			</div>
+		)
+	}
 
 	return (
 		<ChatLayout isHidden={isHidden}>
 			<div className="flex flex-col flex-1 overflow-hidden">
 				{showNavbar && <Navbar startNewTask={messageHandlers.startNewTask} />}
-				{task ? (
-					<TaskSection
-						apiMetrics={apiMetrics}
-						lastApiReqTotalTokens={lastApiReqTotalTokens}
-						messageHandlers={messageHandlers}
-						selectedModelInfo={{
-							supportsPromptCache: selectedModelInfo.supportsPromptCache,
-							supportsImages: selectedModelInfo.supportsImages || false,
-						}}
-						task={task}
-					/>
+				{taskGroupView ? (
+					taskGroupView.page === "notebook" ? (
+						<NotebookView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
+					) : (
+						<TaskGroupView key={taskGroupView.id} taskGroupId={taskGroupView.id} />
+					)
+				) : subagentView && currentTaskItem ? (
+					<SubagentThreadHeader item={currentTaskItem} view={subagentView} />
+				) : task ? (
+					<TaskSection messageHandlers={messageHandlers} onOpenTaskGroup={openTaskGroup} task={task} />
+				) : showSearch ? (
+					<SearchView initialQuery={searchQuery ?? ""} onClose={closeSearch} />
 				) : (
 					<WelcomeSection
 						hideAnnouncement={hideAnnouncement}
 						isVisible={!isHidden}
+						onOpenSearch={openSearch}
+						onOpenTaskGroup={openTaskGroup}
 						shouldShowQuickWins={shouldShowQuickWins}
 						showAnnouncement={showAnnouncement}
 						showHistoryView={showHistoryView}
@@ -415,38 +865,19 @@ const ChatView = ({ isHidden, showAnnouncement, hideAnnouncement, showHistoryVie
 						version={version}
 					/>
 				)}
-				{task && (
-					<MessagesArea
-						chatState={chatState}
-						groupedMessages={groupedMessages}
-						messageHandlers={messageHandlers}
-						modifiedMessages={modifiedMessages}
-						scrollBehavior={scrollBehavior}
-						task={task}
-					/>
-				)}
+				{threadLines}
+				{messagesArea && <ThreadPanelFrame data={panelData}>{messagesArea}</ThreadPanelFrame>}
 			</div>
-			<footer className="bg-(--vscode-sidebar-background) flex flex-col" style={{ gridRow: "2" }}>
-				{!hideAutoApprove && <AutoApproveBar />}
-				<ActionButtons
-					chatState={chatState}
-					messageHandlers={messageHandlers}
-					messages={messages}
-					mode={mode}
-					task={task}
-				/>
-				<QueuedPrompts items={queuedPrompts} />
-				<InputSection
-					chatState={chatState}
-					messageHandlers={messageHandlers}
-					placeholderText={placeholderText}
-					scrollBehavior={scrollBehavior}
-					selectFilesAndImages={selectFilesAndImages}
-					shouldDisableFilesAndImages={shouldDisableFilesAndImages}
-				/>
+			<footer
+				className={cn(
+					"bg-(--vscode-sidebar-background) flex flex-col",
+					(showSearch || taskGroupView?.page === "notebook") && "hidden",
+				)}
+				style={{ gridRow: "2" }}>
+				{composerControls}
 			</footer>
 		</ChatLayout>
 	)
-}
+})
 
 export default ChatView

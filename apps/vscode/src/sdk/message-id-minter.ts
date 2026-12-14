@@ -43,6 +43,13 @@ export class MessageIdMinter {
 		return ++this.idCounter
 	}
 
+	/** Reserve a worker's local id range and return the offset into the process-wide range. */
+	reserveIds(count: number): number {
+		const offset = this.idCounter
+		this.idCounter += count
+		return offset
+	}
+
 	/**
 	 * Advance and return the freshness counter. Call synchronously at the moment a message is
 	 * created/updated AND at the moment a state snapshot is assembled — before any await — so

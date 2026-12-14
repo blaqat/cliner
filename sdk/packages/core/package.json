@@ -35,6 +35,10 @@
 			"types": "./dist/services/feature-flags/posthog.d.ts",
 			"import": "./dist/services/feature-flags/posthog.js"
 		},
+		"./transcript-display": {
+			"types": "./dist/session/transcript-display.d.ts",
+			"import": "./dist/session/transcript-display.js"
+		},
 		"./cloud": {
 			"types": "./dist/cloud/index.d.ts",
 			"import": "./dist/cloud/index.js"

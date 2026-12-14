@@ -1,6 +1,7 @@
 import { ClineMessage } from "@shared/ExtensionMessage"
-import { EmptyRequest } from "@shared/proto/cline/common"
+import { CancelTaskRequest } from "@shared/proto/cline/task"
 import { memo, useMemo, useState } from "react"
+import { useExtensionState } from "@/context/ExtensionStateContext"
 import { TaskServiceClient } from "@/services/grpc-client"
 import { CHAT_ROW_EXPANDED_BG_COLOR } from "../common/CodeBlock"
 import { HOOK_OUTPUT_STRING } from "./constants"
@@ -81,6 +82,8 @@ interface HookMetadata {
  * - Running hooks: Always shows pending tool info
  */
 const HookMessage = memo(({ message, CommandOutput }: HookMessageProps) => {
+	// The thread this row belongs to (in a pane, the pane's own): Stop stops that thread only.
+	const threadId = useExtensionState().currentTaskItem?.id
 	// Parse hook metadata and output
 	const { metadata, output } = useMemo(() => {
 		const splitMessage = (text: string) => {
@@ -147,7 +150,8 @@ const HookMessage = memo(({ message, CommandOutput }: HookMessageProps) => {
 					style={{
 						color: normalColor,
 						marginBottom: "-1.5px",
-					}}></span>
+					}}
+				/>
 				<span style={{ color: normalColor, fontWeight: "bold" }}>Hook:</span>
 				<span style={{ color: normalColor }}>{metadata.hookName}</span>
 				{metadata.toolName && (
@@ -224,7 +228,7 @@ const HookMessage = memo(({ message, CommandOutput }: HookMessageProps) => {
 							onClick={(e) => {
 								e.stopPropagation()
 								// Cancel the task - cancelling a hook always cancels the entire task
-								TaskServiceClient.cancelTask(EmptyRequest.create({})).catch((err) =>
+								TaskServiceClient.cancelTask(CancelTaskRequest.create({ taskId: threadId })).catch((err) =>
 									console.error("Failed to cancel task:", err),
 								)
 							}}

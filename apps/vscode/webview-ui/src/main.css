@@ -180,6 +180,192 @@ vscode-dropdown::part(listbox) {
 	bottom: -0.5px; */
 }
 
+/*
+ * Styled source (ChatTextArea + styledSource.ts). The textarea's text is
+ * transparent and the highlight layer behind it draws the visible text, so
+ * the caret, selection and wrapping stay the textarea's own.
+ *
+ * Every .ss-* rule must leave glyph advances alone: no font-weight,
+ * font-style, font-size, letter/word spacing, padding, border or margin on
+ * inline runs. Bold is a text stroke, italic is a color.
+ */
+.composer-ss-input {
+	color: transparent;
+	caret-color: var(--vscode-input-foreground);
+}
+.composer-ss-input::placeholder {
+	color: var(--vscode-input-placeholderForeground);
+}
+/* Selected text is drawn by the textarea, so it needs a color that reads on the
+ * selection: the theme's pair (high contrast selects white-on-black as black-on-white). */
+.composer-ss-input::selection {
+	color: var(--vscode-editor-selectionForeground, var(--vscode-input-foreground));
+	background-color: var(--vscode-editor-selectionBackground);
+}
+/* IME: the textarea draws the text being composed; the layer hides its copy. */
+.composer-ss-input[data-composing] {
+	color: var(--vscode-input-foreground);
+}
+.composer-ss-layer {
+	color: var(--vscode-input-foreground);
+}
+/* index.css gives every element the base text size and line height; inside the
+ * layer each line and run must use the textarea's metrics, or glyphs drift. */
+.composer-ss-layer * {
+	font-family: inherit;
+	font-size: inherit;
+	line-height: inherit;
+	letter-spacing: inherit;
+}
+.composer-ss-layer[data-composing],
+.composer-ss-layer[data-composing] * {
+	color: transparent !important;
+	-webkit-text-stroke-color: transparent !important;
+	text-decoration-color: transparent !important;
+}
+.composer-ss-layer .mention-context-textarea-highlight {
+	color: inherit;
+}
+/* Some themes (Light Modern) give descriptions the text color, so thin it out too. */
+.composer-ss-layer .ss-m {
+	color: color-mix(in srgb, var(--vscode-descriptionForeground) 60%, transparent);
+}
+.composer-ss-layer .ss-b,
+.composer-ss-layer .ss-h {
+	-webkit-text-stroke: 0.04em currentColor;
+}
+/* No width-neutral italic exists (real italic faces have other advances), so italics are a color. */
+.composer-ss-layer .ss-i {
+	color: var(--vscode-charts-purple);
+}
+.composer-ss-layer .ss-s {
+	text-decoration: line-through;
+}
+.composer-ss-layer .ss-c {
+	background-color: var(--vscode-textPreformat-background, color-mix(in srgb, var(--vscode-input-foreground) 12%, transparent));
+}
+.composer-ss-layer .ss-cs {
+	border-top-left-radius: 3px;
+	border-bottom-left-radius: 3px;
+}
+.composer-ss-layer .ss-ce {
+	border-top-right-radius: 3px;
+	border-bottom-right-radius: 3px;
+}
+.composer-ss-layer .ss-a {
+	color: var(--vscode-textLink-foreground);
+	text-decoration: underline;
+	text-decoration-color: color-mix(in srgb, var(--vscode-textLink-foreground) 45%, transparent);
+	text-underline-offset: 2px;
+}
+.composer-ss-layer .ss-h {
+	color: var(--vscode-charts-blue);
+}
+.composer-ss-layer .ss-li {
+	color: var(--vscode-charts-blue);
+}
+/* Line blocks reach into the layer's side padding: equal negative margin and
+ * padding, so the text box (and its wrapping) is exactly the same width. */
+.composer-ss-layer .ss-fence {
+	background-color: var(--vscode-textCodeBlock-background, color-mix(in srgb, var(--vscode-input-foreground) 8%, transparent));
+	margin: 0 -5px;
+	padding: 0 5px;
+}
+.composer-ss-layer .ss-fence-top {
+	border-top-left-radius: 3px;
+	border-top-right-radius: 3px;
+}
+.composer-ss-layer .ss-fence-bottom {
+	border-bottom-left-radius: 3px;
+	border-bottom-right-radius: 3px;
+}
+/* Syntax colors in a fenced block (fenceHighlight.ts) use the chat's hljs colors,
+ * but colors only: the chat's bold and italic tokens would change glyph advances. */
+.composer-ss-layer [class*="hljs-"] {
+	font-weight: inherit !important;
+	font-style: inherit !important;
+}
+.composer-ss-layer .ss-quote {
+	background-color: var(--vscode-textBlockQuote-background, transparent);
+	box-shadow: inset 2px 0 0 var(--vscode-textBlockQuote-border, var(--vscode-descriptionForeground));
+	margin-left: -7px;
+	padding-left: 7px;
+}
+
+/* A sent user message (UserMarkdown): rendered markdown in the bubble's own
+ * colors and size, with a tighter rhythm than Cline's replies. */
+.user-markdown {
+	color: inherit;
+	font-size: var(--text-sm);
+}
+/* The base layer gives every element the base size; the bubble's text is a step smaller. */
+.user-markdown :not(code, code *) {
+	font-size: inherit;
+}
+.user-markdown > :first-child {
+	margin-top: 0;
+}
+.user-markdown > :last-child {
+	margin-bottom: 0;
+}
+.user-markdown p {
+	margin: 0 0 0.5em;
+}
+.user-markdown :is(h1, h2, h3, h4, h5, h6) {
+	margin: 0.6em 0 0.3em;
+	font-weight: 600;
+	line-height: 1.25;
+}
+.user-markdown h1 {
+	font-size: 1.3em;
+}
+.user-markdown h2 {
+	font-size: 1.15em;
+}
+.user-markdown h3 {
+	font-size: 1.05em;
+}
+.user-markdown :is(ul, ol) {
+	margin-top: 0.25em;
+	margin-bottom: 0.5em;
+}
+.user-markdown ul {
+	list-style: disc;
+}
+.user-markdown ol {
+	list-style: decimal;
+}
+.user-markdown pre {
+	margin: 0.5em 0;
+}
+/* The bubble's own text color reads on its background; the link color may not. */
+.user-markdown a {
+	color: inherit;
+	text-decoration: underline;
+	text-underline-offset: 2px;
+}
+.user-markdown blockquote {
+	margin: 0.25em 0 0.5em;
+	padding-left: 8px;
+	border-left: 2px solid color-mix(in srgb, currentColor 50%, transparent);
+}
+/* One line of a user message (the pinned prompt): inline styling only, cut off with an ellipsis. */
+.user-markdown-line {
+	overflow: hidden;
+	text-overflow: ellipsis;
+	white-space: nowrap;
+}
+.user-markdown-line :is(p, h1, h2, h3, h4, h5, h6, ul, ol, li, blockquote, pre, table, thead, tbody, tr, th, td, div) {
+	display: inline;
+	margin: 0;
+	padding: 0;
+	border: 0;
+	font-size: inherit;
+}
+.user-markdown-line :is(img, hr, br) {
+	display: none;
+}
+
 .mention-context-highlight {
 	background-color: color-mix(in srgb, var(--vscode-badge-foreground) 30%, transparent);
 	border-radius: 3px;
@@ -239,6 +425,21 @@ vscode-dropdown::part(listbox) {
 	}
 }
 
+/* Shell rows can wrap older controls with no border of their own, so the emphasis is drawn inside. */
+@keyframes settings-shell-highlight {
+	0%,
+	70% {
+		box-shadow: inset 0 0 0 1px var(--vscode-focusBorder);
+	}
+	100% {
+		box-shadow: inset 0 0 0 1px transparent;
+	}
+}
+
+.settings-shell .settings-target-highlight {
+	animation-name: settings-shell-highlight;
+}
+
 /* Fix tooltip arrow lag - disable animations on tooltips */
 [data-slot="tooltip-content"],
 [data-slot="tooltip-content"] * {
@@ -251,4 +452,92 @@ vscode-dropdown::part(listbox) {
 [data-slot="popover-content"] * {
 	animation: none !important;
 	transition: none !important;
+}
+
+/* Menus that opt in rise + fade (overrides the popover animation reset above) */
+@keyframes menu-rise {
+	from {
+		opacity: 0;
+		transform: translateY(4px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+[data-slot="popover-content"].menu-rise[data-state="open"],
+[data-slot="select-content"].menu-rise[data-state="open"] {
+	animation: menu-rise 0.14s ease-out !important;
+}
+
+/* Motion polish is decorative: drop it for reduced motion (OS setting or VS Code's workbench.reduceMotion) */
+@media (prefers-reduced-motion: reduce) {
+	.animate-shimmer,
+	.animate-breathe,
+	.animate-minimap-live,
+	.animate-row-in,
+	.streaming-dot .inline-markdown-block *::after,
+	[data-slot="popover-content"].menu-rise[data-state="open"],
+	[data-slot="select-content"].menu-rise[data-state="open"] {
+		animation: none !important;
+	}
+}
+
+body.vscode-reduce-motion .animate-shimmer,
+body.vscode-reduce-motion .animate-breathe,
+body.vscode-reduce-motion .animate-minimap-live,
+body.vscode-reduce-motion .animate-row-in,
+body.vscode-reduce-motion .streaming-dot .inline-markdown-block *::after,
+body.vscode-reduce-motion [data-slot="popover-content"].menu-rise[data-state="open"],
+body.vscode-reduce-motion [data-slot="select-content"].menu-rise[data-state="open"] {
+	animation: none !important;
+}
+
+/* Thread toasts: entry and the completion countdown bar (paused via animation-play-state) */
+@keyframes toast-in {
+	from {
+		opacity: 0;
+		transform: translateY(-4px);
+	}
+	to {
+		opacity: 1;
+		transform: none;
+	}
+}
+
+@keyframes toast-countdown {
+	from {
+		transform: scaleX(1);
+	}
+	to {
+		transform: scaleX(0);
+	}
+}
+
+/* A message deep link's target row: brief highlight after the scroll lands. */
+@keyframes message-link-flash {
+	0% {
+		background-color: var(--vscode-editor-findMatchHighlightBackground);
+		box-shadow: 0 0 0 2px var(--vscode-focusBorder);
+	}
+	100% {
+		background-color: transparent;
+		box-shadow: 0 0 0 2px transparent;
+	}
+}
+
+.message-link-flash {
+	animation: message-link-flash 1.6s ease-out;
+	border-radius: 4px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+	.message-link-flash {
+		animation: none !important;
+	}
+}
+
+body.vscode-reduce-motion .message-link-flash {
+	animation: none !important;
 }

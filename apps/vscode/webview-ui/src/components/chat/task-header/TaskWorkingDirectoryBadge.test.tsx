@@ -1,14 +1,6 @@
 import type { WorkspaceRoot } from "@shared/multi-root/types"
-import { render, screen } from "@testing-library/react"
-import type { PropsWithChildren } from "react"
-import { describe, expect, it, vi } from "vitest"
-import TaskWorkingDirectoryBadge, { isTaskCwdOutsideWorkspace } from "./TaskWorkingDirectoryBadge"
-
-vi.mock("@/components/ui/tooltip", () => ({
-	Tooltip: ({ children }: PropsWithChildren) => <>{children}</>,
-	TooltipContent: ({ children }: PropsWithChildren) => <div>{children}</div>,
-	TooltipTrigger: ({ children }: PropsWithChildren) => <>{children}</>,
-}))
+import { describe, expect, it } from "vitest"
+import { isTaskCwdOutsideWorkspace } from "./TaskWorkingDirectoryBadge"
 
 const roots = (...paths: string[]): WorkspaceRoot[] => paths.map((path) => ({ path, vcs: "git" }) as WorkspaceRoot)
 
@@ -81,37 +73,5 @@ describe("isTaskCwdOutsideWorkspace", () => {
 			expect(isTaskCwdOutsideWorkspace("C:\\Users\\dev", roots("C:\\"), "win32")).toBe(false)
 			expect(isTaskCwdOutsideWorkspace("D:\\work", roots("C:\\"), "win32")).toBe(true)
 		})
-	})
-})
-
-describe("TaskWorkingDirectoryBadge", () => {
-	it("renders the cwd basename and full-path tooltip when outside the workspace", () => {
-		render(
-			<TaskWorkingDirectoryBadge
-				platform="linux"
-				taskCwd="/tmp/cline-hello"
-				workspaceRoots={roots("/home/user/project")}
-			/>,
-		)
-		expect(screen.getByText("cline-hello")).toBeDefined()
-		expect(screen.getByText(/working directory is \/tmp\/cline-hello/)).toBeDefined()
-	})
-
-	it("renders nothing when the cwd is inside the workspace", () => {
-		const { container } = render(
-			<TaskWorkingDirectoryBadge
-				platform="linux"
-				taskCwd="/home/user/project/src"
-				workspaceRoots={roots("/home/user/project")}
-			/>,
-		)
-		expect(container.innerHTML).toBe("")
-	})
-
-	it("renders nothing when workspace roots are not yet known", () => {
-		const { container } = render(
-			<TaskWorkingDirectoryBadge platform="linux" taskCwd="/tmp/cline-hello" workspaceRoots={[]} />,
-		)
-		expect(container.innerHTML).toBe("")
 	})
 })

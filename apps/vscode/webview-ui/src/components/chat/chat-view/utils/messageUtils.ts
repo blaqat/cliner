@@ -1,3 +1,5 @@
+export { canRestoreWorkspaceFromMessage, isUserBubbleMessage } from "@shared/checkpoint-user-message"
+
 /**
  * Utility functions for message filtering, grouping, and manipulation
  */
@@ -10,6 +12,7 @@ import type {
 	ClineSayTool,
 } from "@shared/ExtensionMessage"
 import { FileIcon, FolderOpenDotIcon, FolderOpenIcon, SearchIcon, ShapesIcon, WrenchIcon } from "lucide-react"
+import { isNotebookRunFollower } from "@/components/chat/notebookTurnRows"
 
 /**
  * Low-stakes tool types that should be grouped together
@@ -29,6 +32,10 @@ export function isLowStakesTool(message: ClineMessage): boolean {
 	if (message.say !== "tool" && message.ask !== "tool") {
 		return false
 	}
+	// SDK history serializes the tool name first. Avoid parsing every large diff
+	// merely to decide whether to group it. Older rows keep the generic decoder.
+	const sdkTool = message.sdkToolCallId && /^\{"tool":"([A-Za-z0-9_]+)"[,}]/.exec(message.text ?? "")?.[1]
+	if (sdkTool) return LOW_STAKES_TOOLS.has(sdkTool)
 	try {
 		const tool = JSON.parse(message.text || "{}") as ClineSayTool
 		return LOW_STAKES_TOOLS.has(tool.tool)
@@ -73,41 +80,12 @@ function isDuplicateAskOptionEcho(message: ClineMessage, previousMessage: ClineM
 	}
 }
 
-function isVisibleCheckpointUserMessage(message: ClineMessage): boolean {
-	return message.type === "say" && (message.say === "task" || message.say === "user_feedback")
-}
-
-function isCheckpointAnswerMessage(messages: ClineMessage[], index: number): boolean {
-	const message = messages[index]
-	if (message?.type !== "say" || message.say !== "user_feedback") {
-		return false
-	}
-
-	for (let cursor = index - 1; cursor >= 0; cursor -= 1) {
-		const previous = messages[cursor]
-		if (previous.say === "checkpoint_created") {
-			continue
-		}
-		if (previous.type === "ask") {
-			return previous.ask === "followup" || previous.ask === "mistake_limit_reached"
-		}
-		if (isVisibleCheckpointUserMessage(previous)) {
-			return false
-		}
-	}
-
-	return false
-}
-
-export function canRestoreWorkspaceFromMessage(messages: ClineMessage[], messageTs: number | undefined): boolean {
-	if (messageTs === undefined) {
-		return false
-	}
-	const index = messages.findIndex((message) => message.ts === messageTs)
-	if (index === -1) {
-		return false
-	}
-	return isVisibleCheckpointUserMessage(messages[index]) && !isCheckpointAnswerMessage(messages, index)
+/**
+ * Prepends the thread's first message (`say: "task"`) to the visible list, so it renders as the
+ * first user bubble. Kept out of the combine/metrics pipeline, which runs on the messages after it.
+ */
+export function withTaskMessage(task: ClineMessage | undefined, visibleMessages: ClineMessage[]): ClineMessage[] {
+	return task?.type === "say" && task.say === "task" ? [task, ...visibleMessages] : visibleMessages
 }
 
 /**
@@ -165,6 +143,10 @@ export function filterVisibleMessages(messages: ClineMessage[]): ClineMessage[] 
 				break
 			case "mcp_server_request_started":
 				return false
+			case "notebook_changes":
+				// A turn's review rows (notes, About you, skills) show as one, led by the first.
+				if (isNotebookRunFollower(arr, index)) return false
+				break
 			case "use_subagents":
 				if (arr.slice(index + 1).some((candidate) => candidate.type === "say" && candidate.say === "subagent")) {
 					return false
@@ -581,6 +563,14 @@ export function groupLowStakesTools(groupedMessages: (ClineMessage | ClineMessag
 		const message = item
 		const messageType = message.say
 		const isLast = i === groupedMessages.length - 1
+		// Child decisions can be followed by sibling progress while still
+		// waiting. Keep their named controls outside collapsed tool groups.
+		if (message.type === "ask" && message.subagentTaskId && message.decisionId) {
+			commitToolGroup()
+			flushPending()
+			result.push(message)
+			continue
+		}
 
 		// Low-stakes tool - absorb pending and add to group
 		if (isLowStakesTool(message)) {

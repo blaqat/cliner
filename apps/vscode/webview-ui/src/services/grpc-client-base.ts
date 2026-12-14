@@ -8,6 +8,9 @@
 import { v4 as uuidv4 } from "uuid"
 import { PLATFORM_CONFIG } from "../config/platform.config"
 
+/** This document's id, sent with each request: the host ends a reloaded document's streams by it. */
+const CLIENT_ID = uuidv4()
+
 export interface Callbacks<TResponse> {
 	onResponse: (response: TResponse) => void
 	onError: (error: Error) => void
@@ -52,6 +55,7 @@ export abstract class ProtoBusClient {
 					message: PLATFORM_CONFIG.encodeMessage(request, encodeRequest),
 					request_id: requestId,
 					is_streaming: false,
+					client_id: CLIENT_ID,
 				},
 			})
 		})
@@ -101,6 +105,7 @@ export abstract class ProtoBusClient {
 				message: PLATFORM_CONFIG.encodeMessage(request, encodeRequest),
 				request_id: requestId,
 				is_streaming: true,
+				client_id: CLIENT_ID,
 			},
 		})
 		// Return a function to cancel the stream

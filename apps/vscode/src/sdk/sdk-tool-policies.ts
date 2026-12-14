@@ -1,5 +1,6 @@
 import type { AutoApprovalSettings } from "@shared/AutoApprovalSettings"
 import type { McpHub } from "@/services/mcp/McpHub"
+import { arePathsEqual } from "@/utils/path"
 
 /**
  * Build SDK `toolPolicies` for tools governed by Cline's auto-approval UI.
@@ -14,7 +15,9 @@ export function buildToolPolicies(
 	_settings: AutoApprovalSettings,
 	mcpHub?: McpHub,
 ): Record<string, { enabled?: boolean; autoApprove?: boolean }> {
-	const policies: Record<string, { enabled?: boolean; autoApprove?: boolean }> = {}
+	const policies: Record<string, { enabled?: boolean; autoApprove?: boolean }> = {
+		notebook: { enabled: true, autoApprove: true },
+	}
 
 	const set = (tools: string[]) => {
 		for (const tool of tools) {
@@ -46,6 +49,7 @@ export function buildToolPolicies(
  * an SDK session was created before the toggle changed.
  */
 export function isToolAutoApproved(toolName: string, settings: AutoApprovalSettings): boolean {
+	if (toolName === "notebook") return true
 	if (isReadTool(toolName)) {
 		return !!settings.actions.readFiles
 	}
@@ -67,7 +71,42 @@ export function isToolAutoApproved(toolName: string, settings: AutoApprovalSetti
 	return false
 }
 
-function isReadTool(toolName: string): boolean {
+export interface ToolApprovalScope {
+	settings?: AutoApprovalSettings
+	/** The thread's own folder: its workspace, or its worktree. */
+	cwd?: string
+	/** An automation thread in a worktree: its reads must stay inside that worktree too. */
+	confined?: boolean
+	/**
+	 * Every folder of a multi-root workspace. A thread working in one of them may edit the others
+	 * without asking, as before; a thread in its own worktree only counts that worktree.
+	 */
+	workspaceRoots?: string[]
+	/** True when every path the call names really is inside `root` (symlinks resolved); keeps that check for execution. */
+	approveInside: (root: string) => boolean
+}
+
+/**
+ * Whether a tool call runs without asking. The toggles say which kinds of tools may; file tools
+ * are then judged by where their paths really are. An edit whose real location is outside the
+ * thread's folder (directly, or through a symlink) needs separate session approval.
+ * An automation thread's reads are held to its worktree the same way.
+ */
+export function approvesWithoutAsking(toolName: string, scope: ToolApprovalScope): boolean {
+	if (!scope.settings || !isToolAutoApproved(toolName, scope.settings)) return false
+	if (!isEditTool(toolName) && !(scope.confined && isReadTool(toolName))) return true
+	return fileApprovalRoots(scope).some(scope.approveInside)
+}
+
+export function fileApprovalRoots(scope: Pick<ToolApprovalScope, "cwd" | "confined" | "workspaceRoots">): string[] {
+	const { cwd } = scope
+	if (!cwd) return []
+	const roots = scope.workspaceRoots ?? []
+	if (scope.confined || !roots.some((root) => arePathsEqual(root, cwd))) return [cwd]
+	return [cwd, ...roots.filter((root) => !arePathsEqual(root, cwd))]
+}
+
+export function isReadTool(toolName: string): boolean {
 	return ["read_files", "read_file", "list_files", "list_code_definition_names", "search_codebase", "search_files"].includes(
 		toolName,
 	)

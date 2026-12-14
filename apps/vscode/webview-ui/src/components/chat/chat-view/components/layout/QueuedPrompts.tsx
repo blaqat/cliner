@@ -1,5 +1,7 @@
 import type { QueuedPrompt } from "@shared/ExtensionMessage"
 import { StringRequest } from "@shared/proto/cline/common"
+import { InterjectPromptRequest } from "@shared/proto/cline/task"
+import { ZapIcon } from "lucide-react"
 import { useState } from "react"
 import { TaskServiceClient } from "@/services/grpc-client"
 
@@ -29,9 +31,11 @@ function queueSummary(items: QueuedPrompt[]): string {
 
 interface QueuedPromptsProps {
 	items?: QueuedPrompt[]
+	/** The queue's own thread: Interject now goes there, never to a thread focused since. */
+	threadId?: string
 }
 
-export function QueuedPrompts({ items = [] }: QueuedPromptsProps) {
+export function QueuedPrompts({ items = [], threadId }: QueuedPromptsProps) {
 	const [cancellingIds, setCancellingIds] = useState<Set<string>>(() => new Set())
 
 	if (items.length === 0) {
@@ -48,6 +52,23 @@ export function QueuedPrompts({ items = [] }: QueuedPromptsProps) {
 				setCancellingIds((current) => {
 					const next = new Set(current)
 					next.delete(promptId)
+					return next
+				})
+			})
+	}
+
+	// Interject now: pull the prompt out of the queue, then stop the current turn and send it.
+	const interjectQueuedPrompt = (item: QueuedPrompt) => {
+		setCancellingIds((current) => new Set(current).add(item.id))
+		TaskServiceClient.cancelQueuedPrompt(StringRequest.create({ value: item.id }))
+			.then(() => TaskServiceClient.interjectPrompt(InterjectPromptRequest.create({ text: item.prompt, taskId: threadId })))
+			.catch((error) => {
+				console.error("Failed to interject queued prompt:", error)
+			})
+			.finally(() => {
+				setCancellingIds((current) => {
+					const next = new Set(current)
+					next.delete(item.id)
 					return next
 				})
 			})
@@ -85,6 +106,20 @@ export function QueuedPrompts({ items = [] }: QueuedPromptsProps) {
 									{attachments}
 								</span>
 							)}
+							<button
+								aria-label="Interject now"
+								className="-my-1.5 flex size-5 shrink-0 items-center justify-center rounded-[3px] text-description hover:bg-toolbar-hover-background hover:text-foreground disabled:pointer-events-none disabled:opacity-50"
+								// The queue only exposes an attachment count, so prompts with attachments can't be re-sent here.
+								disabled={isCancelling || item.attachmentCount > 0}
+								onClick={() => interjectQueuedPrompt(item)}
+								title={
+									item.attachmentCount > 0
+										? "Interject now is unavailable for messages with attachments"
+										: "Interject now: stop the current turn and send this message"
+								}
+								type="button">
+								<ZapIcon aria-hidden="true" size={12} />
+							</button>
 							<button
 								aria-label="Cancel queued message"
 								className="-my-1.5 flex size-5 shrink-0 items-center justify-center rounded-[3px] text-description hover:bg-toolbar-hover-background hover:text-foreground disabled:pointer-events-none disabled:opacity-50"

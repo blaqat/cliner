@@ -171,7 +171,7 @@ export const ToolGroupRenderer = memo(({ messages, allMessages, isLastGroup }: T
 	}
 
 	return (
-		<div className={cn("px-4 py-2 ml-1 text-description")}>
+		<div className={cn("pr-4 pl-3 py-2 ml-1 text-description")}>
 			{/* Header */}
 			<div className="text-[13px] text-description font-semibold mb-1">{summary}:</div>
 
