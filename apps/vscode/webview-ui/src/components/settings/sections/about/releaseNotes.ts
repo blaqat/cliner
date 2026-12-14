@@ -27,8 +27,8 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "test builds fork.64–91",
-		date: "2026-12-11",
+		builds: "test builds fork.64–92",
+		date: "2026-12-14",
 		features: [
 			{
 				heading: "Skillsets",
@@ -74,7 +74,8 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 				notes: [
 					"Each response ends with the files it changed, with lines added and removed. Click one for its diff, or Open all",
 					"Panes: up to 4 side by side or stacked, each with its own thread, task or note page. The focused pane has a border; the others stay live, and clicking into one (or sending, or approving there) focuses it. Drag a pane's header to move it, or use its ⋯ menu. With panes, This thread floats over the focused pane, and only the top-left pane shows the thread-list button",
-					"Open in new pane is on the right-click menu of threads, tabs, tasks, subagents and notes",
+					"Open in new pane is on the right-click menu of threads, tabs, a chat's thread tabs, an automation's step threads, tasks, subagents and notes",
+					"With panes, a thread open in another pane is marked in lists and tabs (a dashed border on a tab, a bar on a row), apart from the focused one in blue and threads no pane shows",
 					"The pinned prompt at the top is the prompt of the reply you're reading, shown with its markdown",
 				],
 			},
