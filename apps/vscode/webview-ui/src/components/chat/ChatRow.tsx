@@ -82,6 +82,7 @@ import { SubagentDecisionControls } from "./SubagentDecisionControls"
 import SubagentStatusRow from "./SubagentStatusRow"
 import { SubagentUpdateRow } from "./SubagentUpdateRow"
 import { ThinkingRow } from "./ThinkingRow"
+import { ThreadTagsToolRow } from "./ThreadTagsToolRow"
 import UserMessage from "./UserMessage"
 import { WalkthroughReadyRow } from "./WalkthroughReadyRow"
 
@@ -476,6 +477,8 @@ export const ChatRowContent = memo(
 					title={title}
 				/>
 			)
+
+			if (tool.tool === "thread_tags") return <ThreadTagsToolRow tool={tool} />
 
 			const notebookTool = parseNotebookTool(tool)
 			if (notebookTool) {

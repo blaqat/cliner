@@ -59,6 +59,7 @@ import type {
 } from "@shared/ExtensionMessage"
 import { type MessageReferenceInfo, parseMessageReferences } from "@shared/message-references"
 import { Logger } from "@shared/services/Logger"
+import { parseTagInput, sameTag, threadTagText } from "@shared/thread-tags"
 import * as path from "path"
 import { isClineManagedProvider } from "@/shared/utils/cline"
 import { arePathsEqual, getDesktopDir } from "@/utils/path"
@@ -945,6 +946,27 @@ function sdkToolToClineSayTool(toolName: string, input?: unknown): ClineSayTool 
 			return {
 				tool: "useSkill",
 				path: skillName,
+			}
+		}
+
+		case "thread_tags": {
+			const tags = (key: string) => {
+				const values = parsedInput?.[key]
+				const parsed = Array.isArray(values)
+					? values.flatMap((value) => {
+							const tag = typeof value === "string" ? parseTagInput(value) : undefined
+							return tag ? [tag] : []
+						})
+					: []
+				return parsed.filter((tag, index) => parsed.findIndex((other) => sameTag(tag, other)) === index)
+			}
+			const add = tags("add")
+			const remove = tags("remove").filter((tag) => !add.some((other) => sameTag(tag, other)))
+			return {
+				tool: "thread_tags",
+				threadTagAdd: add.map(threadTagText),
+				threadTagRemove: remove.map(threadTagText),
+				threadTagPending: true,
 			}
 		}
 
@@ -2073,6 +2095,10 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 					}
 
 					const sayTool = toDisplaySayTool(sdkToolToClineSayTool(toolName, storedInput), state.currentCwd())
+					if (sayTool.tool === "thread_tags") {
+						sayTool.threadTagPending = false
+						sayTool.threadTagError = getStringField(parseToolInput(event.output), "error") ?? event.error
+					}
 					if (sayTool.tool === "notebook" && sayTool.action !== "read") {
 						sayTool.notebookError = getStringField(parseToolInput(event.output), "error") ?? event.error
 					}

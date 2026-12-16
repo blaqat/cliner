@@ -32,6 +32,7 @@ export interface SdkSessionLifecycleOptions {
 	acquireSessionLease?: (id: string, input?: Parameters<VscodeSessionHost["start"]>[0]) => Promise<() => Promise<void>>
 	resolveSideThread?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveSideThread"]
 	resolveNotebook?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveNotebook"]
+	resolveThreadTags?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveThreadTags"]
 	resolveAutomationOutput?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveAutomationOutput"]
 	resolveAboutYou?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveAboutYou"]
 	/** Adds the grep_threads/read_thread transcript tools, gated by the conversation's mentioned-thread allow-list. */
@@ -964,6 +965,7 @@ export class SdkSessionLifecycle {
 	private createHost(): Promise<SdkSessionHost> {
 		return VscodeSessionHost.create({
 			resolveNotebook: this.options.resolveNotebook,
+			resolveThreadTags: this.options.resolveThreadTags,
 			resolveAutomationOutput: this.options.resolveAutomationOutput,
 			resolveAboutYou: this.options.resolveAboutYou,
 			resolveSideThread: this.options.resolveSideThread,

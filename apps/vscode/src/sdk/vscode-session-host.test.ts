@@ -103,6 +103,24 @@ describe("VscodeSessionHost telemetry wiring", () => {
 		await host.dispose()
 	})
 
+	it("binds thread tags to each session and auto-approves in Ask and act modes", async () => {
+		const threadTags = { update: vi.fn(async () => {}) }
+		const resolveThreadTags = vi.fn(() => threadTags)
+		const host = await VscodeSessionHost.create({ mcpHub: {} as never, resolveThreadTags })
+		for (const mode of ["plan", "act"] as const) {
+			await host.start({ ...gitStartInput, mode })
+			expect(resolveThreadTags).toHaveBeenLastCalledWith(
+				expect.objectContaining({ config: expect.objectContaining({ sessionId: "git-task" }) }),
+			)
+			expect(mockCreateVscodeExtraTools).toHaveBeenLastCalledWith(
+				expect.anything(),
+				expect.objectContaining({ threadTags }),
+			)
+			expect(mockInnerStart.mock.lastCall?.[0].toolPolicies.thread_tags).toEqual({ enabled: true, autoApprove: true })
+		}
+		await host.dispose()
+	})
+
 	it("adds the notebook tool context and task prompt only for grouped sessions, including Ask mode", async () => {
 		const notebook = {
 			group: {

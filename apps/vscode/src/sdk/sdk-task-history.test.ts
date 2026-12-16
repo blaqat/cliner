@@ -615,6 +615,38 @@ describe("SdkTaskHistory", () => {
 		})
 	})
 
+	it("merges concurrent tool edits only into their own thread's metadata", async () => {
+		const main = makeSessionRecord("main", {
+			metadata: { taskGroupId: "group", tags: [{ kind: "label", value: "main", source: "user" }] },
+		})
+		const { history, getSession } = makeHistory([
+			main,
+			makeSessionRecord("side", {
+				metadata: { parentTaskId: "main", taskGroupId: "group", tags: [], dismissedAutoTags: ["abc-123"] },
+			}),
+		])
+		await Promise.all([
+			history.editThreadTags("side", { add: [{ kind: "ticket", value: "ABC-123" }], remove: [] }),
+			history.editThreadTags("side", { add: [{ kind: "label", value: "release-5" }], remove: [] }),
+			history.addAutoTicketTags("side", "ABC-123 ABC-456"),
+		])
+		expect((await getSession("side"))?.metadata).toMatchObject({
+			parentTaskId: "main",
+			taskGroupId: "group",
+			dismissedAutoTags: [],
+			tags: [
+				{ kind: "ticket", value: "ABC-123", source: "user" },
+				{ kind: "label", value: "release-5", source: "user" },
+				{ kind: "ticket", value: "ABC-456", source: "auto" },
+			],
+		})
+		expect((await getSession("main"))?.metadata).toEqual(main.metadata)
+		await expect(history.editThreadTags("missing", { add: [{ kind: "label", value: "x" }], remove: [] })).rejects.toThrow(
+			"no longer exists",
+		)
+		await history.dispose()
+	})
+
 	it("adds auto ticket tags from a user message, skipping existing and dismissed ones", async () => {
 		const { history, updateSession } = makeHistory([
 			makeSessionRecord("task-1", {

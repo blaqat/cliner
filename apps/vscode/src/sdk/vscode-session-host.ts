@@ -56,6 +56,7 @@ import type { SdkSessionHost } from "./session-host"
 import { type SideThreadContext, withSideThreadNotes } from "./side-thread-tools"
 import type { AboutYouContext } from "./task-groups/about-you"
 import type { TaskNotebookContext } from "./task-groups/notebook-context"
+import type { ThreadTagsContext } from "./task-groups/thread-tags-tool"
 import type { ThreadTranscriptToolsContext } from "./task-groups/thread-transcript-tool"
 import { createVscodeExtraTools } from "./vscode-runtime-builder"
 import { getEffectiveTerminalExecutionMode } from "./vscode-terminal-execution-mode"
@@ -93,6 +94,7 @@ export interface VscodeSessionHostOptions {
 	/** Per-tool approval policies derived from the user's auto-approval settings. */
 	toolPolicies?: Record<string, ToolPolicy>
 	resolveSideThread?: (input: ClineCoreStartInput) => Promise<SideThreadContext | undefined>
+	resolveThreadTags?: (input: ClineCoreStartInput) => ThreadTagsContext | undefined
 	resolveNotebook?: (input: ClineCoreStartInput) => Promise<TaskNotebookContext | undefined>
 	resolveAutomationOutput?: (input: ClineCoreStartInput) => AutomationOutputContext | undefined
 	/** About you: the user's global notes (added to the system prompt) and the tool that proposes changes to them. */
@@ -173,11 +175,13 @@ export class VscodeSessionHost implements SdkSessionHost {
 				: input
 			const requestedTerminalExecutionMode = StateManager.get().getGlobalStateKey("vscodeTerminalExecutionMode")
 			const sideThread = await options.resolveSideThread?.(inputWithRemoteConfig)
+			const threadTags = options.resolveThreadTags?.(inputWithRemoteConfig)
 			const notebook = await options.resolveNotebook?.(inputWithRemoteConfig)
 			const aboutYou = await options.resolveAboutYou?.(inputWithRemoteConfig)
 			const threadTranscript = await options.resolveThreadTranscript?.(inputWithRemoteConfig)
 			const automationOutput = options.resolveAutomationOutput?.(inputWithRemoteConfig)
 			const extraTools = await createVscodeExtraTools(options.mcpHub, {
+				threadTags,
 				notebook,
 				aboutYou,
 				sideThread,
@@ -263,6 +267,7 @@ export class VscodeSessionHost implements SdkSessionHost {
 				toolPolicies: {
 					...inputWithRemoteConfig.toolPolicies,
 					notebook: { enabled: true, autoApprove: true },
+					thread_tags: { enabled: true, autoApprove: true },
 					...(automationOutput ? { automation_output: { enabled: true, autoApprove: true } } : {}),
 					// Only stages a proposal; the user keeps or drops it in the review row.
 					about_you: { enabled: true, autoApprove: true },
