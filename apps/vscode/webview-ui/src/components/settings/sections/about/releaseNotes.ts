@@ -46,6 +46,10 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"Minimap hover starts with You: and Agent:",
 				],
 			},
+			{
+				heading: "Tags",
+				notes: ["Cline can add or remove the thread's tags when a prompt, skill or walkthrough asks"],
+			},
 		],
 	},
 	{
