@@ -549,7 +549,7 @@ describe("ThreadList › Open in new pane", () => {
 		renderList({ currentThreadId: "wait" })
 		expect(rowFor("wait").className).toContain("bg-selection/40")
 		expect(rowFor("wait").className).toContain("shadow-[inset_2px_0_0_var(--vscode-focusBorder)]")
-		expect(rowFor("done").className).toContain("bg-selection/15")
+		expect(rowFor("done").className).toContain("bg-selection/25")
 		expect(rowFor("done").className).not.toContain("inset_2px")
 	})
 
@@ -560,7 +560,7 @@ describe("ThreadList › Open in new pane", () => {
 		const taskRow = screen.getByTestId("one-view-task-row")
 		expect(taskRow).toHaveAttribute("data-in-other-pane", "true")
 		expect(taskRow).toHaveAttribute("title", "Release 3 · Open in another pane")
-		expect(taskRow.className).toContain("bg-selection/15")
+		expect(taskRow.className).toContain("bg-selection/25")
 		expect(taskRow.className).not.toContain("inset_2px")
 	})
 

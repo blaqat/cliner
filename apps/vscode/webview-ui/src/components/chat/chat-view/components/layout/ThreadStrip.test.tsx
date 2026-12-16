@@ -194,7 +194,7 @@ describe("ThreadStrip › panes", () => {
 		expect(main.className).toContain("bg-selection/40")
 		expect(asideChip.className).not.toContain("border-dashed")
 		expect(asideChip.className).toContain("border-(--vscode-focusBorder)/70")
-		expect(asideChip.className).toContain("bg-selection/15")
+		expect(asideChip.className).toContain("bg-selection/25")
 	})
 
 	it("with one pane the active tab still has the dashed mark and no tab is marked open elsewhere", () => {

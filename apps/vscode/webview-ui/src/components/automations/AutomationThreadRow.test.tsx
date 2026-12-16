@@ -371,7 +371,7 @@ describe("AutomationThreadRow › panes", () => {
 		fireEvent.click(within(row).getByTestId("automation-row-fold"))
 		expect(within(row).getByTitle("Open Plan B · Open in another pane")).toHaveAttribute("data-in-other-pane", "true")
 		expect(within(row).getByTitle("Open Plan A")).not.toHaveAttribute("data-in-other-pane")
-		expect(within(row).getByTitle("Open Plan B · Open in another pane").className).toContain("bg-selection/15")
+		expect(within(row).getByTitle("Open Plan B · Open in another pane").className).toContain("bg-selection/25")
 	})
 
 	it("gives the step thread on screen the active mark (left bar and selection)", () => {

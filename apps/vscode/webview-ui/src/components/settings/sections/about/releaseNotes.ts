@@ -34,7 +34,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 				heading: "Panes",
 				notes: [
 					"The focused thread has a dashed border on tabs and a left bar on list rows",
-					"Threads open in another pane have a solid border on tabs and a light tint on rows",
+					"Threads open in another pane have a solid border on tabs and a thin outline on rows",
 					"Tasks open in another pane are marked in the list too",
 				],
 			},
