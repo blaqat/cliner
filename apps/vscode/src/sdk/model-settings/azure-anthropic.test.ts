@@ -59,6 +59,7 @@ describe("Anthropic on Azure", () => {
 		".services.ai.azure.com",
 		".cognitiveservices.azure.com",
 		".openai.azure.com",
+		".azure-api.net",
 	])("detects and normalizes %s including a prefix", (host) => {
 		for (const suffix of ["", "/", "/v1", "/v1/", "/v1/messages", "/v1/messages/"]) {
 			const url = `https://resource${host}/ant/anthropic${suffix}?api-version=2024-06-01`
@@ -99,6 +100,26 @@ describe("Anthropic on Azure", () => {
 			headers: { "x-api-key": "fake-test-key", "api-key": "fake-test-key" },
 		})
 		expect(config.options).not.toHaveProperty("apiVersion")
+	})
+
+	it("routes an API Management gateway's /anthropic path to Messages, with its own key header too", async () => {
+		const { connection, settings, deps, pick } = fixture()
+		connection.baseUrl = "https://corp.azure-api.net/ant/anthropic"
+		connection.keyHeader = "Ocp-Apim-Subscription-Key"
+		expect(connectionProviderId(connection)).toBe("anthropic")
+		const config = await resolveConnectionConfig(connection, deps)
+		expect(config).toMatchObject({
+			providerId: "anthropic",
+			baseUrl: "https://corp.azure-api.net/ant/anthropic/v1",
+			headers: {
+				"x-api-key": "fake-test-key",
+				"api-key": "fake-test-key",
+				"Ocp-Apim-Subscription-Key": "fake-test-key",
+			},
+		})
+		expect(config.options).not.toHaveProperty("apiVersion")
+		const runtime = await configuredProviderConfig(settings, pick, deps)
+		expect(runtime).toMatchObject({ providerId: "anthropic", baseUrl: "https://corp.azure-api.net/ant/anthropic/v1" })
 	})
 
 	it("builds a native Anthropic runtime config with the entered model id", async () => {

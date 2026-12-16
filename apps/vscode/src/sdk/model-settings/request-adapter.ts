@@ -28,8 +28,9 @@ export interface ConnectionAuthDependencies {
 }
 /** The header a compatible connection's own key goes in, when it has one and isn't sent as Bearer. */
 export function keyHeaderOf(connection: Connection): string | undefined {
-	if (azureAnthropicBaseUrl(connection.baseUrl) || connection.kind !== "openai-compatible" || !connection.keyHeader)
-		return undefined
+	// Anthropic on Azure always sends x-api-key and api-key; a key header of its own (an API Management
+	// subscription header) goes alongside them.
+	if (connection.kind !== "openai-compatible" || !connection.keyHeader) return undefined
 	return connection.auth.kind === "keychain" || connection.auth.kind === "environment" ? connection.keyHeader : undefined
 }
 /** Construct per-request config. Never looks up a provider-wide key except an explicit sdk-account. */

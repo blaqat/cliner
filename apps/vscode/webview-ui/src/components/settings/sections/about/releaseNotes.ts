@@ -27,12 +27,14 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-5",
 		title: "Release 5",
-		builds: "test builds fork.94–95",
+		builds: "test builds fork.94–96",
 		date: "2026-12-16",
 		features: [
 			{
 				heading: "Models",
-				notes: ["Anthropic models on Azure (base URL ending /anthropic) connect with Anthropic's format"],
+				notes: [
+					"Anthropic models on Azure or behind an Azure API Management gateway (base URL ending /anthropic) connect with Anthropic's format",
+				],
 			},
 			{
 				heading: "Panes",

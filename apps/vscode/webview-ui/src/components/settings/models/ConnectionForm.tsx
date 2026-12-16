@@ -443,9 +443,12 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 				/>
 			)}
 			{anthropic && (
-				<Hint>Anthropic on Azure · Anthropic Messages · no API version. Keys are sent in x-api-key and api-key.</Hint>
+				<Hint>
+					Anthropic on Azure · Anthropic Messages · no API version. The key is sent {sentInWords(keySentIn(connection))}
+					.
+				</Hint>
 			)}
-			{!anthropic && (authKind === "keychain" || authKind === "environment") && (
+			{(authKind === "keychain" || authKind === "environment") && (
 				<KeyHeaderField
 					connection={connection}
 					onSave={(keyHeader) => save({ keyHeader })}

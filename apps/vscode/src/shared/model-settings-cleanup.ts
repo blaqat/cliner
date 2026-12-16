@@ -13,11 +13,18 @@ const ENDPOINT = /\/(chat\/completions|responses|completions)$/
 
 export const isAzureHost = (host: string) => AZURE_HOSTS.some((suffix) => host.toLowerCase().endsWith(suffix))
 
-/** Azure-hosted Claude uses Messages, including endpoints below a gateway path prefix. */
+/** Azure API Management gateways, which often front Foundry's Claude endpoints under a path of their own. */
+const isAzureGatewayHost = (host: string) => host.toLowerCase().endsWith(".azure-api.net")
+
+/**
+ * Azure-hosted Claude uses Messages, on Azure's own hosts or behind an API Management gateway
+ * (`https://x.azure-api.net/ant/anthropic`), including endpoints below a gateway path prefix.
+ */
 export function azureAnthropicBaseUrl(baseUrl: string | null | undefined): string | undefined {
 	try {
 		const url = new URL(baseUrl?.trim() ?? "")
-		if (!["https:", "http:"].includes(url.protocol) || !isAzureHost(url.hostname)) return undefined
+		if (!["https:", "http:"].includes(url.protocol) || !(isAzureHost(url.hostname) || isAzureGatewayHost(url.hostname)))
+			return undefined
 		const path = /^(.*?\/anthropic)(?:\/|$)/i.exec(url.pathname)?.[1]
 		return path ? `${url.origin}${path}` : undefined
 	} catch {

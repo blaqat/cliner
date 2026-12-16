@@ -54,7 +54,12 @@ const BEARER = "Authorization: Bearer"
 
 /** Where a compatible connection's key goes, the way its requests send it. */
 export const keySentIn = (connection: CompatibleConnection): string => {
-	if (azureAnthropicBaseUrl(connection.baseUrl)) return "x-api-key and api-key"
+	if (azureAnthropicBaseUrl(connection.baseUrl)) {
+		const own = connection.keyHeader?.toLowerCase()
+		return own && own !== "x-api-key" && own !== "api-key"
+			? `x-api-key, api-key and ${connection.keyHeader}`
+			: "x-api-key and api-key"
+	}
 	if (connection.keyHeader) {
 		return connection.keyHeader
 	}
@@ -67,7 +72,7 @@ export const keySentIn = (connection: CompatibleConnection): string => {
 }
 
 export const sentInWords = (header: string) =>
-	header === BEARER ? "as Authorization: Bearer" : `in the ${header} header${header === "x-api-key and api-key" ? "s" : ""}`
+	header === BEARER ? "as Authorization: Bearer" : `in the ${header} header${header.includes(" and ") ? "s" : ""}`
 
 /** An Azure host at its root, /openai or /openai/v1 goes to the v1 path when no version is set, and needs none. */
 export const versionNotNeeded = (url: string | null | undefined) => {
