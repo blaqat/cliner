@@ -180,6 +180,7 @@ export class MessageTranslatorState {
 		private readonly getUiMode?: () => "plan" | "act" | "yolo" | undefined,
 		private readonly getCwd?: () => string | undefined,
 		private readonly getActiveModelId?: () => string | undefined,
+		private readonly getActiveProviderBaseUrl?: () => string | undefined,
 	) {
 		this.minter = minter
 	}
@@ -187,6 +188,10 @@ export class MessageTranslatorState {
 	/** Provider backing the active turn, if the host can supply it. */
 	activeProviderId(): string | undefined {
 		return this.getActiveProviderId?.()
+	}
+
+	activeProviderBaseUrl(): string | undefined {
+		return this.getActiveProviderBaseUrl?.()
 	}
 
 	/** Model backing the active turn, if the host can supply it. */
@@ -1507,7 +1512,13 @@ function pushTurnErrorRows(
 	error: { message?: string; status?: number; code?: string },
 	errorClass?: ProviderErrorClass,
 ): void {
-	const errorPayload = reshapeErrorForWebview(error, state.activeProviderId(), state.activeModelId(), errorClass)
+	const errorPayload = reshapeErrorForWebview(
+		error,
+		state.activeProviderId(),
+		state.activeModelId(),
+		errorClass,
+		state.activeProviderBaseUrl(),
+	)
 	messages.push(
 		{
 			ts: state.nextTs(),
@@ -3031,6 +3042,7 @@ export function reshapeErrorForWebview(
 	providerId?: string,
 	modelId?: string,
 	errorClass?: ProviderErrorClass,
+	baseUrl?: string,
 ): string {
 	// The ClineError-JSON branches below are cline-provider flows (balance,
 	// spend limit), so "cline" stays their fallback id. The missing-credential
@@ -3073,7 +3085,7 @@ export function reshapeErrorForWebview(
 	// and so does an *unknown* provider id: rewriting without knowing the
 	// provider could suppress that sign-in card for a cline-account failure.
 	if (errorClass === "auth" && providerId !== undefined && !isClineManagedProvider(providerId)) {
-		return describeCredentialRejectedError(rawMessage, providerId)
+		return describeCredentialRejectedError(rawMessage, providerId, baseUrl)
 	}
 
 	// Try to extract structured error info from the error message.
@@ -3133,7 +3145,7 @@ export function reshapeErrorForWebview(
 				},
 			})
 		}
-		const credentialMessage = describeMissingCredentialError(rawMessage, providerId)
+		const credentialMessage = describeMissingCredentialError(rawMessage, providerId, baseUrl)
 		if (credentialMessage) {
 			return credentialMessage
 		}

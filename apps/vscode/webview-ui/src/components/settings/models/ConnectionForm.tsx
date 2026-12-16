@@ -1,5 +1,10 @@
 import type { CompatibleConnection, Connection, ConnectionAuth, Header } from "@shared/model-settings"
-import { cleanBaseUrl, isPreResponsesApiVersion, RESPONSES_API_VERSION } from "@shared/model-settings-cleanup"
+import {
+	azureAnthropicBaseUrl,
+	cleanBaseUrl,
+	isPreResponsesApiVersion,
+	RESPONSES_API_VERSION,
+} from "@shared/model-settings-cleanup"
 import { useState } from "react"
 import { cn } from "@/lib/utils"
 import { settingsConnectionElementId } from "../settingsTargets"
@@ -294,11 +299,13 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 	}
 
 	// A gateway in front of Azure has its own host, and a saved version has to stay reachable to clear it.
+	const anthropic = !!azureAnthropicBaseUrl(connection.baseUrl)
 	const azure =
-		isAzureUrl(connection.baseUrl) ||
-		/\/openai(\/|$)/.test(connection.baseUrl ?? "") ||
-		connection.auth.kind === "azure-identity" ||
-		!!connection.azureApiVersion
+		!anthropic &&
+		(isAzureUrl(connection.baseUrl) ||
+			/\/openai(\/|$)/.test(connection.baseUrl ?? "") ||
+			connection.auth.kind === "azure-identity" ||
+			!!connection.azureApiVersion)
 	const inputIds = `${anchor}-control`
 	// A fix link lands on what needs fixing: the key, once the URL is fine.
 	const keyNeeded = authKind === "keychain" && !keyConfigured && !!connection.baseUrl && isValidUrl(connection.baseUrl)
@@ -372,6 +379,12 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 				isDraft &&
 				!urlLocked && <Hint>Or paste a URL or curl command from your provider, and the fields it names fill in.</Hint>
 			)}
+			{azure && (
+				<Hint>
+					For Claude on Azure, include /anthropic in the base URL. Custom Anthropic gateways can use Add provider →
+					Anthropic.
+				</Hint>
+			)}
 			{lockedWords.length > 0 && (
 				<Why tone="warn">
 					{organization} sets the {lockedWords.join(", ")} here. Ask your admin to change{" "}
@@ -429,7 +442,10 @@ export const ConnectionForm = ({ connection, isDraft }: { connection: Compatible
 					value={connection.auth.kind === "environment" ? connection.auth.variable : ""}
 				/>
 			)}
-			{(authKind === "keychain" || authKind === "environment") && (
+			{anthropic && (
+				<Hint>Anthropic on Azure · Anthropic Messages · no API version. Keys are sent in x-api-key and api-key.</Hint>
+			)}
+			{!anthropic && (authKind === "keychain" || authKind === "environment") && (
 				<KeyHeaderField
 					connection={connection}
 					onSave={(keyHeader) => save({ keyHeader })}

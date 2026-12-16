@@ -138,3 +138,32 @@ describe("reading a pasted URL or curl command", () => {
 		expect(isAzureOpenAiHost(null)).toBe(false)
 	})
 })
+
+describe("Azure Anthropic paste", () => {
+	it.each(["", "/", "/v1", "/v1/messages"])("preserves the Anthropic endpoint %s", (suffix) => {
+		expect(read(`https://r.services.ai.azure.com/ant/anthropic${suffix}`)).toMatchObject({
+			kind: "azure-anthropic",
+			baseUrl: "https://r.services.ai.azure.com/ant/anthropic",
+			azureApiVersion: null,
+			keyHeader: null,
+		})
+	})
+	it.each(["x-api-key", "api-key"])("reads a Messages curl with %s", (header) => {
+		const pasted = read(
+			`curl 'https://r.cognitiveservices.azure.com/anthropic/v1/messages?api-version=2024-06-01' -H '${header}: ${FAKE_KEY}' -H 'anthropic-version: 2023-06-01' -d '{"model":"claude-sonnet-4-5","messages":[]}'`,
+		)
+		expect(pasted).toMatchObject({
+			kind: "azure-anthropic",
+			baseUrl: "https://r.cognitiveservices.azure.com/anthropic",
+			azureApiVersion: null,
+			keyHeader: null,
+			key: { value: FAKE_KEY },
+			model: "claude-sonnet-4-5",
+			headers: [{ name: "anthropic-version", value: "2023-06-01" }],
+		})
+		expect(pasted.notes.join(" ")).toContain("Anthropic on Azure")
+	})
+	it("does not call an Anthropic URL Azure OpenAI", () => {
+		expect(isAzureOpenAiHost("https://r.services.ai.azure.com/anthropic")).toBe(false)
+	})
+})

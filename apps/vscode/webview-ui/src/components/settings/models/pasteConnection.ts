@@ -1,4 +1,5 @@
 import {
+	azureAnthropicBaseUrl,
 	findOpenAiDeployment,
 	isAzureHost,
 	responsesApiVersion,
@@ -12,7 +13,7 @@ const ENV_REF = /^\$\{?([A-Za-z_][A-Za-z0-9_]*)\}?$/
 
 export const isAzureOpenAiHost = (url: string | null | undefined) => {
 	try {
-		return isAzureHost(new URL(url ?? "").hostname)
+		return !azureAnthropicBaseUrl(url) && isAzureHost(new URL(url ?? "").hostname)
 	} catch {
 		return false
 	}
@@ -20,7 +21,7 @@ export const isAzureOpenAiHost = (url: string | null | undefined) => {
 
 /** What a pasted URL or curl command says about a connection. Nothing is sent to read it. */
 export type PastedConnection = {
-	kind: "azure" | "apim" | "openai" | "gateway"
+	kind: "azure-anthropic" | "azure" | "apim" | "openai" | "gateway"
 	baseUrl: string
 	/** A version to set, null to clear one, undefined to leave it. */
 	azureApiVersion?: string | null
@@ -107,7 +108,15 @@ export function readPastedConnection(text: string): PastedConnection | { problem
 	}
 	pasted.rich ||= basePath !== path || !!deployment || !!version
 
-	if (isAzureHost(host)) {
+	const anthropicBase = azureAnthropicBaseUrl(url.toString())
+	if (anthropicBase) {
+		pasted.kind = "azure-anthropic"
+		pasted.baseUrl = anthropicBase
+		pasted.azureApiVersion = null
+		pasted.keyHeader = null
+		pasted.rich ||= path !== new URL(anthropicBase).pathname
+		notes.push(`Anthropic on Azure (${host.split(".")[0]})`, "Anthropic Messages, no API version")
+	} else if (isAzureHost(host)) {
 		// One base for every deployment; the v1 path serves Chat and Responses with no version to keep current.
 		pasted.kind = "azure"
 		pasted.baseUrl = `${url.origin}/openai/v1`
@@ -153,14 +162,26 @@ export function readPastedConnection(text: string): PastedConnection | { problem
 		if (KEY_HEADERS.includes(lower)) {
 			pasted.key = readKey(header.value) ?? pasted.key
 			// Bearer is what a connection sends with no key header; Azure's own hosts get api-key either way.
-			pasted.keyHeader = lower === "authorization" ? (pasted.kind === "azure" ? "api-key" : null) : header.name
+			pasted.keyHeader = anthropicBase
+				? null
+				: lower === "authorization"
+					? pasted.kind === "azure"
+						? "api-key"
+						: null
+					: header.name
 			continue
 		}
 		pasted.headers.push({ name: header.name, value: ENV_REF.test(header.value) ? "" : header.value })
 	}
 	const key = pasted.key && ("variable" in pasted.key ? `the key from $${pasted.key.variable}` : "your key")
 	if (key || pasted.keyHeader) {
-		notes.push(pasted.keyHeader ? `${key ?? "the key"}, sent in ${pasted.keyHeader}` : key!)
+		notes.push(
+			anthropicBase
+				? `${key ?? "the key"}, sent in x-api-key and api-key`
+				: pasted.keyHeader
+					? `${key ?? "the key"}, sent in ${pasted.keyHeader}`
+					: key!,
+		)
 	}
 	for (const header of pasted.headers) {
 		notes.push(header.value ? `header ${header.name}` : `header ${header.name} (type its value)`)

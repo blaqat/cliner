@@ -12,6 +12,7 @@ import {
 	type RoleSettings,
 	resolveModelValues,
 } from "@shared/model-settings"
+import { azureAnthropicBaseUrl } from "@shared/model-settings-cleanup"
 import type { ModelSettingsState } from "@shared/model-settings-state"
 import { settingsModelElementId } from "../settingsTargets"
 import { isAzureOpenAiHost } from "./pasteConnection"
@@ -53,6 +54,7 @@ const BEARER = "Authorization: Bearer"
 
 /** Where a compatible connection's key goes, the way its requests send it. */
 export const keySentIn = (connection: CompatibleConnection): string => {
+	if (azureAnthropicBaseUrl(connection.baseUrl)) return "x-api-key and api-key"
 	if (connection.keyHeader) {
 		return connection.keyHeader
 	}
@@ -64,7 +66,8 @@ export const keySentIn = (connection: CompatibleConnection): string => {
 	return path === "" || path === "/openai" || /\/openai\/deployments\/[^/]+$/.test(path) ? "api-key" : BEARER
 }
 
-export const sentInWords = (header: string) => (header === BEARER ? "as Authorization: Bearer" : `in the ${header} header`)
+export const sentInWords = (header: string) =>
+	header === BEARER ? "as Authorization: Bearer" : `in the ${header} header${header === "x-api-key and api-key" ? "s" : ""}`
 
 /** An Azure host at its root, /openai or /openai/v1 goes to the v1 path when no version is set, and needs none. */
 export const versionNotNeeded = (url: string | null | undefined) => {
@@ -95,9 +98,10 @@ export const connectionSummary = (connection: Connection, configured: Record<str
 						: connection.kind === "provider" && Object.keys(connection.secretRefs).length
 							? "Credentials saved"
 							: "No key"
-	const parts = [key]
+	const anthropic = !!azureAnthropicBaseUrl(connection.baseUrl)
+	const parts = anthropic ? ["Anthropic on Azure · Anthropic Messages", key] : [key]
 	if (connection.kind === "openai-compatible") {
-		if (connection.azureApiVersion) {
+		if (connection.azureApiVersion && !anthropic) {
 			parts.push(`api-version ${connection.azureApiVersion}`)
 		}
 	}

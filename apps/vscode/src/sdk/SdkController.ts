@@ -911,6 +911,7 @@ export class Controller {
 			// The shim starts as "unknown" (filtered out by getTaskModelId), so
 			// fresh sessions still resolve through their start metadata.
 			() => this.getTaskModelId() ?? this.getSessionModelId(),
+			() => this.sessions.getActiveSession()?.startConfig?.providerBaseUrl,
 		)
 		// Warm the synchronous workspace-root snapshot used for display-path
 		// relativization (getWorkspaceRoot never rejects — it falls back internally).
@@ -2322,6 +2323,7 @@ export class Controller {
 			() => context.mode,
 			() => this.lastKnownWorkspaceRoot,
 			() => this.sessions.getSession(id)?.startConfig?.modelId,
+			() => this.sessions.getSession(id)?.startConfig?.providerBaseUrl,
 		)
 		const turn = new TurnStateTracker(translator.getMinter())
 		const messages = new SdkMessageCoordinator({

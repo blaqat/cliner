@@ -8,7 +8,12 @@ import {
 	type ModelValues,
 	ModelValuesSchema,
 } from "@shared/model-settings"
-import { compatibleApiFormat, refusesTemperature } from "@shared/model-settings-cleanup"
+import {
+	azureAnthropicBaseUrl,
+	compatibleApiFormat,
+	connectionProviderId,
+	refusesTemperature,
+} from "@shared/model-settings-cleanup"
 import type { ConnectionSecretStore } from "./connection-secret-store"
 import { connectionProviderOptions } from "./provider-options"
 
@@ -23,7 +28,8 @@ export interface ConnectionAuthDependencies {
 }
 /** The header a compatible connection's own key goes in, when it has one and isn't sent as Bearer. */
 export function keyHeaderOf(connection: Connection): string | undefined {
-	if (connection.kind !== "openai-compatible" || !connection.keyHeader) return undefined
+	if (azureAnthropicBaseUrl(connection.baseUrl) || connection.kind !== "openai-compatible" || !connection.keyHeader)
+		return undefined
 	return connection.auth.kind === "keychain" || connection.auth.kind === "environment" ? connection.keyHeader : undefined
 }
 /** Construct per-request config. Never looks up a provider-wide key except an explicit sdk-account. */
@@ -60,6 +66,7 @@ export async function resolveConnectionConfig(
 		if (/[\r\n]/.test(value)) throw new Error("Invalid header value")
 		headers[h.name] = value
 	}
+	const anthropicBase = connectionProviderId(connection) === "anthropic" ? azureAnthropicBaseUrl(connection.baseUrl) : undefined
 	const keyHeader = keyHeaderOf(connection)
 	if (keyHeader && apiKey.trim()) headers[keyHeader] = apiKey
 	const options: Record<string, unknown> =
@@ -70,17 +77,24 @@ export async function resolveConnectionConfig(
 			if (value === undefined) throw new Error("Provider credential is missing")
 			options[field] = value
 		}
+	// Foundry Messages uses Anthropic's version header, not Azure OpenAI's api-version query.
+	// Keep both key spellings for Azure deployments that accept either style.
+	if (anthropicBase && apiKey.trim() && connection.auth.kind !== "azure-identity") {
+		for (const name of Object.keys(headers)) if (["api-key", "x-api-key"].includes(name.toLowerCase())) delete headers[name]
+		headers["api-key"] = apiKey
+		headers["x-api-key"] = apiKey
+	}
+	if (anthropicBase) delete options.apiVersion
 	if (connection.auth.kind === "azure-identity" && apiKey.trim()) headers.Authorization = `Bearer ${apiKey}`
 	return {
 		...account,
-		// OpenAI and Azure talk Responses through OpenAI's adapter; other servers talk Chat (see compatibleApiFormat).
-		providerId:
-			connection.kind === "provider"
-				? connection.providerId
-				: compatibleApiFormat(connection.baseUrl) === "responses"
-					? "openai-native"
-					: "openai-compatible",
-		...(connection.baseUrl !== null ? { baseUrl: connection.baseUrl } : {}),
+		providerId: connectionProviderId(connection),
+		// AI SDK Anthropic appends /messages; its custom base must include /v1.
+		...(anthropicBase
+			? { baseUrl: `${anthropicBase}/v1` }
+			: connection.baseUrl !== null
+				? { baseUrl: connection.baseUrl }
+				: {}),
 		...(account
 			? {}
 			: { apiKey: connection.auth.kind === "azure-identity" ? "" : apiKey, apiKeyEnv: [], apiKeyResolver: undefined }),
@@ -167,7 +181,7 @@ async function assembleModelRequest(input: PrepareModelRequestInput, deps: Conne
 	const dropUnconfiguredAuth = (headers: Headers) => {
 		for (const name of ["authorization", "api-key"]) if (!configuredHeaders.has(name)) headers.delete(name)
 	}
-	if (connection.kind === "openai-compatible") {
+	if (connection.kind === "openai-compatible" && config.providerId !== "anthropic") {
 		const format = compatibleApiFormat(connection.baseUrl)
 		// A key in its own header is the only copy sent: the SDK's Bearer and api-key lines go.
 		const sendsNoCredential =

@@ -123,7 +123,12 @@ export interface ActiveSession {
 	/** The session ID */
 	sessionId: string
 	/** The config used to start the active session. */
-	startConfig?: Pick<CoreSessionConfig, "providerId" | "modelId"> & { mode?: Mode; cwd?: string; workspaceRoot?: string }
+	startConfig?: Pick<CoreSessionConfig, "providerId" | "modelId"> & {
+		mode?: Mode
+		cwd?: string
+		workspaceRoot?: string
+		providerBaseUrl?: string
+	}
 	apiSnapshot?: SessionApiSnapshot
 	mode?: Mode
 	/** The runtime host instance managing this session (VscodeSessionHost) */

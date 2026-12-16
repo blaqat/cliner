@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest"
-import { reshapeErrorForWebview } from "./message-translator"
+import { MessageTranslatorState, reshapeErrorForWebview, translateSessionEvent } from "./message-translator"
 import { describeMissingCredentialError } from "./provider-credential-error"
 
 describe("describeMissingCredentialError", () => {
@@ -103,5 +103,43 @@ describe("reshapeErrorForWebview - rejected credentials (errorClass auth)", () =
 		expect(reshapeErrorForWebview({ message: '{"status":401,"message":"Unauthorized"}' }, undefined, undefined, "auth")).toBe(
 			'{"status":401,"message":"Unauthorized"}',
 		)
+	})
+})
+
+describe("Anthropic on Azure credential errors", () => {
+	it("names the active Azure Anthropic endpoint in auth guidance", () => {
+		const message = reshapeErrorForWebview(
+			{ message: "Unauthorized" },
+			"anthropic",
+			"claude-sonnet-4-5",
+			"auth",
+			"https://r.services.ai.azure.com/anthropic/v1",
+		)
+		expect(message).toContain('Provider "Anthropic on Azure" rejected the configured credentials.')
+		expect(message).not.toContain("openai-compatible")
+	})
+	it("uses the active turn's endpoint when translating an auth failure", () => {
+		const state = new MessageTranslatorState(
+			undefined,
+			() => "anthropic",
+			undefined,
+			undefined,
+			undefined,
+			() => "https://r.services.ai.azure.com/anthropic/v1",
+		)
+		const result = translateSessionEvent(
+			{
+				type: "agent_event",
+				payload: { sessionId: "test", event: { type: "error", error: { message: "Unauthorized" }, errorClass: "auth" } },
+			} as never,
+			state,
+		)
+		expect(result.messages.some((message) => message.text?.includes('Provider "Anthropic on Azure"'))).toBe(true)
+	})
+
+	it("leaves ordinary Anthropic credential errors named anthropic", () => {
+		expect(
+			reshapeErrorForWebview({ message: "Unauthorized" }, "anthropic", undefined, "auth", "https://api.anthropic.com/v1"),
+		).toContain('Provider "anthropic"')
 	})
 })

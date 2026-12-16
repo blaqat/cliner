@@ -7,7 +7,7 @@ import {
 } from "@cline/llms"
 import { type ModelCapability, ModelCapabilitySchema, ModelInfoSchema } from "@cline/shared"
 import type { ModelLevel, ModelPick, ModelSettings } from "@shared/model-settings"
-import { compatibleApiFormat } from "@shared/model-settings-cleanup"
+import { connectionProviderId } from "@shared/model-settings-cleanup"
 import type { StateManager } from "@/core/storage/StateManager"
 import { fetch } from "@/shared/net"
 import { resolveConfiguredPick } from "../model-settings-resolver"
@@ -49,13 +49,8 @@ export async function configuredProviderConfig(
 						)
 				}
 			: undefined
-	// OpenAI and Azure talk Responses through OpenAI's adapter; other servers talk Chat (see compatibleApiFormat).
-	const providerId =
-		resolved.connection.kind === "provider"
-			? resolved.connection.providerId
-			: compatibleApiFormat(resolved.connection.baseUrl) === "responses"
-				? "openai-native"
-				: "openai-compatible"
+	const providerId = connectionProviderId(resolved.connection)
+	const native = resolved.connection.kind === "provider" || providerId === "anthropic"
 	const gateway = createGateway()
 	const gatewayProvider = gateway.listProviders().find((p) => p.id === providerId)
 	// Host handlers are registered in the SDK compatibility registry rather
@@ -169,10 +164,10 @@ export async function configuredProviderConfig(
 		[requestPolicyGuard]: guard,
 		// Responses on a compatible connection only borrows OpenAI's adapter. Staying this provider keeps
 		// OpenAI's own built-in tools (image generation, web search) off servers that refuse them.
-		...(resolved.connection.kind === "openai-compatible"
+		...(!native
 			? { providerId: "openai-compatible", routingProviderId: prepared.config.providerId }
 			: { providerId: prepared.config.providerId }),
-		settingsRequestIntent: resolved.connection.kind === "provider" ? prepared.intent : undefined,
+		settingsRequestIntent: native ? prepared.intent : undefined,
 		settingsModelLevels: resolved.values.levels,
 		settingsFetchAtLevel: prepared.fetchAtLevel,
 		settingsProviderOptions: prepared.config.options,
@@ -210,7 +205,7 @@ export async function configuredProviderConfig(
 					} as ProviderConfig["aws"])
 				: undefined,
 		azure:
-			resolved.connection.kind === "openai-compatible"
+			resolved.connection.kind === "openai-compatible" && !native
 				? {
 						apiVersion: resolved.connection.azureApiVersion ?? undefined,
 						useIdentity: resolved.connection.auth.kind === "azure-identity",
@@ -224,8 +219,7 @@ export async function configuredProviderConfig(
 				// The 128K planning default is for compatible servers, whose body carries no
 				// synthesized limit. On a native route it would raise the output cap sent for
 				// an unlisted model past what that model accepts.
-				contextWindow:
-					contextWindow ?? model.contextWindow ?? (resolved.connection.kind === "provider" ? undefined : 128000),
+				contextWindow: contextWindow ?? model.contextWindow ?? (native ? undefined : 128000),
 				pricing: {
 					...savedInfo.pricing,
 					input: resolved.values.inputPrice ?? undefined,
