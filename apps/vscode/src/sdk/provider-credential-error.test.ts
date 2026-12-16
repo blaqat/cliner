@@ -71,7 +71,7 @@ describe("reshapeErrorForWebview - rejected credentials (errorClass auth)", () =
 			"auth",
 		)
 		expect(reshaped).toBe(
-			'Provider "mistral" rejected the configured credentials. Re-enter the API key in Settings → API Configuration (checking it is the right kind of key for this provider), or switch providers.\n\nProvider response: {"detail":"Invalid API Key"}',
+			'Provider "mistral" rejected the configured credentials. Re-enter the API key in Settings → Models (checking it is the right kind of key for this provider), or switch providers.\n\nProvider response: {"detail":"Invalid API Key"}',
 		)
 	})
 

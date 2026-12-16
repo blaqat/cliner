@@ -27,7 +27,9 @@ export function describeMissingCredentialError(rawMessage: string, providerId?: 
  */
 export function describeCredentialRejectedError(rawMessage: string, providerId: string, baseUrl?: string): string {
 	const subject = `Provider "${credentialProviderName(providerId, baseUrl)}" rejected the configured credentials.`
-	const guidance = `Re-enter the API key in Settings → ${credentialProviderName(providerId, baseUrl) === "Anthropic on Azure" ? "Models" : "API Configuration"} (checking it is the right kind of key for this provider), or switch providers.`
+	// The fork's keys live on Settings › Models (upstream's "API Configuration" page is gone).
+	const guidance =
+		"Re-enter the API key in Settings → Models (checking it is the right kind of key for this provider), or switch providers."
 	const detail = rawMessage.trim()
 	return detail ? `${subject} ${guidance}\n\nProvider response: ${detail}` : `${subject} ${guidance}`
 }

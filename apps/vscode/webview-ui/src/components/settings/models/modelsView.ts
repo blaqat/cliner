@@ -99,7 +99,12 @@ export const connectionSummary = (connection: Connection, configured: Record<str
 							? "Credentials saved"
 							: "No key"
 	const anthropic = !!azureAnthropicBaseUrl(connection.baseUrl)
-	const parts = anthropic ? ["Anthropic on Azure · Anthropic Messages", key] : [key]
+	const azureOpenAi = !anthropic && connection.kind === "openai-compatible" && isAzureOpenAiHost(connection.baseUrl)
+	const parts = anthropic
+		? ["Anthropic on Azure · Anthropic Messages", key]
+		: azureOpenAi
+			? ["Azure OpenAI · Responses", key]
+			: [key]
 	if (connection.kind === "openai-compatible") {
 		if (connection.azureApiVersion && !anthropic) {
 			parts.push(`api-version ${connection.azureApiVersion}`)

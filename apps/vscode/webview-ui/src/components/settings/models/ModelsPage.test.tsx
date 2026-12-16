@@ -960,6 +960,7 @@ describe("secrets", () => {
 		settings.connections[0].baseUrl = "https://r.openai.azure.com/openai/v1"
 		setup({ settings, availability: envAvailable, openAiCatalog: [{ id: "gpt-4.1", name: "GPT-4.1" }] })
 		await flush()
+		expect(page().getByTestId("connection-summary-gateway")).toHaveTextContent(/^Azure OpenAI · Responses/)
 		const model = await openModel("g54")
 		expect(model.getByRole("combobox", { name: "Which model is it?" })).toBeInTheDocument()
 	})
