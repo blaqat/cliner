@@ -13,6 +13,8 @@ import {
 	getVisibleMinimapTurns,
 	MINIMAP_MIN_TURNS,
 	type MinimapAttention,
+	type MinimapKind,
+	type MinimapTurn,
 	minimapIndexFromPointer,
 	minimapTopPercent,
 	minimapTurnKey,
@@ -33,10 +35,33 @@ const STRIP_SPACING = 8
 // How far the preview starts from the chat's left edge: the 12px column plus a 6px gap.
 const PREVIEW_OFFSET = 18
 
+// Each strip is two-tone, colored like the chat blocks it stands for: your prompt in the user
+// bubble's color, then the reply in its block's color (Answer yellow, Completed green, a question
+// in the foreground, plain agent output gray). A turn waiting on you or ended on an error takes
+// that color instead. Each fill is also --minimap-fill, so the streaming fade dims the same color.
+const USER_FILL = "bg-badge-background"
+const REPLY_FILL: Record<MinimapKind, string> = {
+	agent: "bg-description [--minimap-fill:var(--color-description)]",
+	completion: "bg-success [--minimap-fill:var(--color-success)]",
+	answer: "bg-warning [--minimap-fill:var(--color-warning)]",
+	question: "bg-foreground [--minimap-fill:var(--color-foreground)]",
+}
 const ATTENTION_FILL: Record<MinimapAttention, string> = {
-	approval: "bg-warning",
-	question: "bg-warning",
-	error: "bg-error",
+	approval: "bg-warning [--minimap-fill:var(--color-warning)]",
+	question: "bg-warning [--minimap-fill:var(--color-warning)]",
+	error: "bg-error [--minimap-fill:var(--color-error)]",
+}
+// The preview's "Agent:" label takes the reply's color too.
+const REPLY_LABEL: Record<MinimapKind, string> = {
+	agent: "text-description",
+	completion: "text-success",
+	answer: "text-warning",
+	question: "text-foreground",
+}
+
+/** The turn has agent output (or it's on its way), so its strip has a reply part. */
+function hasReply(turn: MinimapTurn): boolean {
+	return !!turn.reply || turn.tools > 0 || turn.endIndex > turn.startIndex || turn.streaming || !!turn.attention
 }
 
 interface MiniMapProps {
@@ -89,9 +114,10 @@ function visibleRows(scroller: HTMLElement): { first: number; last: number } | u
  * prompt and the agent's reply). Strips for the turns on screen are bright; hovering magnifies
  * the strips near the pointer and previews that turn (prompt, reply, tools, what it's waiting
  * for); click jumps to the prompt. The wheel over the rail scrolls the chat, the chevrons step
- * between turns, and the arrow keys move through it from the keyboard. Turns waiting for an
- * approval or an answer, or that ended on an error, are colored. The rail never scrolls itself:
- * a long thread packs its strips closer.
+ * between turns, and the arrow keys move through it from the keyboard. Each strip is two-tone in
+ * its chat blocks' colors: your prompt, then the reply (Answer yellow, Completed green); turns
+ * waiting for an approval or an answer, or that ended on an error, take that color. The rail
+ * never scrolls itself: a long thread packs its strips closer.
  */
 export const MiniMap = memo(
 	({
@@ -286,15 +312,16 @@ export const MiniMap = memo(
 						type="button">
 						{turns.map((turn, index) => {
 							const distance = activeIndex === null ? null : Math.abs(index - activeIndex)
-							const attention = turn.attention && ATTENTION_FILL[turn.attention]
+							const replyFill = turn.attention ? ATTENTION_FILL[turn.attention] : REPLY_FILL[turn.replyKind]
+							const reply = hasReply(turn)
+							const prompt = !!turn.prompt || !reply
 							return (
 								// Transform and opacity only: in-view and the fisheye change on every scroll tick.
 								<span
 									aria-hidden
 									className={cn(
-										"absolute left-0.5 h-0.5 w-2.5 origin-left -translate-y-1/2 rounded-full transition-transform duration-150 motion-reduce:transition-none",
-										attention ?? "bg-description",
-										!attention && (distance === 0 ? "opacity-80" : "opacity-40"),
+										"absolute left-0.5 flex h-1 w-2.5 origin-left -translate-y-1/2 gap-px transition-[transform,opacity] duration-150 motion-reduce:transition-none",
+										distance === 0 || inView.has(index) ? "opacity-100" : "opacity-45",
 										distance === null || distance === 0
 											? "scale-x-100"
 											: distance === 1
@@ -302,20 +329,34 @@ export const MiniMap = memo(
 												: distance === 2
 													? "scale-x-[0.417]"
 													: "scale-x-[0.333]",
-										turn.streaming && "animate-minimap-live [--minimap-fill:var(--color-description)]",
 									)}
 									data-attention={turn.attention}
 									data-current={index === current || undefined}
 									data-in-view={inView.has(index)}
+									data-kind={turn.replyKind}
 									data-testid="chat-minimap-strip"
 									key={minimapTurnKey(turn)}
 									style={{ top: `${minimapTopPercent(index, turns.length)}%` }}>
-									<span
-										className={cn(
-											"absolute inset-0 rounded-full bg-foreground opacity-0 transition-opacity duration-150 motion-reduce:transition-none",
-											inView.has(index) && !attention && "opacity-90",
-										)}
-									/>
+									{prompt && (
+										<span
+											className={cn(
+												"h-full rounded-full",
+												USER_FILL,
+												reply ? "w-[3px] shrink-0" : "flex-1",
+											)}
+											data-testid="chat-minimap-strip-user"
+										/>
+									)}
+									{reply && (
+										<span
+											className={cn(
+												"h-full min-w-0 flex-1 rounded-full",
+												replyFill,
+												turn.streaming && "animate-minimap-live",
+											)}
+											data-testid="chat-minimap-strip-reply"
+										/>
+									)}
 								</span>
 							)
 						})}
@@ -326,10 +367,17 @@ export const MiniMap = memo(
 							data-testid="chat-minimap-preview"
 							style={{ top: `${activeTop}%`, transform: `translateY(${previewShift})`, width: previewWidth }}>
 							<div className="truncate text-[12px] font-medium leading-5">
-								{activeTurn.prompt || "Before your first message"}
+								{activeTurn.prompt ? (
+									<>
+										<span className="font-semibold">You:</span> {activeTurn.prompt}
+									</>
+								) : (
+									"Before your first message"
+								)}
 							</div>
 							{activeTurn.reply && (
 								<div className="mt-0.5 line-clamp-3 text-[12px] leading-[18px] text-description">
+									<span className={cn("font-semibold", REPLY_LABEL[activeTurn.replyKind])}>Agent:</span>{" "}
 									{activeTurn.reply}
 								</div>
 							)}

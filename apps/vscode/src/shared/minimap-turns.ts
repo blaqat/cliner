@@ -2,7 +2,7 @@ import type { ClineMessage, ClinePlanModeResponse } from "./ExtensionMessage"
 
 /**
  * What the block that ended a turn's reply is: a completed task, an Ask-mode answer, a followup
- * question, or plain agent output. The preview names it; it doesn't color the strip.
+ * question, or plain agent output. The strip's reply part takes that block's color.
  */
 export type MinimapKind = "agent" | "completion" | "answer" | "question"
 

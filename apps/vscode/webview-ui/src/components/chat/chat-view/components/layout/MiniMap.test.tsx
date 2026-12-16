@@ -63,6 +63,10 @@ function setup(messages: ClineMessage[], turnActive: boolean) {
 const strips = () => screen.getAllByTestId("chat-minimap-strip")
 const inView = () => strips().map((strip) => strip.dataset.inView === "true")
 const rail = () => screen.getByTestId("chat-minimap-rail")
+const replyPart = (strip: HTMLElement | undefined) =>
+	strip?.querySelector<HTMLElement>('[data-testid="chat-minimap-strip-reply"]') ?? undefined
+const userPart = (strip: HTMLElement | undefined) =>
+	strip?.querySelector<HTMLElement>('[data-testid="chat-minimap-strip-user"]') ?? undefined
 // Turn rows: [0] task, [1] reply, [2] "go", [3] reply, [4] "again", [5] streaming reply.
 const THREE_TURNS = [
 	say(2, "text", "Earlier reply"),
@@ -99,11 +103,11 @@ describe("MiniMap", () => {
 			expect(strips().at(-1)).toBe(live)
 			expect(live?.dataset.inView).toBe("true")
 			expect(live?.dataset.current).toBe("true")
-			expect(live?.className).toContain("animate-minimap-live")
+			expect(replyPart(live)?.className).toContain("animate-minimap-live")
 		}
 
 		rerender(rows, false)
-		expect(live?.className).not.toContain("animate-minimap-live")
+		expect(replyPart(live)?.className).not.toContain("animate-minimap-live")
 	})
 
 	it("highlights the turns on screen once the user scrolls away from the live end", async () => {
@@ -128,8 +132,9 @@ describe("MiniMap", () => {
 		rail().getBoundingClientRect = () => ({ top: 100, height: 20 }) as DOMRect
 		fireEvent.mouseMove(rail(), { clientY: 110 })
 		const preview = screen.getByTestId("chat-minimap-preview")
-		expect(preview).toHaveTextContent("go")
-		expect(preview).toHaveTextContent("Second reply")
+		// Who said what, like the thread list's last line.
+		expect(preview.textContent).toMatch(/^You: go/)
+		expect(preview).toHaveTextContent("Agent: Second reply")
 		// The fisheye: the hovered strip is full width, its neighbors shrink.
 		expect(strips()[1].className).toContain("scale-x-100")
 		expect(strips()[0].className).toContain("scale-x-[0.667]")
@@ -228,6 +233,60 @@ describe("MiniMap", () => {
 			false,
 		)
 		expect(strips().at(-1)?.dataset.attention).toBe("approval")
-		expect(strips().at(-1)?.className).toContain("bg-warning")
+		expect(replyPart(strips().at(-1))?.className).toContain("bg-warning")
+	})
+
+	it("colors each strip like its chat blocks: your prompt, then the reply's block", () => {
+		setup(
+			[
+				say(2, "text", "Plain reply"),
+				say(3, "user_feedback", "explain"),
+				{ ts: 4, type: "ask", ask: "plan_mode_respond", text: JSON.stringify({ response: "It works like this" }) },
+				say(5, "user_feedback", "ship it"),
+				say(6, "completion_result", "Shipped"),
+				say(7, "user_feedback", "oops"),
+				say(8, "error", "Boom"),
+			],
+			false,
+		)
+		const [agent, answer, completion, error] = strips()
+		for (const strip of strips()) {
+			// Thicker than the old 2px line, so the colors read at a glance.
+			expect(strip.className).toContain("h-1")
+			expect(userPart(strip)?.className).toContain("bg-badge-background")
+		}
+		expect(agent.dataset.kind).toBe("agent")
+		expect(replyPart(agent)?.className).toContain("bg-description")
+		expect(answer.dataset.kind).toBe("answer")
+		expect(replyPart(answer)?.className).toContain("bg-warning")
+		expect(replyPart(completion)?.className).toContain("bg-success")
+		expect(error.dataset.attention).toBe("error")
+		expect(replyPart(error)?.className).toContain("bg-error")
+	})
+
+	it("labels an Ask answer's reply in the preview in its yellow", () => {
+		setup(
+			[
+				say(2, "text", "Plain reply"),
+				say(3, "user_feedback", "explain"),
+				{ ts: 4, type: "ask", ask: "plan_mode_respond", text: JSON.stringify({ response: "It works like this" }) },
+			],
+			false,
+		)
+		rail().getBoundingClientRect = () => ({ top: 100, height: 20 }) as DOMRect
+		fireEvent.mouseMove(rail(), { clientY: 120 })
+		const preview = screen.getByTestId("chat-minimap-preview")
+		expect(preview.textContent).toMatch(/^You: explain/)
+		expect(screen.getByText("Agent:").className).toContain("text-warning")
+	})
+
+	it("a prompt with no reply yet is all your color; on-screen strips are full strength", async () => {
+		const { autoScrollDisabledRef, scrollTo } = setup([say(2, "text", "Reply"), say(3, "user_feedback", "next")], false)
+		const last = strips().at(-1)
+		expect(replyPart(last)).toBeUndefined()
+		expect(userPart(last)?.className).toContain("flex-1")
+		autoScrollDisabledRef.current = true
+		await scrollTo(0)
+		expect(strips()[0].className).toContain("opacity-100")
 	})
 })
