@@ -25,6 +25,30 @@ export interface ReleaseFeature {
 
 export const RELEASE_NOTES: ReleaseNote[] = [
 	{
+		id: "release-5",
+		title: "Release 5",
+		builds: "test builds fork.94",
+		date: "2026-12-16",
+		features: [
+			{
+				heading: "Panes",
+				notes: [
+					"The focused thread has a dashed border on tabs and a left bar on list rows",
+					"Threads open in another pane have a solid border on tabs and a light tint on rows",
+					"Tasks open in another pane are marked in the list too",
+				],
+			},
+			{
+				heading: "Chat and minimap",
+				notes: [
+					"The pinned prompt stays short, even for long automation step prompts",
+					"Minimap lines are thicker and take their blocks' colors: you, the agent, yellow answers",
+					"Minimap hover starts with You: and Agent:",
+				],
+			},
+		],
+	},
+	{
 		id: "release-4",
 		title: "Release 4",
 		builds: "fork.64–93",
