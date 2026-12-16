@@ -1,12 +1,15 @@
 import { CreateTaskGroupRequest, SetThreadTaskGroupRequest } from "@shared/proto/cline/task_group"
 import type { TaskTag, TaskTagKind } from "@shared/task-groups"
-import { extractTicketTags } from "@shared/ticket-tags"
+import { parseTagInput } from "@shared/thread-tags"
+
 import { type FormEvent, type KeyboardEvent, useEffect, useState } from "react"
 import { Button } from "@/components/ui/button"
 import { Sheet, SheetClose, SheetContent, SheetDescription, SheetTitle } from "@/components/ui/sheet"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { TaskGroupServiceClient } from "@/services/grpc-client"
 import { TaskTagChip } from "./TaskTagChip"
+
+export { parseTagInput } from "@shared/thread-tags"
 
 /**
  * Where the sheet was opened: home's "＋ Task" (empty task), the task pill in a
@@ -27,22 +30,6 @@ interface NewTaskGroupSheetProps {
 }
 
 const sameValue = (a: string, b: string) => a.toLowerCase() === b.toLowerCase()
-
-/**
- * A typed tag: `branch:name` (or `⎇ name`) is a branch, a lone ticket key or
- * issue URL is a ticket, anything else a label.
- */
-export function parseTagInput(text: string): Pick<TaskTag, "kind" | "value"> | undefined {
-	const value = text.trim()
-	if (!value) return undefined
-	const branch = /^(?:branch:|⎇)\s*(.*)$/i.exec(value)?.[1]?.trim()
-	if (branch !== undefined) return branch ? { kind: "branch", value: branch } : undefined
-	const tickets = extractTicketTags(value)
-	if (tickets.length === 1 && (sameValue(tickets[0], value) || /^https?:\/\//.test(value))) {
-		return { kind: "ticket", value: tickets[0] }
-	}
-	return { kind: "label", value }
-}
 
 function describeOrigin(origin: NewTaskGroupOrigin, detected: string[]): string {
 	if (origin === "home") return "Creates an empty task. Start threads from its page or pick it with the task pill."

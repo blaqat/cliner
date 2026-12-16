@@ -11,6 +11,7 @@ import type { HistoryItem } from "@shared/HistoryItem"
 import { resolveDataDirFromEnv } from "@shared/storage/storage-context"
 import type { TaskTag } from "@shared/task-groups"
 import { splitThinkTags } from "@shared/think-tags"
+import { applyThreadTagEdits, type ThreadTagEdits } from "@shared/thread-tags"
 import { extractTicketTags, mergeAutoTicketTags } from "@shared/ticket-tags"
 import { type FSWatcher, watch } from "chokidar"
 import getFolderSize from "get-folder-size"
@@ -1842,6 +1843,13 @@ export class SdkTaskHistory {
 		const capturedTags = tags.map((tag) => ({ ...tag }))
 		const capturedDismissed = [...dismissedAutoTags]
 		await this.updateOwnedMetadata(taskId, "required", () => ({ tags: capturedTags, dismissedAutoTags: capturedDismissed }))
+	}
+
+	/** Merge against the latest metadata inside the same queue as UI and auto-tag writes. */
+	async editThreadTags(taskId: string, edits: ThreadTagEdits): Promise<void> {
+		await this.updateOwnedMetadata(taskId, "required", (metadata) =>
+			applyThreadTagEdits(metadataTaskTags(metadata, "tags"), metadataStringArray(metadata, "dismissedAutoTags"), edits),
+		)
 	}
 
 	/**

@@ -266,6 +266,7 @@ import {
 	type TaskGroupDeleteResult,
 } from "./task-groups/task-group-delete"
 import { TaskGroupStore, taskGroupsRootDir, validateTaskGroupIdentifier } from "./task-groups/task-group-store"
+import type { ThreadTagsContext } from "./task-groups/thread-tags-tool"
 import type { ThreadTranscriptToolsContext } from "./task-groups/thread-transcript-tool"
 import { createTaskProxy, type TaskProxy } from "./task-proxy"
 import { syncTelemetrySettingFromSharedGlobalSettings } from "./telemetry-settings-sync"
@@ -1020,6 +1021,7 @@ export class Controller {
 			mcpHub: this.mcpHub,
 			telemetry: this.sdkTelemetry.telemetry,
 			resolveNotebook: (input) => this.resolveTaskNotebook(input.config.sessionId, input.sessionMetadata),
+			resolveThreadTags: (input) => this.resolveThreadTags(input.config.sessionId),
 			resolveAutomationOutput: (input) => this.automations.runner.outputsForThread(input.config.sessionId ?? ""),
 			resolveAboutYou: (input) => this.resolveAboutYou(input.config.sessionId, input.sessionMetadata),
 			resolveSideThread: (input) => this.resolveSideThreadContext(input),
@@ -2030,6 +2032,7 @@ export class Controller {
 	private createRemoteConfigAwareSessionHost(): Promise<VscodeSessionHost> {
 		return VscodeSessionHost.create({
 			resolveNotebook: (input) => this.resolveTaskNotebook(input.config.sessionId, input.sessionMetadata),
+			resolveThreadTags: (input) => this.resolveThreadTags(input.config.sessionId),
 			resolveAboutYou: (input) => this.resolveAboutYou(input.config.sessionId, input.sessionMetadata),
 			resolveSideThread: (input) => this.resolveSideThreadContext(input),
 			resolveThreadTranscript: (input) => this.resolveThreadTranscriptContext(input),
@@ -6720,6 +6723,11 @@ export class Controller {
 			threads,
 			isCancelled: () => this.historySearchGenerations.get(kind) !== generation,
 		})
+	}
+
+	private resolveThreadTags(threadId?: string): ThreadTagsContext | undefined {
+		if (!threadId) return undefined
+		return { update: (edits) => this.saveThreadEdit(() => this.taskHistory.editThreadTags(threadId, edits)) }
 	}
 
 	private async resolveTaskNotebook(

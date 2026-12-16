@@ -3172,6 +3172,27 @@ it("sends a side thread's first message when saving its automatic title fails", 
 })
 
 describe("explicit thread edits", () => {
+	it("binds agent tag edits to the originating thread and refreshes the live view", async () => {
+		const editThreadTags = vi.fn().mockResolvedValue(undefined)
+		const postStateToWebview = vi.fn().mockResolvedValue(undefined)
+		const controller = controllerFixture({ taskHistory: { editThreadTags }, postStateToWebview })
+		const resolve = (
+			SdkController.prototype as unknown as {
+				resolveThreadTags: (id?: string) => import("./task-groups/thread-tags-tool").ThreadTagsContext | undefined
+			}
+		).resolveThreadTags
+		const side = resolve.call(controller, "side")!
+		const main = resolve.call(controller, "main")!
+		expect(resolve.call(controller)).toBeUndefined()
+		const edits = { add: [{ kind: "label" as const, value: "release-5" }], remove: [] }
+		await side.update(edits)
+		expect(editThreadTags).toHaveBeenLastCalledWith("side", edits)
+		await main.update(edits)
+		expect(editThreadTags).toHaveBeenLastCalledWith("main", edits)
+		expect(postStateToWebview).toHaveBeenCalledTimes(2)
+		expect(postStateToWebview).toHaveBeenLastCalledWith(true)
+	})
+
 	it.each([
 		["settle", "toggleTaskSettled", (controller: SdkController) => controller.toggleTaskSettled("thread")],
 		["stash", "toggleTaskStashed", (controller: SdkController) => controller.toggleTaskStashed("thread")],

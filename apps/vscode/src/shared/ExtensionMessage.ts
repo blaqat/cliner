@@ -475,11 +475,16 @@ export interface ClineSayTool {
 		| "summarizeTask"
 		| "useSkill"
 		| "notebook"
+		| "thread_tags"
 		| "script"
 	action?: "read" | "write" | "delete"
 	/** `notebook` rows from the `about_you` tool: the change is to About you, not a task's notebook. */
 	aboutYou?: boolean
 	notebookError?: string
+	threadTagAdd?: string[]
+	threadTagRemove?: string[]
+	threadTagPending?: boolean
+	threadTagError?: string
 	name?: string
 	/** `script` tool: what is being asked and the option values; unreviewed definitions include the command template and cwd. */
 	scriptCommand?: string
