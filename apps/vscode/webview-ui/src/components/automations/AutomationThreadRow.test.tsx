@@ -32,10 +32,16 @@ const mocks = vi.hoisted(() => ({
 	deleteThread: vi.fn(),
 	settled: vi.fn(),
 	navigate: vi.fn(),
+	currentTaskItem: undefined as { id: string } | undefined,
 }))
 
 vi.mock("@/context/ExtensionStateContext", () => ({
-	useExtensionState: () => ({ taskHistory: [], navigateToTaskGroup: vi.fn(), navigateToSettings: vi.fn() }),
+	useExtensionState: () => ({
+		taskHistory: [],
+		navigateToTaskGroup: vi.fn(),
+		navigateToSettings: vi.fn(),
+		currentTaskItem: mocks.currentTaskItem,
+	}),
 }))
 vi.mock("@/components/navigation/NavigationHistoryContext", () => ({
 	useNavigationHistory: () => ({ navigate: mocks.navigate }),
@@ -345,7 +351,10 @@ describe("AutomationThreadRow", () => {
 })
 
 describe("AutomationThreadRow › panes", () => {
-	beforeEach(() => setUpPanes())
+	beforeEach(() => {
+		setUpPanes()
+		mocks.currentTaskItem = undefined
+	})
 
 	it("right-clicking a step's thread offers Open in new pane, without opening it here", () => {
 		const { row, onOpen } = renderRow(runningRun())
@@ -362,5 +371,18 @@ describe("AutomationThreadRow › panes", () => {
 		fireEvent.click(within(row).getByTestId("automation-row-fold"))
 		expect(within(row).getByTitle("Open Plan B · Open in another pane")).toHaveAttribute("data-in-other-pane", "true")
 		expect(within(row).getByTitle("Open Plan A")).not.toHaveAttribute("data-in-other-pane")
+		expect(within(row).getByTitle("Open Plan B · Open in another pane").className).toContain("bg-selection/15")
+	})
+
+	it("gives the step thread on screen the active mark (left bar and selection)", () => {
+		mocks.currentTaskItem = { id: "t-plan-a" }
+		openInNewPane({ kind: "thread", id: "t-plan-b" }, { focus: false })
+		const { row } = renderRow(runningRun())
+		fireEvent.click(within(row).getByTestId("automation-row-fold"))
+		const active = within(row).getByTitle("Open Plan A")
+		expect(active).toHaveAttribute("aria-current", "true")
+		expect(active.className).toContain("bg-selection/40")
+		expect(active.className).toContain("shadow-[inset_2px_0_0_var(--vscode-focusBorder)]")
+		expect(within(row).getByTitle("Open Plan B · Open in another pane").className).not.toContain("inset_2px")
 	})
 })

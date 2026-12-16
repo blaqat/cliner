@@ -5,7 +5,7 @@ import { LinkButton } from "@/components/common/LinkButton"
 import { usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
 import { openTask } from "@/components/inbox/sessionActions"
 import { useNavigationHistory } from "@/components/navigation/NavigationHistoryContext"
-import { OPEN_IN_PANE_HINT, OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
+import { ACTIVE_ROW, OPEN_IN_PANE_HINT, OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
 import { useOtherPaneThreadIds } from "@/components/panes/paneStore"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { useAutomationRuns } from "@/hooks/useAutomationRuns"
@@ -458,12 +458,15 @@ export function OutputChip({
 /** A thread under a step: click opens it; right-click offers Open in new pane, like any thread row. */
 function StepThreadButton({
 	threadId,
+	activeThreadId,
 	className,
 	title,
 	onOpen,
 	children,
 }: {
 	threadId: string
+	/** The thread the focused pane shows: its button gets the active mark. */
+	activeThreadId?: string
 	className: string
 	title: string
 	onOpen: () => void
@@ -472,11 +475,14 @@ function StepThreadButton({
 	const paneEntry = usePaneEntry(useMemo(() => ({ kind: "thread" as const, id: threadId }), [threadId]))
 	const { onContextMenu, menu } = useRowContextMenu([paneEntry])
 	const otherPaneIds = useOtherPaneThreadIds()
-	const inOtherPane = otherPaneIds.has(threadId)
+	const active = !!activeThreadId && activeThreadId === threadId
+	const inOtherPane = !active && otherPaneIds.has(threadId)
 	return (
 		<>
 			<button
-				className={cn(className, inOtherPane && OPEN_IN_PANE_ROW)}
+				aria-current={active ? "true" : undefined}
+				className={cn(className, active && ACTIVE_ROW, inOtherPane && OPEN_IN_PANE_ROW)}
+				data-current={active || undefined}
 				data-in-other-pane={inOtherPane || undefined}
 				data-testid="automation-step-thread"
 				onClick={onOpen}
@@ -506,7 +512,9 @@ export function RunStepList({
 	history: readonly HistoryItem[]
 	onOpenThread: (threadId: string, jump?: AutomationJump) => void
 }) {
-	const { navigateToTaskGroup } = useExtensionState()
+	const { navigateToTaskGroup, currentTaskItem } = useExtensionState()
+	// The thread on screen in the focused pane, as the thread list marks it.
+	const activeThreadId = currentTaskItem?.id
 	const live = isLiveRun(run)
 	const nestedClass =
 		"flex w-full min-w-0 cursor-pointer items-center gap-1.5 rounded-xs border-0 bg-transparent px-1 py-px text-left text-[11px] text-description hover:bg-list-hover hover:text-foreground focus-visible:outline focus-visible:outline-1 focus-visible:-outline-offset-1 focus-visible:outline-(--vscode-focusBorder)"
@@ -556,6 +564,7 @@ export function RunStepList({
 										<li key={thread.id}>
 											{(step.threads.length > 1 || step.kind !== "thread") && (
 												<StepThreadButton
+													activeThreadId={activeThreadId}
 													className={nestedClass}
 													onOpen={() => onOpenThread(thread.threadId as string)}
 													threadId={thread.threadId as string}
@@ -566,6 +575,7 @@ export function RunStepList({
 											)}
 											{step.kind === "thread" && step.threads.length === 1 && (
 												<StepThreadButton
+													activeThreadId={activeThreadId}
 													className={nestedClass}
 													onOpen={() => onOpenThread(thread.threadId as string)}
 													threadId={thread.threadId as string}
@@ -583,6 +593,7 @@ export function RunStepList({
 													{agents.map((agent) => (
 														<li key={agent.id}>
 															<StepThreadButton
+																activeThreadId={activeThreadId}
 																className={nestedClass}
 																onOpen={() => onOpenThread(agent.id)}
 																threadId={agent.id}

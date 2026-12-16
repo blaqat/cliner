@@ -1,6 +1,8 @@
 import { type ReactNode, useMemo } from "react"
 import { InlineNotice } from "@/components/common/InlineNotice"
 import { rowActionEntries, usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
+import { ACTIVE_ROW, OPEN_IN_PANE_HINT, OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
+import { useOtherPaneTaskIds } from "@/components/panes/paneStore"
 import type { EffectiveTag } from "@/components/taskGroup/effectiveThreadTags"
 import { useTaskRowActions } from "@/components/taskGroup/settleAll"
 import { TaskTagChip } from "@/components/taskGroup/TaskTagChip"
@@ -181,14 +183,23 @@ export const TaskGroupRow = ({
 	]
 	const paneEntry = usePaneEntry(useMemo(() => ({ kind: "task" as const, id: group.id }), [group.id]))
 	const { onContextMenu, menu } = useRowContextMenu([paneEntry, ...rowActionEntries(rowActions, group.title)])
+	// The task's page or notebook in an unfocused pane.
+	const otherPaneTaskIds = useOtherPaneTaskIds()
+	const inOtherPane = !current && otherPaneTaskIds.has(group.id)
 
 	return (
 		<>
 			<div
 				{...rowAttrs}
 				aria-current={current ? "page" : undefined}
-				className={cn(TASK_ROW_CLASS, current && "bg-selection/40", settled && "opacity-55 hover:opacity-90")}
+				className={cn(
+					TASK_ROW_CLASS,
+					current && ACTIVE_ROW,
+					inOtherPane && OPEN_IN_PANE_ROW,
+					settled && "opacity-55 hover:opacity-90",
+				)}
 				data-current={current || undefined}
+				data-in-other-pane={inOtherPane || undefined}
 				data-settled={settled || undefined}
 				data-task-id={group.id}
 				data-testid={testId}
@@ -203,7 +214,8 @@ export const TaskGroupRow = ({
 				}}
 				role="button"
 				style={treeRowStyle()}
-				tabIndex={0}>
+				tabIndex={0}
+				title={inOtherPane ? `${group.title} · ${OPEN_IN_PANE_HINT}` : undefined}>
 				<button
 					aria-expanded={expanded}
 					aria-label={`${expanded ? "Collapse" : "Expand"} ${group.title}`}

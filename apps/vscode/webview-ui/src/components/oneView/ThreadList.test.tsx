@@ -543,6 +543,45 @@ describe("ThreadList › Open in new pane", () => {
 		expect(rowFor("wait")).not.toHaveAttribute("title")
 	})
 
+	it("the active row has the left bar and selection; a row open elsewhere only a light tint", () => {
+		setUpPanes()
+		openInNewPane({ kind: "thread", id: "done" }, { focus: false })
+		renderList({ currentThreadId: "wait" })
+		expect(rowFor("wait").className).toContain("bg-selection/40")
+		expect(rowFor("wait").className).toContain("shadow-[inset_2px_0_0_var(--vscode-focusBorder)]")
+		expect(rowFor("done").className).toContain("bg-selection/15")
+		expect(rowFor("done").className).not.toContain("inset_2px")
+	})
+
+	it("marks a task row whose page an unfocused pane shows", () => {
+		setUpPanes()
+		openInNewPane({ kind: "task", id: "g1" }, { focus: false })
+		renderList()
+		const taskRow = screen.getByTestId("one-view-task-row")
+		expect(taskRow).toHaveAttribute("data-in-other-pane", "true")
+		expect(taskRow).toHaveAttribute("title", "Release 3 · Open in another pane")
+		expect(taskRow.className).toContain("bg-selection/15")
+		expect(taskRow.className).not.toContain("inset_2px")
+	})
+
+	it("marks a task row whose notebook an unfocused pane shows", () => {
+		setUpPanes()
+		openInNewPane({ kind: "task", id: "g1", page: "notebook" }, { focus: false })
+		renderList()
+		expect(screen.getByTestId("one-view-task-row")).toHaveAttribute("data-in-other-pane", "true")
+	})
+
+	it("the task the focused pane shows has the active mark, not the open one", () => {
+		setUpPanes()
+		renderList({ currentTaskGroupId: "g1" })
+		const taskRow = screen.getByTestId("one-view-task-row")
+		expect(taskRow).toHaveAttribute("aria-current", "page")
+		expect(taskRow).not.toHaveAttribute("data-in-other-pane")
+		expect(taskRow).not.toHaveAttribute("title")
+		expect(taskRow.className).toContain("bg-selection/40")
+		expect(taskRow.className).toContain("shadow-[inset_2px_0_0_var(--vscode-focusBorder)]")
+	})
+
 	it("right-clicking a task row opens the task page in a new pane", () => {
 		setUpPanes()
 		const { onOpenTaskGroup } = renderList()

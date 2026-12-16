@@ -11,7 +11,7 @@ import { usePaneEntry, useRowContextMenu } from "@/components/common/RowContextM
 import { SessionStatusIcon } from "@/components/inbox/SessionStatusIcon"
 import { openTask } from "@/components/inbox/sessionActions"
 import type { ThreadStatus } from "@/components/inbox/threadStatus"
-import { OPEN_IN_PANE_CHIP, OPEN_IN_PANE_HINT } from "@/components/panes/paneHighlight"
+import { ACTIVE_CHIP, OPEN_IN_PANE_CHIP, OPEN_IN_PANE_HINT } from "@/components/panes/paneHighlight"
 import { useOtherPaneThreadIds } from "@/components/panes/paneStore"
 import { useExtensionState } from "@/context/ExtensionStateContext"
 import { cn } from "@/lib/utils"
@@ -81,7 +81,7 @@ const ThreadChip = ({ item, onOpen, onClose, inGroup = false, lead }: ThreadChip
 					inGroup ? "h-4.5" : "h-5.5",
 					lead ? "pl-0.5" : "pl-1.5",
 					item.current
-						? "border-(--vscode-focusBorder) bg-selection/40 text-foreground"
+						? ACTIVE_CHIP
 						: inOtherPane
 							? OPEN_IN_PANE_CHIP
 							: lead

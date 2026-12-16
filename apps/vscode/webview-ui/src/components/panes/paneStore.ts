@@ -232,11 +232,35 @@ export function otherPaneThreadIds(current: PanesState = getPanesState()): strin
 	return [...ids].sort()
 }
 
+/**
+ * Tasks whose page or notebook is open in a pane other than the focused one (with two or more
+ * panes), marked like {@link otherPaneThreadIds}. The task the focused pane shows isn't one.
+ */
+export function otherPaneTaskIds(current: PanesState = getPanesState()): string[] {
+	if (!current.available || paneCount(current.root) < 2) return []
+	const focused = paneLocation(current.panes[current.focusedId])
+	const ids = new Set<string>()
+	for (const id of paneIds(current.root)) {
+		if (id === current.focusedId) continue
+		const location = paneLocation(current.panes[id])
+		if (location.kind !== "task") continue
+		if (focused.kind === "task" && focused.id === location.id) continue
+		ids.add(location.id)
+	}
+	return [...ids].sort()
+}
+
 const sameIds = (a: readonly string[], b: readonly string[]) => a.length === b.length && a.every((id, at) => id === b[at])
 
 /** {@link otherPaneThreadIds}, rendering again only when that set changes. */
 export function useOtherPaneThreadIds(): ReadonlySet<string> {
 	const ids = usePanesSelector(otherPaneThreadIds, sameIds)
+	return useMemo(() => new Set(ids), [ids])
+}
+
+/** {@link otherPaneTaskIds}, rendering again only when that set changes. */
+export function useOtherPaneTaskIds(): ReadonlySet<string> {
+	const ids = usePanesSelector(otherPaneTaskIds, sameIds)
 	return useMemo(() => new Set(ids), [ids])
 }
 
