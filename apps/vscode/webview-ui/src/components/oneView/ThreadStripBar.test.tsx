@@ -2,6 +2,7 @@ import type { HistoryItem } from "@shared/HistoryItem"
 import { fireEvent, render, screen, within } from "@testing-library/react"
 import { beforeEach, describe, expect, it, vi } from "vitest"
 import { buildInbox } from "@/components/inbox/inboxUtils"
+import { openInNewPane } from "@/components/panes/paneStore"
 import { focusedPaneLocation, setUpPanes } from "@/components/panes/paneTestUtils"
 import { ThreadStripBar } from "./ThreadStripBar"
 import { stripEntries } from "./threadListModel"
@@ -75,5 +76,18 @@ describe("ThreadStripBar › Open in new pane", () => {
 		fireEvent.click(within(screen.getByTestId("row-context-menu")).getByTestId("open-in-new-pane"))
 		expect(focusedPaneLocation()).toEqual({ kind: "thread", id: "loose" })
 		expect(handlers.onOpenThread).not.toHaveBeenCalled()
+	})
+
+	it("the active tab has the dashed focus border; a tab open in another pane the solid one", () => {
+		openInNewPane({ kind: "thread", id: "loose" }, { focus: false })
+		setup()
+		const active = screen.getByTitle("a")
+		const open = screen.getByTitle("loose · Open in another pane")
+		expect(active.className).toContain("border-dashed")
+		expect(active.className).toContain("bg-selection/40")
+		expect(open).toHaveAttribute("data-in-other-pane", "true")
+		expect(open.className).not.toContain("border-dashed")
+		expect(open.className).toContain("border-(--vscode-focusBorder)/70")
+		expect(screen.getByTitle("b").className).not.toContain("bg-selection")
 	})
 })

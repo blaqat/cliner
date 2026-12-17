@@ -1,9 +1,9 @@
 import type { HistoryItem } from "@shared/HistoryItem"
 import type { TaskGroupSummary, TaskTag } from "@shared/task-groups"
+import { sameTag } from "@shared/thread-tags"
 import { buildThreadPath } from "@/components/chat/chat-view/utils/threadUtils"
 
-export const sameTag = (a: Pick<TaskTag, "kind" | "value">, b: Pick<TaskTag, "kind" | "value">) =>
-	a.kind === b.kind && a.value.toLowerCase() === b.value.toLowerCase()
+export { sameTag } from "@shared/thread-tags"
 
 export interface EffectiveTag {
 	tag: TaskTag

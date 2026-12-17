@@ -10,7 +10,7 @@ import { ROW_META_CLASS, RowActions, RowTagChips, threadRowActions } from "@/com
 import { ThreadCwdTag } from "@/components/inbox/ThreadCwdTag"
 import { threadStatusLabel } from "@/components/inbox/threadStatus"
 import { treeRowStyle } from "@/components/inbox/treeGeometry"
-import { OPEN_IN_PANE_HINT, OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
+import { ACTIVE_ROW, OPEN_IN_PANE_HINT, OPEN_IN_PANE_ROW } from "@/components/panes/paneHighlight"
 import { useOtherPaneThreadIds } from "@/components/panes/paneStore"
 import type { SearchRow } from "@/components/search/searchUtils"
 import type { EffectiveTag } from "@/components/taskGroup/effectiveThreadTags"
@@ -175,7 +175,7 @@ const PlainThreadRow = ({ row, now, current, onOpen, hit, query = "", tags = [] 
 			className={cn(
 				ROW_CLASS,
 				"grid gap-x-2 py-1",
-				current && "bg-selection/40",
+				current && ACTIVE_ROW,
 				inOtherPane && OPEN_IN_PANE_ROW,
 				settled && "opacity-55 hover:opacity-90",
 			)}

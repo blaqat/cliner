@@ -1,8 +1,8 @@
 import type { TaskTag } from "@shared/task-groups"
+import { parseTagInput } from "@shared/thread-tags"
 import { type KeyboardEvent, useRef, useState } from "react"
 import { cn } from "@/lib/utils"
 import { type EffectiveTag, sameTag } from "./effectiveThreadTags"
-import { parseTagInput } from "./NewTaskGroupSheet"
 import { TaskTagChip } from "./TaskTagChip"
 
 export { sameTag }

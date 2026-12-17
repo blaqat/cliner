@@ -1,10 +1,43 @@
-import { type ApiFormat, type CompatibleConnection, MODEL_ID_NEEDED, type ModelRow, type ModelSettings } from "./model-settings"
+import {
+	type ApiFormat,
+	type CompatibleConnection,
+	type Connection,
+	MODEL_ID_NEEDED,
+	type ModelRow,
+	type ModelSettings,
+} from "./model-settings"
 
 /** Azure's own hosts, the same list the SDK sends `api-key` to. */
 const AZURE_HOSTS = [".openai.azure.com", ".cognitiveservices.azure.com", ".services.ai.azure.com"]
 const ENDPOINT = /\/(chat\/completions|responses|completions)$/
 
 export const isAzureHost = (host: string) => AZURE_HOSTS.some((suffix) => host.toLowerCase().endsWith(suffix))
+
+/** Azure API Management gateways, which often front Foundry's Claude endpoints under a path of their own. */
+const isAzureGatewayHost = (host: string) => host.toLowerCase().endsWith(".azure-api.net")
+
+/**
+ * Azure-hosted Claude uses Messages, on Azure's own hosts or behind an API Management gateway
+ * (`https://x.azure-api.net/ant/anthropic`), including endpoints below a gateway path prefix.
+ */
+export function azureAnthropicBaseUrl(baseUrl: string | null | undefined): string | undefined {
+	try {
+		const url = new URL(baseUrl?.trim() ?? "")
+		if (!["https:", "http:"].includes(url.protocol) || !(isAzureHost(url.hostname) || isAzureGatewayHost(url.hostname)))
+			return undefined
+		const path = /^(.*?\/anthropic)(?:\/|$)/i.exec(url.pathname)?.[1]
+		return path ? `${url.origin}${path}` : undefined
+	} catch {
+		return undefined
+	}
+}
+
+/** Saved compatible connections are routed at use time, so old Azure-Claude rows need no migration. */
+export function connectionProviderId(connection: Connection): string {
+	if (connection.kind === "provider") return connection.providerId
+	if (azureAnthropicBaseUrl(connection.baseUrl)) return "anthropic"
+	return compatibleApiFormat(connection.baseUrl) === "responses" ? "openai-native" : "openai-compatible"
+}
 
 export function splitOpenAiPath(path: string) {
 	const match = /^(.*?)\/openai(\/.*)?$/.exec(path)
@@ -105,6 +138,8 @@ export function cleanBaseUrl(baseUrl: string, savedVersion?: string | null): Cle
 	} catch {
 		return { baseUrl }
 	}
+	const anthropic = azureAnthropicBaseUrl(baseUrl)
+	if (anthropic) return { baseUrl: anthropic, clearApiVersion: true }
 	if (isFoundryModels(url)) {
 		return { baseUrl }
 	}
@@ -174,7 +209,11 @@ export function cleanCompatibleConnection(
 		if (cleaned.clearApiVersion) {
 			next.azureApiVersion = null
 			// As a pasted Azure URL does: the key goes in api-key, which Azure's own hosts always take.
-			if (!connection.keyHeader && !connection.headers.some((header) => header.name.toLowerCase() === "api-key")) {
+			if (
+				!azureAnthropicBaseUrl(next.baseUrl) &&
+				!connection.keyHeader &&
+				!connection.headers.some((header) => header.name.toLowerCase() === "api-key")
+			) {
 				next.keyHeader = "api-key"
 			}
 		} else if (cleaned.apiVersion) {

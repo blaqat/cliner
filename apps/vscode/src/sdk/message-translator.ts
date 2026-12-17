@@ -59,6 +59,7 @@ import type {
 } from "@shared/ExtensionMessage"
 import { type MessageReferenceInfo, parseMessageReferences } from "@shared/message-references"
 import { Logger } from "@shared/services/Logger"
+import { parseTagInput, sameTag, threadTagText } from "@shared/thread-tags"
 import * as path from "path"
 import { isClineManagedProvider } from "@/shared/utils/cline"
 import { arePathsEqual, getDesktopDir } from "@/utils/path"
@@ -179,6 +180,7 @@ export class MessageTranslatorState {
 		private readonly getUiMode?: () => "plan" | "act" | "yolo" | undefined,
 		private readonly getCwd?: () => string | undefined,
 		private readonly getActiveModelId?: () => string | undefined,
+		private readonly getActiveProviderBaseUrl?: () => string | undefined,
 	) {
 		this.minter = minter
 	}
@@ -186,6 +188,10 @@ export class MessageTranslatorState {
 	/** Provider backing the active turn, if the host can supply it. */
 	activeProviderId(): string | undefined {
 		return this.getActiveProviderId?.()
+	}
+
+	activeProviderBaseUrl(): string | undefined {
+		return this.getActiveProviderBaseUrl?.()
 	}
 
 	/** Model backing the active turn, if the host can supply it. */
@@ -948,6 +954,27 @@ function sdkToolToClineSayTool(toolName: string, input?: unknown): ClineSayTool 
 			}
 		}
 
+		case "thread_tags": {
+			const tags = (key: string) => {
+				const values = parsedInput?.[key]
+				const parsed = Array.isArray(values)
+					? values.flatMap((value) => {
+							const tag = typeof value === "string" ? parseTagInput(value) : undefined
+							return tag ? [tag] : []
+						})
+					: []
+				return parsed.filter((tag, index) => parsed.findIndex((other) => sameTag(tag, other)) === index)
+			}
+			const add = tags("add")
+			const remove = tags("remove").filter((tag) => !add.some((other) => sameTag(tag, other)))
+			return {
+				tool: "thread_tags",
+				threadTagAdd: add.map(threadTagText),
+				threadTagRemove: remove.map(threadTagText),
+				threadTagPending: true,
+			}
+		}
+
 		case "notebook": {
 			const action = getStringField(parsedInput, "action")
 			return {
@@ -1485,7 +1512,13 @@ function pushTurnErrorRows(
 	error: { message?: string; status?: number; code?: string },
 	errorClass?: ProviderErrorClass,
 ): void {
-	const errorPayload = reshapeErrorForWebview(error, state.activeProviderId(), state.activeModelId(), errorClass)
+	const errorPayload = reshapeErrorForWebview(
+		error,
+		state.activeProviderId(),
+		state.activeModelId(),
+		errorClass,
+		state.activeProviderBaseUrl(),
+	)
 	messages.push(
 		{
 			ts: state.nextTs(),
@@ -2073,6 +2106,10 @@ function translateAgentEvent(event: AgentEvent, state: MessageTranslatorState): 
 					}
 
 					const sayTool = toDisplaySayTool(sdkToolToClineSayTool(toolName, storedInput), state.currentCwd())
+					if (sayTool.tool === "thread_tags") {
+						sayTool.threadTagPending = false
+						sayTool.threadTagError = getStringField(parseToolInput(event.output), "error") ?? event.error
+					}
 					if (sayTool.tool === "notebook" && sayTool.action !== "read") {
 						sayTool.notebookError = getStringField(parseToolInput(event.output), "error") ?? event.error
 					}
@@ -3005,6 +3042,7 @@ export function reshapeErrorForWebview(
 	providerId?: string,
 	modelId?: string,
 	errorClass?: ProviderErrorClass,
+	baseUrl?: string,
 ): string {
 	// The ClineError-JSON branches below are cline-provider flows (balance,
 	// spend limit), so "cline" stays their fallback id. The missing-credential
@@ -3047,7 +3085,7 @@ export function reshapeErrorForWebview(
 	// and so does an *unknown* provider id: rewriting without knowing the
 	// provider could suppress that sign-in card for a cline-account failure.
 	if (errorClass === "auth" && providerId !== undefined && !isClineManagedProvider(providerId)) {
-		return describeCredentialRejectedError(rawMessage, providerId)
+		return describeCredentialRejectedError(rawMessage, providerId, baseUrl)
 	}
 
 	// Try to extract structured error info from the error message.
@@ -3107,7 +3145,7 @@ export function reshapeErrorForWebview(
 				},
 			})
 		}
-		const credentialMessage = describeMissingCredentialError(rawMessage, providerId)
+		const credentialMessage = describeMissingCredentialError(rawMessage, providerId, baseUrl)
 		if (credentialMessage) {
 			return credentialMessage
 		}

@@ -14,6 +14,7 @@ import { vscodeSkillDraftPlaces } from "./skills/vscode-skillset-env"
 import { type AboutYouContext, createAboutYouTool } from "./task-groups/about-you"
 import type { TaskNotebookContext } from "./task-groups/notebook-context"
 import { createNotebookTool } from "./task-groups/notebook-tool"
+import { createThreadTagsTool, type ThreadTagsContext } from "./task-groups/thread-tags-tool"
 import { createThreadTranscriptTools, type ThreadTranscriptToolsContext } from "./task-groups/thread-transcript-tool"
 import { createVscodeRunCommandsTool, VSCODE_FOREGROUND_RUN_COMMANDS_TIMEOUT_MS } from "./vscode-run-commands-tool"
 
@@ -68,6 +69,7 @@ export class McpHubToolProvider {
 
 export interface VscodeExtraToolsOptions {
 	automationOutput?: AutomationOutputContext
+	threadTags?: ThreadTagsContext
 	notebook?: TaskNotebookContext
 	aboutYou?: AboutYouContext
 	sideThread?: SideThreadContext
@@ -119,6 +121,7 @@ export async function createVscodeExtraTools(mcpHub: McpHub, options?: VscodeExt
 	]
 	tools.push(...createSideThreadTools(options?.sideThread))
 	tools.push(await createNotebookTool(options?.notebook))
+	if (options?.threadTags) tools.push(createThreadTagsTool(options.threadTags))
 	if (options?.aboutYou) {
 		tools.push(createAboutYouTool(options.aboutYou))
 		// Skill drafts are reviewed in the same thread as About you (a subagent's root thread).

@@ -12,6 +12,7 @@ import {
 	moveBlockedReason,
 	movePaneBy,
 	openInNewPane,
+	otherPaneTaskIds,
 	otherPaneThreadIds,
 	PANE_SWITCH_FAILED,
 	PANE_THREAD_MISMATCH,
@@ -423,5 +424,14 @@ describe("threads open in other panes", () => {
 		openInNewPane({ kind: "thread", id: "b" }, { focus: false })
 		openInNewPane({ kind: "task", id: "t1" }, { focus: false })
 		expect(otherPaneThreadIds()).toEqual(["b"])
+	})
+
+	it("lists the tasks unfocused panes show (page or notebook), not the focused pane's", () => {
+		expect(otherPaneTaskIds()).toEqual([])
+		openInNewPane({ kind: "task", id: "t1" })
+		expect(otherPaneTaskIds()).toEqual([])
+		openInNewPane({ kind: "task", id: "t2", page: "notebook" }, { focus: false })
+		openInNewPane({ kind: "thread", id: "b" }, { focus: false })
+		expect(otherPaneTaskIds()).toEqual(["t2"])
 	})
 })

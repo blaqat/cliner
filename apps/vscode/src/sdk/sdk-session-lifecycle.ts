@@ -32,6 +32,7 @@ export interface SdkSessionLifecycleOptions {
 	acquireSessionLease?: (id: string, input?: Parameters<VscodeSessionHost["start"]>[0]) => Promise<() => Promise<void>>
 	resolveSideThread?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveSideThread"]
 	resolveNotebook?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveNotebook"]
+	resolveThreadTags?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveThreadTags"]
 	resolveAutomationOutput?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveAutomationOutput"]
 	resolveAboutYou?: NonNullable<Parameters<typeof VscodeSessionHost.create>[0]>["resolveAboutYou"]
 	/** Adds the grep_threads/read_thread transcript tools, gated by the conversation's mentioned-thread allow-list. */
@@ -516,6 +517,7 @@ export class SdkSessionLifecycle {
 							],
 						},
 						providerId: startInput.config.providerId,
+						providerBaseUrl: startInput.config.providerConfig?.baseUrl,
 						modelId: startInput.config.modelId,
 						cwd: startInput.config.cwd,
 						workspaceRoot: startInput.config.workspaceRoot,
@@ -671,6 +673,7 @@ export class SdkSessionLifecycle {
 								[transientAdmission]: (input.config as { [transientAdmission]?: () => void })[transientAdmission],
 							},
 							providerId: input.config.providerId,
+							providerBaseUrl: input.config.providerConfig?.baseUrl,
 							modelId: input.config.modelId,
 							cwd: input.config.cwd,
 							workspaceRoot: input.config.workspaceRoot,
@@ -753,6 +756,7 @@ export class SdkSessionLifecycle {
 							[transientAdmission]: (start.config as { [transientAdmission]?: () => void })[transientAdmission],
 						},
 						providerId: start.config.providerId,
+						providerBaseUrl: start.config.providerConfig?.baseUrl,
 						modelId: start.config.modelId,
 						cwd: start.config.cwd,
 						workspaceRoot: start.config.workspaceRoot,
@@ -964,6 +968,7 @@ export class SdkSessionLifecycle {
 	private createHost(): Promise<SdkSessionHost> {
 		return VscodeSessionHost.create({
 			resolveNotebook: this.options.resolveNotebook,
+			resolveThreadTags: this.options.resolveThreadTags,
 			resolveAutomationOutput: this.options.resolveAutomationOutput,
 			resolveAboutYou: this.options.resolveAboutYou,
 			resolveSideThread: this.options.resolveSideThread,

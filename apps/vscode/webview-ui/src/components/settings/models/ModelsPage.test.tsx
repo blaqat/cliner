@@ -936,6 +936,35 @@ describe("secrets", () => {
 		expect(form.queryByLabelText("Azure API version")).toBeNull()
 	})
 
+	it("shows Anthropic on Azure and hides Azure OpenAI version and deployment controls", async () => {
+		const settings = gatewaySettings()
+		Object.assign(settings.connections[0], {
+			baseUrl: "https://r.services.ai.azure.com/anthropic",
+			azureApiVersion: "2025-04-01-preview",
+		})
+		setup({ settings, availability: envAvailable, openAiCatalog: [{ id: "gpt-4.1", name: "GPT-4.1" }] })
+		await flush()
+		expect(page().getByTestId("connection-summary-gateway")).toHaveTextContent("Anthropic on Azure · Anthropic Messages")
+		expect(page().getByTestId("connection-summary-gateway")).not.toHaveTextContent("api-version")
+		fireEvent.click(page().getByRole("button", { name: "Edit connection" }))
+		await flush()
+		const form = within(screen.getByTestId("connection-form-gateway"))
+		expect(form.queryByLabelText("Azure API version")).toBeNull()
+		expect(form.getByText(/Anthropic on Azure/)).toHaveTextContent("x-api-key and api-key")
+		const model = await openModel("g54")
+		expect(model.queryByRole("combobox", { name: "Which model is it?" })).toBeNull()
+	})
+
+	it("keeps the deployment model picker for Azure OpenAI", async () => {
+		const settings = gatewaySettings()
+		settings.connections[0].baseUrl = "https://r.openai.azure.com/openai/v1"
+		setup({ settings, availability: envAvailable, openAiCatalog: [{ id: "gpt-4.1", name: "GPT-4.1" }] })
+		await flush()
+		expect(page().getByTestId("connection-summary-gateway")).toHaveTextContent(/^Azure OpenAI · Responses/)
+		const model = await openModel("g54")
+		expect(model.getByRole("combobox", { name: "Which model is it?" })).toBeInTheDocument()
+	})
+
 	it("trims a base URL to what requests build on, and says so", async () => {
 		setup({ settings: gatewaySettings(), availability: envAvailable })
 		await flush()

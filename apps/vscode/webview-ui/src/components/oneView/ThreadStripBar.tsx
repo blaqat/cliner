@@ -3,7 +3,7 @@ import { AutomationGlyph } from "@/components/automations/AutomationRunParts"
 import { HeaderIconButton } from "@/components/chat/task-header/HeaderIconButton"
 import { usePaneEntry, useRowContextMenu } from "@/components/common/RowContextMenu"
 import type { InboxRow } from "@/components/inbox/inboxUtils"
-import { OPEN_IN_PANE_CHIP, OPEN_IN_PANE_HINT } from "@/components/panes/paneHighlight"
+import { ACTIVE_CHIP, OPEN_IN_PANE_CHIP, OPEN_IN_PANE_HINT } from "@/components/panes/paneHighlight"
 import { useOtherPaneThreadIds } from "@/components/panes/paneStore"
 import { cn } from "@/lib/utils"
 import { RowStatusIcon } from "./ThreadListRows"
@@ -160,7 +160,7 @@ const StripChip = ({
 					"flex min-w-0 max-w-30 shrink cursor-pointer items-center gap-1 rounded-xs border px-1.5 text-[11px] focus-visible:outline focus-visible:outline-1 focus-visible:outline-(--vscode-focusBorder)",
 					inGroup ? "h-4.5" : "h-5.5",
 					current
-						? "border-(--vscode-focusBorder) bg-selection/40 text-foreground"
+						? ACTIVE_CHIP
 						: inOtherPane
 							? OPEN_IN_PANE_CHIP
 							: "border-editor-group-border bg-input-background/50 text-description hover:bg-list-hover hover:text-foreground",

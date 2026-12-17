@@ -183,13 +183,16 @@ export const UserMarkdown = memo(({ text, className }: { text: string; className
 })
 UserMarkdown.displayName = "UserMarkdown"
 
+// An image, "![alt](url)": on one line it's just its alt text, never an image or a blocked-image card.
+const IMAGE = /!\[([^\]]*)\]\([^)]*\)/g
+
 // Leading block markers: headings, quotes, list bullets and numbers, task boxes.
 const BLOCK_MARKERS = /^(?:#{1,6}\s+|>\s?|[-*+]\s+(?:\[[ xX]\]\s+)?|\d+[.)]\s+)+/
 
 /**
  * A user message as one line of markdown for a preview: line breaks become spaces and block
  * markers (headings, quotes, lists) drop away, so only inline styling (bold, code, links,
- * mentions, a leading command) remains. Code-block lines become inline code.
+ * mentions, a leading command) remains. Code-block lines become inline code, images their alt text.
  */
 export function oneLineMarkdown(text: string): string {
 	const parts: string[] = []
@@ -205,7 +208,8 @@ export function oneLineMarkdown(text: string): string {
 			const tick = "`".repeat(Math.max(0, ...(line.match(/`+/g) ?? []).map((run) => run.length)) + 1)
 			parts.push(`${tick} ${line} ${tick}`)
 		} else {
-			parts.push(line.replace(BLOCK_MARKERS, ""))
+			const text = line.replace(BLOCK_MARKERS, "").replace(IMAGE, "$1").trim()
+			if (text) parts.push(text)
 		}
 	}
 	return parts.join(" ")

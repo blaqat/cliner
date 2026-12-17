@@ -396,3 +396,61 @@ it("does not invent a listing endpoint for a native provider with a custom base 
 	).toEqual({ status: "no-list", manualEntry: true, models: [] })
 	expect(transport).not.toHaveBeenCalled()
 })
+
+describe("Azure Anthropic diagnostics", () => {
+	it("previews an API Management gateway's /anthropic connection as a Messages request, not /responses", async () => {
+		const { controller, settings, state } = fixture()
+		const connection = settings.connections[0]
+		Object.assign(connection, {
+			baseUrl: "https://corp.azure-api.net/ant/anthropic",
+			keyHeader: "Ocp-Apim-Subscription-Key",
+			auth: { kind: "keychain", secretRef: "settings:v1:connection:c:apiKey" },
+		})
+		await state.connectionSecrets.set("settings:v1:connection:c:apiKey", "test-key")
+		const preview = (await modelSettingsDiagnostic(
+			controller as never,
+			"previewConfiguredModelRequest",
+			JSON.stringify({ pick: { modelId: "m", levelId: "default" }, expectedRevision: settings.revision }),
+			true,
+		)) as { request?: { url: string; headers: Record<string, string>; body: Record<string, unknown> } }
+		expect(preview.request?.url).toBe("https://corp.azure-api.net/ant/anthropic/v1/messages")
+		expect(preview.request?.url).not.toContain("/responses")
+		expect(preview.request?.url).not.toContain("api-version")
+		expect(Object.keys(preview.request?.headers ?? {}).map((name) => name.toLowerCase())).toEqual(
+			expect.arrayContaining(["x-api-key", "api-key", "ocp-apim-subscription-key", "anthropic-version"]),
+		)
+		expect(preview.request?.body).toHaveProperty("messages")
+		expect(preview.request?.body).not.toHaveProperty("input")
+		expect(JSON.stringify(preview)).not.toContain("test-key")
+	})
+
+	it.each([
+		"testConnection",
+		"discoverConnectionModels",
+	] as const)("%s uses Anthropic headers without api-version", async (operation) => {
+		const { controller, settings, state } = fixture()
+		const connection = settings.connections[0]
+		Object.assign(connection, {
+			baseUrl: "https://r.services.ai.azure.com/anthropic/v1/messages",
+			azureApiVersion: "2025-04-01-preview",
+			keyHeader: "api-key",
+			auth: { kind: "keychain", secretRef: "settings:v1:connection:c:apiKey" },
+		})
+		await state.connectionSecrets.set("settings:v1:connection:c:apiKey", "test-key")
+		transport.mockReset()
+		transport.mockResolvedValue(new Response(JSON.stringify({ data: [] }), { status: 200 }))
+		await modelSettingsDiagnostic(
+			controller as never,
+			operation,
+			JSON.stringify({ connectionId: "c", expectedRevision: settings.revision }),
+			true,
+		)
+		const [url, init] = transport.mock.calls[0]
+		expect(String(url)).toBe("https://r.services.ai.azure.com/anthropic/v1/models")
+		const headers = new Headers(init.headers)
+		expect(headers.get("x-api-key")).toBe("test-key")
+		expect(headers.get("api-key")).toBe("test-key")
+		expect(headers.get("anthropic-version")).toBe("2023-06-01")
+		expect(headers.has("authorization")).toBe(false)
+	})
+})

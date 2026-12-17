@@ -355,12 +355,17 @@ vscode-dropdown::part(listbox) {
 	text-overflow: ellipsis;
 	white-space: nowrap;
 }
-.user-markdown-line :is(p, h1, h2, h3, h4, h5, h6, ul, ol, li, blockquote, pre, table, thead, tbody, tr, th, td, div) {
+/* Everything inside stays inline and unwrapped, whatever its own styles say (code, chips, buttons),
+ * so no element can push the line onto a second row. */
+.user-markdown-line * {
 	display: inline;
+	white-space: inherit;
 	margin: 0;
+	font-size: inherit;
+}
+.user-markdown-line :is(p, h1, h2, h3, h4, h5, h6, ul, ol, li, blockquote, pre, table, thead, tbody, tr, th, td, div) {
 	padding: 0;
 	border: 0;
-	font-size: inherit;
 }
 .user-markdown-line :is(img, hr, br) {
 	display: none;

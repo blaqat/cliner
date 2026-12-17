@@ -189,5 +189,20 @@ describe("ThreadStrip › panes", () => {
 		expect(main).not.toHaveAttribute("data-in-other-pane")
 		expect(asideChip).toHaveAttribute("data-in-other-pane", "true")
 		expect(asideChip).toHaveAttribute("title", "Side thread: why? · Open in another pane")
+		// Flipped in fork.94: the active tab has the dashed border, the one open elsewhere a solid one.
+		expect(main.className).toContain("border-dashed")
+		expect(main.className).toContain("bg-selection/40")
+		expect(asideChip.className).not.toContain("border-dashed")
+		expect(asideChip.className).toContain("border-(--vscode-focusBorder)/70")
+		expect(asideChip.className).toContain("bg-selection/25")
+	})
+
+	it("with one pane the active tab still has the dashed mark and no tab is marked open elsewhere", () => {
+		render(<ThreadStrip />)
+		const [main, asideChip] = screen.getAllByTestId("thread-chip")
+		expect(main.className).toContain("border-dashed")
+		expect(asideChip).not.toHaveAttribute("data-in-other-pane")
+		expect(asideChip.className).not.toContain("border-dashed")
+		expect(asideChip.className).not.toContain("bg-selection")
 	})
 })

@@ -8,7 +8,7 @@ import {
 	type ModelValues,
 	resolveModelValues,
 } from "@shared/model-settings"
-import { compatibleApiFormat, refusesTemperature } from "@shared/model-settings-cleanup"
+import { azureAnthropicBaseUrl, compatibleApiFormat, refusesTemperature } from "@shared/model-settings-cleanup"
 import { useEffect, useMemo, useState } from "react"
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select"
 import { ManagedTag } from "../shell/SettingRow"
@@ -74,8 +74,10 @@ export const ModelForm = ({ row, connection, isDraft }: { row: ModelRow; connect
 	const moreOpen = page.isMoreOpen(row.id)
 
 	// Responses (OpenAI and Azure) nests the effort; Chat and providers send it flat.
-	const effortName =
-		connection.kind === "openai-compatible" && compatibleApiFormat(connection.baseUrl) === "responses"
+	const anthropic = !!azureAnthropicBaseUrl(connection.baseUrl)
+	const effortName = anthropic
+		? "Anthropic thinking / output_config.effort"
+		: connection.kind === "openai-compatible" && compatibleApiFormat(connection.baseUrl) === "responses"
 			? "reasoning.effort"
 			: "reasoning_effort"
 	// OpenAI's reasoning models refuse a temperature, so there's nothing to set for them.
@@ -311,7 +313,7 @@ export const ModelForm = ({ row, connection, isDraft }: { row: ModelRow; connect
 					/>
 				</Field>
 			</FieldGrid>
-			{connection.kind === "openai-compatible" && !!store.state?.openAiCatalog?.length && (
+			{connection.kind === "openai-compatible" && !anthropic && !!store.state?.openAiCatalog?.length && (
 				<WhichModel
 					catalog={store.state.openAiCatalog}
 					onChange={(catalogModelId) =>

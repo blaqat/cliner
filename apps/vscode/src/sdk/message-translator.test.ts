@@ -3173,6 +3173,69 @@ describe("translateSessionEvent — run_commands bare array/string input (ENG-18
 // ---------------------------------------------------------------------------
 
 describe("sdkToolToClineSayTool — fetch_web_content and skills (S6-39, S6-40)", () => {
+	it("summarizes tag dedupe and add/remove conflicts using the UI's kind-aware identity", () => {
+		const result = translateSessionEvent(
+			{
+				type: "agent_event",
+				payload: {
+					sessionId: "root",
+					event: {
+						type: "content_start",
+						contentType: "tool",
+						toolName: "thread_tags",
+						toolCallId: "tags",
+						input: { add: ["release-5", "Release-5", "branch:foo"], remove: ["branch:FOO", "RELEASE-5"] },
+					},
+				},
+			},
+			new MessageTranslatorState(),
+		)
+		expect(JSON.parse(result.messages[0].text ?? "{}")).toMatchObject({
+			threadTagAdd: ["release-5", "branch:foo"],
+			threadTagRemove: ["RELEASE-5"],
+		})
+	})
+
+	it.each([undefined, "Save failed"])("preserves thread tag edits and outcome in live and restored rows (%s)", (error) => {
+		const state = new MessageTranslatorState()
+		const input = { add: ["release-5", "branch:foo"], remove: ["ABC-123"] }
+		const output = error ? { error } : "Tagged this thread: release-5, branch:foo"
+		const translate = (event: AgentEvent) =>
+			translateSessionEvent({ type: "agent_event", payload: { sessionId: "side", event } }, state)
+		const started = translate({
+			type: "content_start",
+			contentType: "tool",
+			toolName: "thread_tags",
+			toolCallId: "tags",
+			input,
+		})
+		expect(JSON.parse(started.messages[0].text ?? "{}")).toMatchObject({ tool: "thread_tags", threadTagPending: true })
+		const live = translate({ type: "content_end", contentType: "tool", toolName: "thread_tags", toolCallId: "tags", output })
+		const expected = {
+			tool: "thread_tags",
+			threadTagAdd: input.add,
+			threadTagRemove: input.remove,
+			threadTagPending: false,
+			...(error ? { threadTagError: error } : {}),
+		}
+		expect(JSON.parse(live.messages[0].text ?? "{}")).toEqual(expected)
+		const history = sdkMessagesToClineMessages([
+			{ role: "assistant", content: [{ type: "tool_use", id: "tags", name: "thread_tags", input }] },
+			{
+				role: "user",
+				content: [
+					{
+						type: "tool_result",
+						tool_use_id: "tags",
+						name: "thread_tags",
+						content: typeof output === "string" ? output : JSON.stringify(output),
+					},
+				],
+			},
+		])
+		expect(JSON.parse(history.find((message) => message.say === "tool")?.text ?? "{}")).toEqual(expected)
+	})
+
 	it.each(["notebook", "about_you"])("reports a rejected %s write in the live and restored tool row", (toolName) => {
 		const state = new MessageTranslatorState()
 		const input = { action: "write", name: "Work notes" }

@@ -27,8 +27,8 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 	{
 		id: "release-4",
 		title: "Release 4",
-		builds: "fork.64–93",
-		date: "2026-12-14",
+		builds: "fork.64–97",
+		date: "2026-12-17",
 		features: [
 			{
 				heading: "Skillsets and Cline proposals",
@@ -52,16 +52,17 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"Up to four panes, side by side or stacked, each with a thread, task or note",
 					"Focused pane has a border; drag headers to rearrange",
 					"Right-click a thread, tab or automation step for Open in new pane",
-					"Threads open in another pane are marked in lists and tabs",
+					"The focused thread is dashed on tabs with a bar on rows; threads open elsewhere are solid",
+					"Tasks open in another pane are marked in the list too",
 				],
 			},
 			{
 				heading: "Chat, composer and minimap",
 				notes: [
 					"Each reply ends with the files it changed; click one for its diff",
-					"The pinned prompt at the top follows the reply you're reading",
+					"The pinned prompt at the top follows the reply you're reading and stays short",
 					"Composer styles markdown as you type with faint markers",
-					"Minimap shows one line per turn; click to jump",
+					"Minimap lines take their blocks' colors; hover says You: or Agent:, click to jump",
 				],
 			},
 			{
@@ -88,6 +89,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 					"About you holds lasting facts every thread reads",
 					"Ask why about lines, selections or notes",
 					"Round up comments turns notes into PR comments tied to files and lines",
+					"Cline can add or remove the thread's tags when a skill or walkthrough asks",
 				],
 			},
 			{
@@ -95,6 +97,7 @@ export const RELEASE_NOTES: ReleaseNote[] = [
 				notes: [
 					"Easier connection setup: paste a URL or curl to fill the form",
 					"Simpler Azure setup: keys, api-version and the model behind a deployment",
+					"Anthropic models on Azure, including behind API Management, use Anthropic's format",
 					"MCP tool images reach the model and show in chat",
 				],
 			},

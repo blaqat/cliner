@@ -1,5 +1,6 @@
 import { acceptsApiVersion, createGateway, createHandler, isAzureOpenAIHost } from "@cline/llms"
 import { type Connection, ModelPickSchema } from "@shared/model-settings"
+import { azureAnthropicBaseUrl, connectionProviderId } from "@shared/model-settings-cleanup"
 import { z } from "zod"
 import { modelAuthDependencies } from "@/sdk/model-settings/auth-dependencies"
 import {
@@ -33,6 +34,7 @@ export type DiagnosticOperation =
 
 /** Test and Detect ask with the same `api-version` the connection's requests carry. */
 function withConnectionApiVersion(url: string, connection: Connection): string {
+	if (azureAnthropicBaseUrl(connection.baseUrl)) return url
 	const version = connection.kind === "openai-compatible" ? connection.azureApiVersion?.trim() : undefined
 	if (!version) return url
 	const parsed = new URL(url)
@@ -46,6 +48,10 @@ function withConnectionApiVersion(url: string, connection: Connection): string {
  * headers), else as Bearer, plus `api-key` to Azure's own hosts, which don't take Bearer on every path.
  */
 function setCompatibleKey(headers: Headers, apiKey: string | undefined, connection: Connection, baseUrl: string): void {
+	if (azureAnthropicBaseUrl(connection.baseUrl)) {
+		headers.set("anthropic-version", "2023-06-01")
+		return
+	}
 	if (!apiKey || keyHeaderOf(connection)) return
 	headers.set("Authorization", `Bearer ${apiKey}`)
 	if (isAzureOpenAIHost(baseUrl) && !headers.has("api-key")) headers.set("api-key", apiKey)
@@ -101,7 +107,7 @@ export async function modelSettingsDiagnostic(
 			if (!stored) throw new Error("Connection is unavailable")
 			assertConnectionAllowed(state, stored)
 			const connection = managedConnection(state, stored)
-			const providerId = connection.kind === "provider" ? connection.providerId : "openai-compatible"
+			const providerId = connectionProviderId(connection)
 			const nativeBases: Record<string, string> = {
 				anthropic: "https://api.anthropic.com/v1",
 				"openai-native": "https://api.openai.com/v1",

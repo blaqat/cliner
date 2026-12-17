@@ -15,6 +15,7 @@ import {
 	type ModelValues,
 	resolveModelValues,
 } from "@shared/model-settings"
+import { azureAnthropicBaseUrl } from "@shared/model-settings-cleanup"
 import type { ModelSettingsFixTarget, ModelSettingsState } from "@shared/model-settings-state"
 import { getProviderModelIdKey } from "@shared/storage/provider-keys"
 import type { StateManager } from "@/core/storage/StateManager"
@@ -223,6 +224,7 @@ export function policyModelIds(state: StateManager, row: ModelRow, connection: M
 	} catch {
 		return ids
 	}
+	if (azureAnthropicBaseUrl(baseUrl)) return ids
 	const azure = typeof locked === "string" ? /\/openai\/deployments\/[^/]+/.test(url.pathname) : isAzureShaped(url)
 	return azure ? [...ids, row.catalogModelId] : ids
 }
@@ -554,8 +556,15 @@ const price = (pricing: unknown, key: string) => {
  * names the OpenAI model it runs gets that model's facts, its prices too, and a no for what it can't do.
  */
 export function catalogModelValues(row: ModelRow, connection: ModelSettings["connections"][number]): Partial<ModelValues> {
-	const linked = connection.kind === "openai-compatible" ? row.catalogModelId : undefined
-	const providerId = connection.kind === "provider" ? connection.providerId : linked ? "openai-native" : "openai-compatible"
+	const anthropic = !!azureAnthropicBaseUrl(connection.baseUrl)
+	const linked = connection.kind === "openai-compatible" && !anthropic ? row.catalogModelId : undefined
+	const providerId = anthropic
+		? "anthropic"
+		: connection.kind === "provider"
+			? connection.providerId
+			: linked
+				? "openai-native"
+				: "openai-compatible"
 	const model = createGateway()
 		.listModels(providerId)
 		.find((m) => m.id === (linked ?? row.upstreamId))
