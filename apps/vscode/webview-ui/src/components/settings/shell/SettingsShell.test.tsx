@@ -663,8 +663,6 @@ describe("Phase 7 pages", () => {
 describe("What's new", () => {
 	it("lists Release 4 by feature, in order, ending with the fork's fixes and the upstream bump", () => {
 		renderShell("about")
-		// Release 5 is newest and opens first; Release 4 opens on click.
-		fireEvent.click(within(screen.getByTestId("about-release-release-4")).getByRole("button"))
 		const release = screen.getByTestId("about-release-release-4-features")
 		expect(
 			within(release)
