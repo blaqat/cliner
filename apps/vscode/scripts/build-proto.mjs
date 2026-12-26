@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 
+import { createHash } from "node:crypto"
 import chalk from "chalk"
 import { execFileSync, execSync } from "child_process"
 import fsSync from "fs"
@@ -8,6 +9,7 @@ import { globby } from "globby"
 import { createRequire } from "module"
 import os from "os"
 import * as path from "path"
+import { lock } from "proper-lockfile"
 import { rmrf } from "./file-utils.mjs"
 import { main as generateHostBridgeClient } from "./generate-host-bridge-client.mjs"
 import { main as generateProtoBusSetup } from "./generate-protobus-setup.mjs"
@@ -70,17 +72,20 @@ function ensureProtocBinary() {
 	console.log(chalk.green("✓ protoc binary installed."))
 }
 
-if (!fsSync.existsSync(PROTOC)) {
-	// PROTOC only differs from GRPC_TOOLS_PROTOC when the legacy Windows path exists, so a missing
-	// PROTOC always means the grpc-tools-bundled protoc needs to be fetched.
-	ensureProtocBinary()
-}
-
 const PROTO_DIR = path.resolve("proto")
 const TS_OUT_DIR = path.resolve("src/shared/proto")
 const GRPC_JS_OUT_DIR = path.resolve("src/generated/grpc-js")
 const NICE_JS_OUT_DIR = path.resolve("src/generated/nice-grpc")
 const DESCRIPTOR_OUT_DIR = path.resolve("dist-standalone/proto")
+const DESCRIPTOR_FILE = path.join(DESCRIPTOR_OUT_DIR, "descriptor_set.pb")
+const CACHE_FILE = path.resolve("node_modules/.cache/cline-protos.json")
+const GENERATOR_FILES = [
+	"scripts/build-proto.mjs",
+	"scripts/file-utils.mjs",
+	"scripts/generate-host-bridge-client.mjs",
+	"scripts/generate-protobus-setup.mjs",
+	"scripts/proto-utils.mjs",
+]
 
 // protoc invokes the ts-proto plugin as a child process, so it needs a path it can
 // directly execute. On POSIX the package's JS bin (with its shebang) works. On
@@ -101,8 +106,6 @@ function resolveTsProtoPlugin() {
 	return wrapperPath
 }
 
-const TS_PROTO_PLUGIN = resolveTsProtoPlugin()
-
 const TS_PROTO_OPTIONS = [
 	"env=both",
 	"esModuleInterop=true",
@@ -113,12 +116,78 @@ const TS_PROTO_OPTIONS = [
 ]
 
 async function main() {
+	await fs.mkdir(path.dirname(CACHE_FILE), { recursive: true })
+	// Serialize generation so two callers cannot clean up or record each other's partial outputs.
+	const release = await lock(CACHE_FILE, { realpath: false, retries: { retries: 20, minTimeout: 250, maxTimeout: 1000 } })
+	try {
+		await generateProtosIfNeeded()
+	} finally {
+		await release()
+	}
+}
+
+async function hashInputs(protoFiles) {
+	const hash = createHash("sha256")
+	const toolVersions = [
+		process.version,
+		execFileSync(PROTOC, ["--version"], { encoding: "utf8" }).trim(),
+		...["grpc-tools", "ts-proto", "@grpc/grpc-js", "@grpc/proto-loader"].map(
+			(name) => require(`${name}/package.json`).version,
+		),
+	]
+	hash.update(JSON.stringify(toolVersions))
+	const inputs = [...GENERATOR_FILES, ...protoFiles.map((file) => `proto/${file}`)].sort()
+	for (const file of inputs) {
+		const contents = await fs.readFile(file)
+		hash.update(JSON.stringify([file, contents.length]))
+		hash.update(contents)
+	}
+	return hash.digest("hex")
+}
+
+async function isCacheHit(hash) {
+	try {
+		const cache = JSON.parse(await fs.readFile(CACHE_FILE, "utf8"))
+		if (cache?.hash !== hash || !Array.isArray(cache.outputs) || !cache.outputs.length) {
+			return false
+		}
+		const outputs = await Promise.all(cache.outputs.map((file) => fs.stat(file)))
+		return outputs.every((output) => output.isFile())
+	} catch (error) {
+		if (error instanceof SyntaxError || error.code === "ENOENT" || error.code === "ENOTDIR") {
+			return false
+		}
+		throw error
+	}
+}
+
+async function generateProtosIfNeeded() {
+	if (!fsSync.existsSync(PROTOC)) {
+		// A missing binary here means the grpc-tools-bundled protoc needs to be downloaded.
+		ensureProtocBinary()
+	}
+
+	const protoFiles = await globby("**/*.proto", { cwd: PROTO_DIR, realpath: true })
+	const hash = await hashInputs(protoFiles)
+	if (!process.argv.includes("--force") && (await isCacheHit(hash))) {
+		console.log(chalk.green("Protocol Buffers are up to date (cache hit)."))
+		return
+	}
+
+	await fs.rm(CACHE_FILE, { force: true })
 	await cleanup()
-	await compileProtos()
+	await compileProtos(protoFiles, resolveTsProtoPlugin())
 	await generateProtoBusSetup()
 	await generateHostBridgeClient()
+	const outputs = [
+		...(await globby(["src/generated/**/*", "src/shared/proto/**/*"])),
+		path.relative(process.cwd(), DESCRIPTOR_FILE),
+		"webview-ui/src/services/grpc-client.ts",
+	].sort()
+	await fs.writeFile(CACHE_FILE, JSON.stringify({ hash, outputs }))
 }
-async function compileProtos() {
+
+async function compileProtos(protoFiles, tsProtoPlugin) {
 	console.log(chalk.bold.blue("Compiling Protocol Buffers..."))
 
 	// Check for Apple Silicon compatibility before proceeding
@@ -129,20 +198,17 @@ async function compileProtos() {
 		await fs.mkdir(dir, { recursive: true })
 	}
 
-	// Process all proto files
-	const protoFiles = await globby("**/*.proto", { cwd: PROTO_DIR, realpath: true })
 	console.log(chalk.cyan(`Processing ${protoFiles.length} proto files from`), PROTO_DIR)
 
-	tsProtoc(TS_OUT_DIR, protoFiles, TS_PROTO_OPTIONS)
+	tsProtoc(TS_OUT_DIR, protoFiles, TS_PROTO_OPTIONS, tsProtoPlugin)
 	// grpc-js is used to generate service impls for the ProtoBus service.
-	tsProtoc(GRPC_JS_OUT_DIR, protoFiles, ["outputServices=grpc-js", ...TS_PROTO_OPTIONS])
+	tsProtoc(GRPC_JS_OUT_DIR, protoFiles, ["outputServices=grpc-js", ...TS_PROTO_OPTIONS], tsProtoPlugin)
 	// nice-js is used for the Host Bridge client impls because it uses promises.
-	tsProtoc(NICE_JS_OUT_DIR, protoFiles, ["outputServices=nice-grpc,useExactTypes=false", ...TS_PROTO_OPTIONS])
+	tsProtoc(NICE_JS_OUT_DIR, protoFiles, ["outputServices=nice-grpc,useExactTypes=false", ...TS_PROTO_OPTIONS], tsProtoPlugin)
 
-	const descriptorFile = path.join(DESCRIPTOR_OUT_DIR, "descriptor_set.pb")
 	const descriptorProtocArgs = [
 		`--proto_path=${PROTO_DIR}`,
-		`--descriptor_set_out=${descriptorFile}`,
+		`--descriptor_set_out=${DESCRIPTOR_FILE}`,
 		"--include_imports",
 		...protoFiles,
 	]
@@ -159,10 +225,10 @@ async function compileProtos() {
 	log_verbose(chalk.green(`TypeScript files generated in: ${TS_OUT_DIR}`))
 }
 
-function tsProtoc(outDir, protoFiles, protoOptions) {
+function tsProtoc(outDir, protoFiles, protoOptions, tsProtoPlugin) {
 	const args = [
 		`--proto_path=${PROTO_DIR}`,
-		`--plugin=protoc-gen-ts_proto=${TS_PROTO_PLUGIN}`,
+		`--plugin=protoc-gen-ts_proto=${tsProtoPlugin}`,
 		`--ts_proto_out=${outDir}`,
 		`--ts_proto_opt=${protoOptions.join(",")}`,
 		...protoFiles,
