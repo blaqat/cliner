@@ -83,6 +83,14 @@ bun -F @cline/core test:unit
 bun -F @cline/cli test:unit
 ```
 
+From the repository root, `bun run test:unit` runs the six SDK and app unit
+suites with two active at a time by default. Set `CLINER_UNIT_CONCURRENCY` to a
+positive integer to change the limit. Each suite keeps its own test runner and
+per-file isolation settings.
+
+With dependencies already installed, run `bun run build:incremental` from the
+repository root to rebuild the SDK and CLI without reinstalling dependencies.
+
 If a focused test command fails with a missing `@cline/*` export or missing `dist/` file, build the relevant dependency package or run `bun run build:sdk`, then rerun the same test command. Treat that as a workspace setup issue, not as evidence of a source-code bug.
 
 If you touch hub/bootstrap/session flows, please update `ARCHITECTURE.md`.
